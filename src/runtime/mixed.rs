@@ -118,7 +118,7 @@ pub unsafe extern "C" fn py_values_compare(first: i64, a: u64, second: i64, b: u
 /// Adds up numbers of different types. As in Python, the sum is an int until
 /// the first float. If `big` is set, that int has any size.
 #[no_mangle]
-pub unsafe extern "C" fn py_list_sum_mixed(list: *const PyList, big: u8, line: i64) -> *mut PyMixed {
+pub unsafe extern "C" fn py_list_sum_mixed(list: *const PyList, line: i64) -> *mut PyMixed {
     guard(|| {
         let mut whole = 0i64;
         // Takes over once `whole` overflows.
@@ -157,8 +157,6 @@ pub unsafe extern "C" fn py_list_sum_mixed(list: *const PyList, big: u8, line: i
                 float = Some((next, lost));
             } else if let (None, Some(sum)) = (large, whole.checked_add(value as i64).filter(|_| kind != KIND_BIG)) {
                 whole = sum;
-            } else if big == 0 {
-                fail(line, "OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit");
             } else {
                 let sum = large.unwrap_or_else(|| py_big_from_int(whole));
                 let item = if kind == KIND_BIG { value } else { py_big_from_int(value as i64) };

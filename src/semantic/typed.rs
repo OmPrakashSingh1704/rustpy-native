@@ -1221,13 +1221,11 @@ pub enum Method {
     /// `%`, with a tuple of the values
     StrPercent,
     /// (base)
-    StrToInt,
     StrToFloat,
     Ord,
     /// These take a number in place of an object.
     Chr,
     /// (exponent, modulus)
-    PowMod,
     RoundFloat,
     /// (digits)
     RoundFloatTo,

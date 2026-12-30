@@ -1,9 +1,10 @@
 //! Integers of any size.
 //!
-//! [`Type::Int`] is a machine number. The results of some operations are
-//! [`Type::Big`] instead, see [`super::growth`]. Where both meet, the result is
-//! big. Where only a machine number makes sense, such as an index, a big one is
-//! converted, which fails if it does not fit.
+//! [`Type::Int`] is a machine number, such as a length or the variable of a loop over
+//! a range. Whatever could need more than 64 bits is [`Type::Big`], so that nothing
+//! can overflow. This is almost as fast, see `small_ints` in `src/codegen`. Where both
+//! meet, the result is big. Where only a machine number makes sense, such as an index,
+//! a big one is converted, which fails if it does not fit.
 
 use super::*;
 
@@ -63,7 +64,7 @@ pub(super) fn widen(value: Expr) -> Expr {
 
 impl<'a> Analyzer<'a> {
     /// The type of a result that would be an int.
-    pub(super) fn grown(&self, left: &Expr, op: BinaryOp, right: &Expr, pos: Pos) -> Type {
+    pub(super) fn grown(&self, left: &Expr, op: BinaryOp, right: &Expr) -> Type {
         use BinaryOp::*;
         let (first, second) = (left.ty.some(), right.ty.some());
         let is_mask = |e: &Expr| matches!(e.kind, ExprKind::Int(0..)) || e.ty == Type::Bool;
@@ -79,25 +80,19 @@ impl<'a> Analyzer<'a> {
             return Type::Big;
         }
         if !matches!(op, Add | Sub | Mul | Pow | Shl) {
-            return if op == FloorDiv && self.may_overflow(right) && self.wide(pos) { Type::Big } else { Type::Int };
+            return if op == FloorDiv && self.may_overflow(right) { Type::Big } else { Type::Int };
         }
         if let (Some(a), Some(b)) = (constant(left), constant(right)) {
             // Errors are left to the program.
             let fits = calculate(a, op, b).map_or(b < 0, |n| i64::try_from(n).is_ok());
             return if fits { Type::Int } else { Type::Big };
         }
-        let grows = self.growing.contains(&(pos.line, pos.col)) || (self.big_ints && !pos.in_library());
-        if grows { Type::Big } else { Type::Int }
+        Type::Big
     }
 
     /// Whether dividing the smallest int by a number can overflow.
     pub(super) fn may_overflow(&self, divisor: &Expr) -> bool {
         !matches!(divisor.kind, ExprKind::Int(n) if n != -1)
-    }
-
-    /// Whether conversions to int give a big one.
-    pub(super) fn wide(&self, pos: Pos) -> bool {
-        self.big_ints && !pos.in_library()
     }
 
     /// Prepares a value for a use that needs a machine number.

@@ -10,11 +10,7 @@ Usage:
     rustpy build FILE.py [-o OUTPUT]             compile to a native executable
     rustpy run [--check] FILE.py [ARGUMENT...]   compile and run; --check verifies
                                                  reference counting
-    rustpy emit tokens|ast|ir|clif|asm FILE.py   print an intermediate stage
-
-With --big-ints after 'build', 'run' or 'emit', no arithmetic with integers can
-overflow. The program is slower. Without it, integers have 64 bits unless they
-can be expected to grow, as in a factorial; an overflow is then an error.";
+    rustpy emit tokens|ast|ir|clif|asm FILE.py   print an intermediate stage";
 
 fn main() -> ExitCode {
     // Syntax trees are walked recursively, so allow for deep ones.
@@ -31,21 +27,18 @@ fn main() -> ExitCode {
 
 fn cli() -> Result<ExitCode, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // Options of the program come after its name.
-    let options = args.iter().skip(1).take_while(|arg| arg.starts_with("--")).count();
-    let big_ints = args.iter().skip(1).take(options).position(|arg| *arg == "--big-ints").map(|at| args.remove(at + 1)).is_some();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
         ["build", file] => {
             let output = Path::new(file).with_extension(std::env::consts::EXE_EXTENSION);
             if output == Path::new(file) {
                 return Err("the output would overwrite the source; choose a name with -o".into());
             }
-            build(file, &output, false, big_ints)?;
+            build(file, &output, false)?;
             Ok(ExitCode::SUCCESS)
         }
         ["build", file, "-o", output] | ["build", "-o", output, file] => {
-            build(file, Path::new(output), false, big_ints)?;
+            build(file, Path::new(output), false)?;
             Ok(ExitCode::SUCCESS)
         }
         ["run", ref rest @ ..] if !rest.is_empty() && rest != ["--check"] => {
@@ -53,12 +46,12 @@ fn cli() -> Result<ExitCode, String> {
             let (file, arguments) = rest[check as usize..].split_first().expect("checked");
             let dir = TempDir::new().map_err(|e| e.to_string())?;
             let program: PathBuf = dir.0.join("program").with_extension(std::env::consts::EXE_EXTENSION);
-            build(file, &program, check, big_ints)?;
+            build(file, &program, check)?;
             let status = Command::new(&program).args(arguments).status().map_err(|e| format!("cannot run the program: {e}"))?;
             Ok(ExitCode::from(status.code().map_or(1, |c| if c == 0 { 0 } else { (c as u8).max(1) })))
         }
         ["emit", stage @ ("tokens" | "ast" | "ir" | "clif" | "asm"), file] => {
-            print!("{}", emit(stage, file, big_ints)?);
+            print!("{}", emit(stage, file)?);
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(USAGE.into()),
@@ -69,9 +62,8 @@ fn read(file: &str) -> Result<String, String> {
     std::fs::read_to_string(file).map_err(|e| format!("cannot read '{file}': {e}"))
 }
 
-fn build(file: &str, output: &Path, check: bool, big_ints: bool) -> Result<(), String> {
+fn build(file: &str, output: &Path, check: bool) -> Result<(), String> {
     let mut sources = Sources::new(file, &read(file)?);
-    sources.big_ints = big_ints;
     let warnings = driver::build_files(&mut sources, output, check).map_err(|e| match e {
         BuildError::Source(e) => sources.render(&e),
         BuildError::Backend(message) => format!("error: {message}"),
@@ -82,7 +74,7 @@ fn build(file: &str, output: &Path, check: bool, big_ints: bool) -> Result<(), S
     Ok(())
 }
 
-fn emit(stage: &str, file: &str, big_ints: bool) -> Result<String, String> {
+fn emit(stage: &str, file: &str) -> Result<String, String> {
     let source = read(file)?;
     let located = |e: CompileError| e.render(file, &source);
     if stage == "tokens" || stage == "ast" {
@@ -93,7 +85,6 @@ fn emit(stage: &str, file: &str, big_ints: bool) -> Result<String, String> {
         return Ok(format!("{:#?}\n", parser::parse(&tokens).map_err(located)?));
     }
     let mut sources = Sources::new(file, &source);
-    sources.big_ints = big_ints;
     let (module, _) = driver::compile_files(&mut sources).map_err(|e| sources.render(&e))?;
     if stage == "ir" {
         return Ok(module.to_string());

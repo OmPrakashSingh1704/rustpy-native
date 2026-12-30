@@ -83,7 +83,7 @@ function compileNow() {
   compile();
 }
 function compile() {
-  worker.postMessage({ id: ++latest, source: source.value, big: $("big").checked });
+  worker.postMessage({ id: ++latest, source: source.value });
 }
 worker.onmessage = ({ data }) => {
   if (data.failed) {
@@ -427,7 +427,6 @@ source.onkeydown = (event) => {
 };
 
 source.onscroll = () => { gutter.scrollTop = source.scrollTop; };
-$("big").onchange = () => { output.classList.add("old"); speed.classList.add("old"); compile(); };
 
 const list = $("examples");
 list.add(new Option("your own", ""));
@@ -436,13 +435,12 @@ for (const { name } of EXAMPLES) list.add(new Option(name, name));
 list.onchange = () => {
   const chosen = EXAMPLES.find((e) => e.name === list.value);
   history.replaceState(null, "", location.pathname);
-  load(chosen.source, chosen.big);
+  load(chosen.source);
   run();
 };
 
-function load(text, big) {
+function load(text) {
   source.value = text;
-  $("big").checked = Boolean(big);
   source.scrollTop = 0;
   list.value = example()?.name ?? "";
   number();
@@ -450,7 +448,7 @@ function load(text, big) {
 }
 
 $("share").onclick = async () => {
-  const bytes = new TextEncoder().encode(JSON.stringify([source.value, $("big").checked]));
+  const bytes = new TextEncoder().encode(JSON.stringify([source.value]));
   const hash = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
   history.replaceState(null, "", `#${hash}`);
   let done = "Link copied";
@@ -466,11 +464,11 @@ $("share").onclick = async () => {
 function shared() {
   try {
     const text = atob(location.hash.slice(1).replaceAll("-", "+").replaceAll("_", "/"));
-    const [code, big] = JSON.parse(new TextDecoder().decode(Uint8Array.from(text, (c) => c.charCodeAt(0))));
-    if (typeof code === "string") return [code, big];
+    const [code] = JSON.parse(new TextDecoder().decode(Uint8Array.from(text, (c) => c.charCodeAt(0))));
+    if (typeof code === "string") return code;
   } catch { /* Not a link of ours. */ }
 }
-load(...((location.hash && shared()) || [EXAMPLES[0].source, EXAMPLES[0].big]));
+load((location.hash && shared()) || EXAMPLES[0].source);
 run();
 // A link opened in the same tab only changes the address.
 window.onhashchange = () => {

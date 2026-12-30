@@ -864,6 +864,182 @@ impl<'a> Translator<'a> {
         self.close_if();
     }
 
+    /// Does operations on integers without a call if all numbers are small, like the
+    /// function with this name in `src/codegen`. If it returns true, the code for other
+    /// numbers must follow, and `close_if`.
+    fn small_ints(&mut self, dst: Option<Reg>, name: &str, args: &[Reg]) -> bool {
+        let (Some(a), Some(name)) = (args.first().copied(), name.strip_prefix("py_big_")) else { return false };
+        // `a` and `b` if they are numbers and not pointers
+        let number = |t: &mut Self, reg: Reg| {
+            t.read(reg, I64);
+            t.i64(1);
+            t.code.push(0x87);
+        };
+        let has_two = matches!(name, "add" | "sub" | "mul" | "compare" | "and" | "or" | "xor" | "floor_div" | "mod" | "shr");
+        match name {
+            "retain" | "release" | "to_int" | "to_float" | "from_int" | "int_compare" => {}
+            _ if has_two => {}
+            _ => return false,
+        }
+        let b = args.get(1).copied().unwrap_or(a);
+        let write = |t: &mut Self| {
+            if let Some(dst) = dst {
+                t.write(dst);
+            }
+        };
+        // Leaves whether the short way works, as the lowest bit of a number with 64
+        // bits. Some results are already calculated for that.
+        match name {
+            "from_int" => {
+                self.read(a, I64);
+                self.i64(1);
+                self.code.push(0x86);
+                self.i64(1);
+                self.code.push(0x84);
+                write(self);
+                // (dst ^ a) >= 0
+                self.read(dst.expect("has a result"), I64);
+                self.read(a, I64);
+                self.i64(-1);
+                self.code.extend_from_slice(&[0x85, 0x85]);
+                self.i64(63);
+                self.code.push(0x88);
+            }
+            "add" | "sub" => {
+                let dst = dst.expect("has a result");
+                self.read(a, I64);
+                self.read(b, I64);
+                self.i64(1);
+                self.code.extend_from_slice(&[0x7D, if name == "add" { 0x7C } else { 0x7D }]);
+                self.write(dst);
+                // An overflow changes the sign, see `IntChecked`. The lowest bit of `b`
+                // does not matter for that.
+                self.read(a, I64);
+                self.read(dst, I64);
+                self.code.push(0x85);
+                self.read(b, I64);
+                self.read(if name == "add" { dst } else { a }, I64);
+                self.code.extend_from_slice(&[0x85, 0x83]);
+                self.i64(-1);
+                self.code.push(0x85);
+                self.i64(63);
+                self.code.push(0x88);
+            }
+            "mul" => {
+                // Both have less than 32 bits.
+                for reg in [a, b] {
+                    self.read(reg, I64);
+                    self.i64(0xffff_fffe);
+                    self.code.push(0x7C);
+                    self.i64(0x1_ffff_fffe);
+                    self.code.push(0x54);
+                }
+                self.code.extend_from_slice(&[0x71, 0xAD]);
+            }
+            "floor_div" | "mod" => {
+                self.read(b, I64);
+                self.i64(1);
+                self.code.extend_from_slice(&[0x55, 0xAD]);
+            }
+            "shr" => {
+                self.read(b, I64);
+                self.i64(2 * 62 + 1);
+                self.code.extend_from_slice(&[0x58, 0xAD]);
+            }
+            "int_compare" => {
+                // The other one has less than 64 bits: (b + 2^62) >= 0, unsigned
+                self.read(b, I64);
+                self.i64(1 << 62);
+                self.code.push(0x7C);
+                self.i64(-1);
+                self.code.push(0x85);
+                self.i64(63);
+                self.code.push(0x88);
+            }
+            _ => self.i64(1),
+        }
+        if name != "from_int" {
+            self.read(a, I64);
+            self.code.push(0x83);
+        }
+        if has_two {
+            self.read(b, I64);
+            self.code.push(0x83);
+        }
+        self.code.push(0xA7);
+        self.i32(1);
+        self.code.push(0x71);
+        self.open_if();
+        // 2n + 1
+        let odd = |t: &mut Self| {
+            t.i64(1);
+            t.code.push(0x86);
+            t.i64(1);
+            t.code.push(0x84);
+        };
+        match name {
+            "to_int" => number(self, a),
+            "to_float" => {
+                number(self, a);
+                self.code.push(0xB9);
+            }
+            "mul" => {
+                number(self, a);
+                number(self, b);
+                self.code.push(0x7E);
+                odd(self);
+            }
+            "compare" | "int_compare" => {
+                number(self, a);
+                if name == "compare" { number(self, b) } else { self.read(b, I64) }
+                self.code.push(0x7D);
+            }
+            "and" | "or" | "xor" => {
+                self.read(a, I64);
+                self.read(b, I64);
+                match name {
+                    "and" => self.code.push(0x83),
+                    "or" => self.code.push(0x84),
+                    _ => {
+                        self.code.push(0x85);
+                        self.i64(1);
+                        self.code.push(0x84);
+                    }
+                }
+            }
+            "shr" => {
+                self.read(a, I64);
+                number(self, b);
+                self.code.push(0x87);
+                self.i64(1);
+                self.code.push(0x84);
+            }
+            "floor_div" | "mod" => {
+                // See `IntFloorDivConst` and `IntModConst`.
+                number(self, a);
+                number(self, b);
+                self.code.push(if name == "mod" { 0x81 } else { 0x7F });
+                number(self, a);
+                number(self, b);
+                self.code.push(0x81);
+                self.i64(63);
+                self.code.push(0x87);
+                if name == "mod" {
+                    number(self, b);
+                    self.code.push(0x83);
+                }
+                self.code.push(0x7C);
+                odd(self);
+            }
+            _ => {}
+        }
+        if !matches!(name, "retain" | "release" | "from_int" | "add" | "sub") {
+            write(self);
+        }
+        self.code.push(0x05);
+        true
+    }
+
     fn instruction(&mut self, instruction: &Instruction) {
         use Instruction::*;
         match *instruction {
@@ -1131,6 +1307,7 @@ impl<'a> Translator<'a> {
             }
             CallRuntime { dst, function, ref args } => {
                 let (params, results) = &self.shared.exports[function.name];
+                let is_short = self.small_ints(dst, function.name, args);
                 for (arg, ty) in args.iter().zip(params) {
                     self.read(*arg, *ty);
                 }
@@ -1143,6 +1320,9 @@ impl<'a> Translator<'a> {
                     }
                     (None, Some(_)) => self.code.push(0x1A),
                     _ => {}
+                }
+                if is_short {
+                    self.close_if();
                 }
             }
             CheckRaised { target } => {

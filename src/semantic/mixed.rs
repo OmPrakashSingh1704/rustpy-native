@@ -731,15 +731,12 @@ impl<'a> Analyzer<'a> {
         if !items.iter().any(|ty| ty.is_numeric()) || items.contains(&Type::Complex) {
             return err(pos, format!("cannot add up {} items", list.ty.item()));
         }
-        let big = items.contains(&Type::Big) || self.wide(pos);
-        let int = if big { Type::Big } else { Type::Int };
-        let args = vec![Expr { kind: ExprKind::Bool(big), ty: Type::Bool, pos }];
-        let kind = ExprKind::Method { method: Method::ListSumMixed, object: Box::new(list), args };
-        let sum = Expr { kind, ty: Type::one_of(vec![int, Type::Float]), pos };
+        let kind = ExprKind::Method { method: Method::ListSumMixed, object: Box::new(list), args: vec![] };
+        let sum = Expr { kind, ty: Type::one_of(vec![Type::Big, Type::Float]), pos };
         if items.contains(&Type::Float) {
             return Ok(sum);
         }
-        Ok(Expr { kind: ExprKind::Cast { value: Box::new(sum), message: None }, ty: int, pos })
+        Ok(Expr { kind: ExprKind::Cast { value: Box::new(sum), message: None }, ty: Type::Big, pos })
     }
 
     /// `dict.get(key, default)`, or `pop`, with a default that is not like the

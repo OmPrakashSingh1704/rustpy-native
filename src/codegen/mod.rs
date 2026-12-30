@@ -532,7 +532,10 @@ impl<'a, 'b> Translator<'a, 'b> {
             }
             Instruction::CallRuntime { dst, function, ref args } => {
                 let args: Vec<Value> = args.iter().map(|a| self.get(*a)).collect();
-                let value = self.call_runtime(function, &args)?;
+                let value = match self.small_ints(function, &args)? {
+                    Some(value) => value,
+                    None => self.call_runtime(function, &args)?,
+                };
                 match (dst, value) {
                     (Some(dst), Some(value)) => (dst, value),
                     _ => return Ok(()),
@@ -541,6 +544,122 @@ impl<'a, 'b> Translator<'a, 'b> {
         };
         self.set(dst, value);
         Ok(())
+    }
+
+    /// Most integers are small, and `src/runtime/bigint.rs` keeps the number n as
+    /// 2n + 1 then. This does the operations on them without a call, which is only
+    /// needed if an operand or the result is larger. `None` for other functions.
+    fn small_ints(&mut self, function: &'static RuntimeFn, args: &[Value]) -> Result<Option<Option<Value>>, Error> {
+        let name = function.name;
+        let a = args.first().copied();
+        let (Some(a), true) = (a, name.starts_with("py_big_")) else { return Ok(None) };
+        let b = args.get(1).copied();
+        let ins = |t: &mut Self, op: Arith, a, b| {
+            let ins = t.builder.ins();
+            match op {
+                Arith::Add => ins.sadd_overflow(a, b),
+                Arith::Sub => ins.ssub_overflow(a, b),
+                Arith::Mul => ins.smul_overflow(a, b),
+            }
+        };
+        // Whether the short way works, and its result if that is already known.
+        let (mut small, mut result) = (a, None);
+        let mut overflow = None;
+        match (name, b) {
+            ("py_big_retain" | "py_big_release" | "py_big_to_int" | "py_big_to_float", _) => {}
+            ("py_big_from_int", _) => {
+                let (double, overflowed) = ins(self, Arith::Add, a, a);
+                result = Some(self.builder.ins().bor_imm_u(double, 1));
+                overflow = Some(overflowed);
+            }
+            ("py_big_add" | "py_big_sub", Some(b)) => {
+                small = self.builder.ins().band(a, b);
+                let double = self.builder.ins().iadd_imm_s(b, -1);
+                let op = if name == "py_big_add" { Arith::Add } else { Arith::Sub };
+                let (value, overflowed) = ins(self, op, a, double);
+                (result, overflow) = (Some(value), Some(overflowed));
+            }
+            ("py_big_mul", Some(b)) => {
+                small = self.builder.ins().band(a, b);
+                let double = self.builder.ins().iadd_imm_s(a, -1);
+                let b = self.builder.ins().sshr_imm_u(b, 1);
+                let (value, overflowed) = ins(self, Arith::Mul, double, b);
+                result = Some(self.builder.ins().bor_imm_u(value, 1));
+                overflow = Some(overflowed);
+            }
+            ("py_big_int_compare", Some(b)) => {
+                let a = self.builder.ins().sshr_imm_u(a, 1);
+                let (value, overflowed) = ins(self, Arith::Sub, a, b);
+                (result, overflow) = (Some(value), Some(overflowed));
+            }
+            ("py_big_compare" | "py_big_and" | "py_big_or" | "py_big_xor", Some(b)) => {
+                small = self.builder.ins().band(a, b);
+            }
+            ("py_big_floor_div" | "py_big_mod", Some(b)) => {
+                small = self.builder.ins().band(a, b);
+                // Only for positive divisors.
+                overflow = Some(self.builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, b, 1));
+            }
+            ("py_big_shr", Some(b)) => {
+                small = self.builder.ins().band(a, b);
+                overflow = Some(self.builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, b, 2 * 62 + 1));
+            }
+            _ => return Ok(None),
+        }
+        let mut is_small = self.builder.ins().ireduce(types::I8, small);
+        if let Some(overflow) = overflow {
+            is_small = self.builder.ins().band_not(is_small, overflow);
+        }
+        let is_small = self.builder.ins().band_imm_u(is_small, 1);
+        let (short, long, next) = (self.builder.create_block(), self.builder.create_block(), self.builder.create_block());
+        self.builder.set_cold_block(long);
+        self.builder.ins().brif(is_small, short, &[], long, &[]);
+
+        self.builder.switch_to_block(short);
+        if result.is_none() && function.ret.is_some() {
+            let number = self.builder.ins().sshr_imm_u(a, 1);
+            let other = b.map(|b| self.builder.ins().sshr_imm_u(b, 1));
+            let ins = self.builder.ins();
+            result = Some(match (name, b, other) {
+                ("py_big_to_float", ..) => ins.fcvt_from_sint(types::F64, number),
+                ("py_big_compare", _, Some(other)) => ins.isub(number, other),
+                ("py_big_and", Some(b), _) => ins.band(a, b),
+                ("py_big_or", Some(b), _) => ins.bor(a, b),
+                ("py_big_xor", Some(b), _) => {
+                    let bits = ins.bxor(a, b);
+                    self.builder.ins().bor_imm_u(bits, 1)
+                }
+                ("py_big_shr", _, Some(other)) => {
+                    let bits = ins.sshr(a, other);
+                    self.builder.ins().bor_imm_u(bits, 1)
+                }
+                ("py_big_floor_div" | "py_big_mod", _, Some(other)) => {
+                    // See `IntFloorDivConst`.
+                    let rest = ins.srem(number, other);
+                    let sign = self.builder.ins().sshr_imm_u(rest, 63);
+                    let value = if name == "py_big_mod" {
+                        let correction = self.builder.ins().band(sign, other);
+                        self.builder.ins().iadd(rest, correction)
+                    } else {
+                        let quotient = self.builder.ins().sdiv(number, other);
+                        self.builder.ins().iadd(quotient, sign)
+                    };
+                    let double = self.builder.ins().ishl_imm_u(value, 1);
+                    self.builder.ins().bor_imm_u(double, 1)
+                }
+                _ => number,
+            });
+        }
+        let passed: Vec<BlockArg> = result.map(BlockArg::Value).into_iter().collect();
+        self.builder.ins().jump(next, &passed);
+
+        self.builder.switch_to_block(long);
+        let value = self.call_runtime(function, args)?;
+        let passed: Vec<BlockArg> = value.map(BlockArg::Value).into_iter().collect();
+        self.builder.ins().jump(next, &passed);
+        let result = function.ret.map(|ty| self.builder.append_block_param(next, clif_type(ty)));
+        self.builder.switch_to_block(next);
+        Ok(Some(result))
     }
 
     fn to_item(&mut self, value: Value) -> Value {

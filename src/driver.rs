@@ -19,7 +19,7 @@ pub fn compile_to_ir(source: &str) -> Result<(ir::instruction::Module, Vec<Strin
 /// Like [`compile_to_ir`], for a program that can import files of its own.
 pub fn compile_files(sources: &mut Sources) -> Result<(ir::instruction::Module, Vec<String>)> {
     let module = modules::load(sources)?;
-    let analysis = semantic::analyze(&module, sources.big_ints)?;
+    let analysis = semantic::analyze(&module)?;
     let warnings = analysis.warnings.into_iter().map(|(pos, text)| format!("line {}: {text}", pos.line)).collect();
     Ok((ir::lower(&analysis.program, &sources.imported())?, warnings))
 }

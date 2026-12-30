@@ -44,7 +44,7 @@ runtime! {
     MIXED_TYPE_NAME = "py_mixed_type_name"(Ptr) -> Ptr;
     MIXED_TRUTHY = "py_mixed_truthy"(Ptr, I64) -> Bool or error;
     MIXED_FAIL = "py_mixed_fail"(Ptr, Ptr, I64);
-    LIST_SUM_MIXED = "py_list_sum_mixed"(Ptr, Bool, I64) -> Ptr or error;
+    LIST_SUM_MIXED = "py_list_sum_mixed"(Ptr, I64) -> Ptr or error;
     // Two values with their kinds, and the operator.
     VALUES_COMPARE = "py_values_compare"(I64, I64, I64, I64, I64, I64) -> Bool or error;
     PRINT_INT = "py_print_int"(I64);
@@ -96,8 +96,14 @@ runtime! {
     BIG_ADD = "py_big_add"(Ptr, Ptr) -> Ptr;
     BIG_SUB = "py_big_sub"(Ptr, Ptr) -> Ptr;
     BIG_MUL = "py_big_mul"(Ptr, Ptr) -> Ptr;
-    // The third argument is the operator.
-    BIG_OP = "py_big_op"(Ptr, Ptr, I64, I64) -> Ptr or error;
+    BIG_FLOOR_DIV = "py_big_floor_div"(Ptr, Ptr, I64) -> Ptr or error;
+    BIG_MOD = "py_big_mod"(Ptr, Ptr, I64) -> Ptr or error;
+    BIG_POW = "py_big_pow"(Ptr, Ptr, I64) -> Ptr or error;
+    BIG_SHL = "py_big_shl"(Ptr, Ptr, I64) -> Ptr or error;
+    BIG_SHR = "py_big_shr"(Ptr, Ptr, I64) -> Ptr or error;
+    BIG_AND = "py_big_and"(Ptr, Ptr) -> Ptr;
+    BIG_OR = "py_big_or"(Ptr, Ptr) -> Ptr;
+    BIG_XOR = "py_big_xor"(Ptr, Ptr) -> Ptr;
     BIG_DIV = "py_big_div"(Ptr, Ptr, I64) -> F64 or error;
     BIG_NEG = "py_big_neg"(Ptr) -> Ptr;
     BIG_ABS = "py_big_abs"(Ptr) -> Ptr;
@@ -141,13 +147,11 @@ runtime! {
     INT_SHL = "py_int_shl"(I64, I64, I64) -> I64 or error;
     INT_SHR = "py_int_shr"(I64, I64, I64) -> I64 or error;
     // (base, exponent, modulus)
-    POW_MOD = "py_pow_mod"(I64, I64, I64, I64) -> I64 or error;
-    ROUND_FLOAT = "py_round_float"(F64, I64) -> I64 or error;
+    ROUND_FLOAT = "py_round_float"(F64, I64) -> Ptr or error;
     // The second argument is the number of digits.
     ROUND_FLOAT_TO = "py_round_float_to"(F64, I64, I64) -> F64 or error;
-    ROUND_INT = "py_round_int"(I64, I64, I64) -> I64 or error;
+    ROUND_INT = "py_round_int"(Ptr, I64) -> Ptr;
     // The second argument is the base.
-    STR_TO_INT = "py_str_to_int"(Ptr, I64, I64) -> I64 or error;
     STR_TO_FLOAT = "py_str_to_float"(Ptr, I64) -> F64 or error;
     ORD = "py_ord"(Ptr, I64) -> I64 or error;
     CHR = "py_chr"(I64, I64) -> Ptr or error;
@@ -490,15 +494,17 @@ natives! {
     "math_pow"(Float, Float) -> Float;
     "math_norm"(Floats) -> Float;
     "math_fsum"(Floats) -> Float;
-    "math_floor"(Float) -> Int;
-    "math_ceil"(Float) -> Int;
-    "math_trunc"(Float) -> Int;
+    "math_floor"(Float) -> Big;
+    "math_ceil"(Float) -> Big;
+    "math_trunc"(Float) -> Big;
     "math_isqrt"(Int) -> Int;
     "random_seed"(Int) -> Nothing;
     "random_entropy"() -> Nothing;
     "random_random"() -> Float;
-    "random_bits"(Int) -> Int;
+    "random_seed_big"(Big) -> Nothing;
+    "random_bits"(Int) -> Big;
     "random_below"(Int) -> Int;
+    "random_below_big"(Big) -> Big;
     "time_time"() -> Float;
     "time_time_ns"() -> Int;
     "time_counter"() -> Float;

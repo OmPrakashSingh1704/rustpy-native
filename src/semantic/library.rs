@@ -304,16 +304,13 @@ impl<'a> Analyzer<'a> {
         args.iter_mut().skip(first).for_each(|arg| if name == "chr" { self.clamp(arg) } else { self.whole(arg) });
         let types: Vec<Type> = args.iter().map(|arg| arg.ty).collect();
         let whole = |ty: &Type| matches!(ty, Type::Int | Type::Big | Type::Bool);
-        let big = types.contains(&Type::Big) || self.wide(pos);
         let (method, ty) = match (name, &types[..]) {
             ("int" | "float", [ty]) if *ty != Type::Str => return Ok(Err(args)),
             ("int", [Type::Str]) => {
                 args.push(Expr { kind: ExprKind::Int(10), ty: Type::Int, pos });
-                let is_long = matches!(&args[0].kind, ExprKind::Str(text) if text.len() > 18);
-                if big || is_long { (Method::StrToBig, Type::Big) } else { (Method::StrToInt, Type::Int) }
+                (Method::StrToBig, Type::Big)
             }
-            ("int", [Type::Str, base]) if whole(base) && big => (Method::StrToBig, Type::Big),
-            ("int", [Type::Str, base]) if whole(base) => (Method::StrToInt, Type::Int),
+            ("int", [Type::Str, base]) if whole(base) => (Method::StrToBig, Type::Big),
             ("float", [Type::Str]) => (Method::StrToFloat, Type::Float),
             ("input", [] | [_]) => {
                 let prompt = match args.pop() {
@@ -329,25 +326,24 @@ impl<'a> Analyzer<'a> {
             }
             ("ord", [Type::Str]) => (Method::Ord, Type::Int),
             ("chr", [code]) if whole(code) => (Method::Chr, Type::Str),
-            ("round", [Type::Float]) => (Method::RoundFloat, Type::Int),
+            ("round", [Type::Float]) => (Method::RoundFloat, Type::Big),
             ("round", [Type::Float, digits]) if whole(digits) => (Method::RoundFloatTo, Type::Float),
             ("round", [Type::Big]) => return Ok(Ok(args.remove(0))),
-            ("round", [Type::Big, _]) => {
-                self.whole(&mut args[0]);
-                (Method::RoundInt, Type::Int)
-            }
             ("round", [number]) if whole(number) => {
                 let arg = Box::new(args.remove(0));
                 return Ok(Ok(Expr { kind: ExprKind::Builtin { builtin: Builtin::Int, arg }, ty: Type::Int, pos }));
             }
-            ("round", [number, digits]) if whole(number) && whole(digits) => (Method::RoundInt, Type::Int),
-            ("pow", [a, b, c]) if whole(a) && whole(b) && whole(c) && big => {
+            ("round", [number, digits]) if whole(number) && whole(digits) => {
+                let number = bigint::widen(args.remove(0));
+                args.insert(0, number);
+                (Method::RoundInt, Type::Big)
+            }
+            ("pow", [a, b, c]) if whole(a) && whole(b) && whole(c) => {
                 args = args.into_iter().map(bigint::widen).collect();
                 (Method::BigPowMod, Type::Big)
             }
-            ("pow", [a, b, c]) if whole(a) && whole(b) && whole(c) => (Method::PowMod, Type::Int),
             ("divmod", [a, b]) if a.is_numeric() && b.is_numeric() => {
-                let has_big = types.contains(&Type::Big) || (self.wide(pos) && self.may_overflow(&args[1]));
+                let has_big = types.contains(&Type::Big) || self.may_overflow(&args[1]);
                 let part = if types.contains(&Type::Float) { Type::Float } else if has_big { Type::Big } else { Type::Int };
                 let rest = if part == Type::Big && types[1] != Type::Big { Type::Int } else { part };
                 let (right, left) = (Box::new(args.remove(1)), Box::new(args.remove(0)));

@@ -56,15 +56,15 @@ different result; the few differences are listed in the
 
 | Program | CPython 3.13 | rustpy | Faster |
 | --- | ---: | ---: | ---: |
-| `methods`: calling a method 3 million times | 459 ms | 18 ms | 26x |
-| `mandelbrot`: arithmetic with floats | 460 ms | 20 ms | 23x |
-| `sorting`: a list of a million numbers | 458 ms | 26 ms | 18x |
-| `fib`: recursive calls | 243 ms | 17 ms | 14x |
-| `matmul`: nested lists of floats | 172 ms | 13 ms | 13x |
-| `sieve`: a list of 2 million flags | 163 ms | 24 ms | 6.8x |
-| `dict_count`: a dict with numbers as keys | 373 ms | 56 ms | 6.7x |
-| `tree`: a binary tree of objects | 151 ms | 43 ms | 3.5x |
-| `word_count`: splitting text, a dict of words | 109 ms | 83 ms | 1.3x |
+| `mandelbrot`: arithmetic with floats | 534 ms | 22 ms | 24x |
+| `methods`: calling a method 3 million times | 530 ms | 32 ms | 17x |
+| `sorting`: a list of a million numbers | 502 ms | 31 ms | 16x |
+| `matmul`: nested lists of floats | 198 ms | 16 ms | 12x |
+| `fib`: recursive calls | 278 ms | 25 ms | 11x |
+| `sieve`: a list of 2 million flags | 192 ms | 24 ms | 8.1x |
+| `dict_count`: a dict with numbers as keys | 429 ms | 73 ms | 5.9x |
+| `tree`: a binary tree of objects | 168 ms | 51 ms | 3.3x |
+| `word_count`: splitting text, a dict of words | 122 ms | 78 ms | 1.6x |
 
 Best of 7 runs of the whole process, on Windows 11 with an Intel Core i5-1335U. These
 are small programs that suit a compiler; measure your own. `python benchmarks/run.py`
@@ -92,10 +92,8 @@ rustpy emit tokens|ast|ir|clif|asm FILE.py   print a stage of the compiler
 
 The first build takes a few seconds longer, because it compiles the runtime library.
 
-Integers have 64 bits, except where the compiler sees that they can grow, as in a
-factorial. If another one gets too large, the program stops with an `OverflowError`;
-it never continues with a wrong number. With `--big-ints` after `build`, `run` or
-`emit`, no integer has a limit, but arithmetic is slower.
+Integers have no limit, as in Python. Small ones are kept in a machine word, and a
+number that needs more than 63 bits switches to a larger form by itself.
 
 ## What works
 

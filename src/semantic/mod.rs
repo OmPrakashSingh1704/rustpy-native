@@ -22,7 +22,6 @@ mod complex;
 mod functions;
 mod exceptions;
 mod generators;
-mod growth;
 pub(crate) mod library;
 mod mixed;
 pub mod optional;
@@ -47,8 +46,8 @@ pub struct Analysis {
     pub warnings: Vec<(Pos, String)>,
 }
 
-pub fn analyze(module: &ast::Module, big_ints: bool) -> Result<Analysis> {
-    analyze_types(module, big_ints).map_err(|mut error| {
+pub fn analyze(module: &ast::Module) -> Result<Analysis> {
+    analyze_types(module).map_err(|mut error| {
         if error.message.contains("[...]") {
             error.message.push_str("; a list, dict or tuple cannot hold values of its own type, but an object can");
         }
@@ -56,7 +55,7 @@ pub fn analyze(module: &ast::Module, big_ints: bool) -> Result<Analysis> {
     })
 }
 
-fn analyze_types(module: &ast::Module, big_ints: bool) -> Result<Analysis> {
+fn analyze_types(module: &ast::Module) -> Result<Analysis> {
     let nested = classes::with_nested_names(module);
     let module = nested.as_ref().unwrap_or(module);
     let extended = exceptions::with_builtin_classes(module);
@@ -104,8 +103,6 @@ fn analyze_types(module: &ast::Module, big_ints: bool) -> Result<Analysis> {
     }
 
     let mut analyzer = Analyzer {
-        growing: growth::find(&module.body),
-        big_ints,
         functions,
         deleted_globals,
         module_names,
@@ -367,10 +364,6 @@ impl Default for Type {
 }
 
 struct Analyzer<'a> {
-    /// The operators whose results need to be big integers.
-    growing: growth::Places,
-    /// Whether all arithmetic with integers has big results.
-    big_ints: bool,
     /// Methods are called `Class.method`. The keys of nested and decorated
     /// functions, lambdas and helpers contain an `@`.
     functions: HashMap<String, Source<'a>>,
@@ -2354,9 +2347,8 @@ impl<'a> Analyzer<'a> {
             }
             "sum" if item.is_mixed() => return self.mixed_sum(arg, pos),
             "sum" => match item.some() {
-                Type::Big => (Method::ListSumBig, vec![], Type::Big),
-                Type::Int | Type::Bool if self.wide(pos) => (Method::ListSumBig, vec![], Type::Big),
-                Type::Int | Type::Bool | Type::Unknown => (Method::ListSumInt, vec![], Type::Int),
+                Type::Big | Type::Int | Type::Bool => (Method::ListSumBig, vec![], Type::Big),
+                Type::Unknown => (Method::ListSumInt, vec![], Type::Int),
                 Type::Complex => (Method::ListSumComplex, vec![], Type::Complex),
                 Type::Float => (Method::ListSumFloat, vec![], Type::Float),
                 _ => return err(pos, format!("cannot add up {item} items")),
@@ -2758,7 +2750,7 @@ impl<'a> Analyzer<'a> {
             (UnaryOp::Neg, ExprKind::Int(n)) if n != i64::MIN => (ExprKind::Int(-n), ty),
             (UnaryOp::Neg, ExprKind::BigInt(digits)) if digits == [1 << 63] => (ExprKind::Int(i64::MIN), Type::Int),
             (UnaryOp::Neg, ExprKind::Float(n)) => (ExprKind::Float(-n), ty),
-            (UnaryOp::Neg, kind) if ty == Type::Int && self.wide(pos) => {
+            (UnaryOp::Neg, kind) if ty == Type::Int => {
                 (ExprKind::Neg(Box::new(bigint::widen(Expr { kind, ..value }))), Type::Big)
             }
             (UnaryOp::Neg, kind) => (ExprKind::Neg(Box::new(Expr { kind, ..value })), ty),
@@ -2814,7 +2806,7 @@ impl<'a> Analyzer<'a> {
             self.soften(&mut value);
             self.only_int(cx, &mut value, "TypeError: slice indices must be integers or None or have an __index__ method")?;
             self.clamp(&mut value);
-            if !matches!(value.ty.some(), Type::Int | Type::Bool | Type::Unknown) {
+            if !matches!(value.ty, Type::Optional(Type::Big)) && !matches!(value.ty.some(), Type::Int | Type::Bool | Type::Unknown) {
                 return err(value.pos, format!("indices must be int, not {}", value.ty));
             }
             if has_step && matches!(value.ty, Type::Optional(_)) {
@@ -2933,6 +2925,9 @@ impl<'a> Analyzer<'a> {
             // The number of times to repeat a sequence.
             for (value, other) in [(&mut left, second), (&mut right, first)] {
                 if matches!(other.some(), Type::List(_) | Type::Str | Type::Bytes) {
+                    if value.ty == Type::Optional(&Type::Big) {
+                        self.some(value, "TypeError: can't multiply sequence by non-int of type 'NoneType'");
+                    }
                     self.whole(value);
                 }
             }
@@ -2959,14 +2954,14 @@ impl<'a> Analyzer<'a> {
                 if l == Type::Float || r == Type::Float {
                     return err(pos, format!("unsupported operand types for {}: {l} and {r}", op.symbol()));
                 }
-                self.grown(&left, op, &right, pos)
+                self.grown(&left, op, &right)
             }
             (l, op, r) if op != BinaryOp::MatMul && l.is_numeric() && r.is_numeric() => {
                 let negative_power = op == BinaryOp::Pow && matches!(right.kind, ExprKind::Int(n) if n < 0);
                 if l == Type::Float || r == Type::Float || op == BinaryOp::Div || negative_power {
                     Type::Float
                 } else {
-                    self.grown(&left, op, &right, pos)
+                    self.grown(&left, op, &right)
                 }
             }
             (l, op, r) => {
@@ -3259,20 +3254,18 @@ impl<'a> Analyzer<'a> {
             return Ok(Expr { kind: ExprKind::Builtin { builtin: Builtin::Len, arg }, ty: Type::Int, pos });
         }
         let (builtin, ty) = match (name, arg.ty) {
-            ("int", Type::Big) => (Builtin::Big, Type::Big),
-            ("int", Type::Float) if self.wide(pos) || matches!(arg.kind, ExprKind::Float(n) if n.abs() >= 9e18) => (Builtin::Big, Type::Big),
-            ("int", Type::Int | Type::Float | Type::Bool | Type::Unknown) => (Builtin::Int, Type::Int),
+            ("int", Type::Big | Type::Float) => (Builtin::Big, Type::Big),
+            ("int", Type::Int | Type::Bool | Type::Unknown) => (Builtin::Int, Type::Int),
             ("abs", Type::Complex) => return Ok(Self::complex_part(*arg, 2)),
             ("float", Type::Int | Type::Big | Type::Float | Type::Bool | Type::Unknown) => (Builtin::Float, Type::Float),
             ("str", _) => (Builtin::Str, Type::Str),
             ("repr", _) => (Builtin::Repr, Type::Str),
             ("hash", ty) if ty.is_hashable() => (Builtin::Hash, Type::Int),
             ("abs", Type::Big | Type::Float | Type::Unknown) => (Builtin::Abs, arg.ty),
-            ("abs", Type::Int | Type::Bool) if self.wide(pos) => {
+            ("abs", Type::Int | Type::Bool) => {
                 arg = Box::new(bigint::widen(*arg));
                 (Builtin::Abs, Type::Big)
             }
-            ("abs", Type::Int | Type::Bool) => (Builtin::Abs, Type::Int),
             ("len", Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_) | Type::View(..) | Type::Unknown) => {
                 (Builtin::Len, Type::Int)
             }

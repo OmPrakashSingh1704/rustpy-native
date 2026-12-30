@@ -283,52 +283,66 @@ fn divide(a: &[u64], b: &[u64]) -> (Digits, Digits) {
         let rest = divide_by(&mut quotient, *by);
         return (quotient, vec![rest]);
     }
-    // Long division, as in Knuth's "The Art of Computer Programming". The
-    // divisor must have its highest bit set.
+    // The divisor must have its highest bit set.
     let shift = b[b.len() - 1].leading_zeros() as usize;
     let (mut rest, by) = (shift_left(a, shift), shift_left(b, shift));
-    let (count, top, second) = (b.len(), by[b.len() - 1] as u128, by[b.len() - 2] as u128);
-    rest.resize(a.len() + 1, 0);
-    let divisor = Divisor::new(by[count - 1]);
-    let mut quotient = vec![0; a.len() + 1 - count];
+    let quotient = divide_long(&mut rest, &by, Divisor::new(by[by.len() - 1]));
+    (quotient, shift_right(&rest, shift))
+}
+
+/// Long division, as in Knuth's "The Art of Computer Programming". It leaves the
+/// remainder in `rest`. `by` has at least two digits, and its highest bit is set.
+fn divide_long(rest: &mut Digits, by: &[u64], divisor: Divisor) -> Digits {
+    let (count, top, second) = (by.len(), by[by.len() - 1], by[by.len() - 2]);
+    if rest.len() < count {
+        return Vec::new();
+    }
+    rest.push(0);
+    let mut quotient = vec![0; rest.len() - count];
     for at in (0..quotient.len()).rev() {
-        let (high, low) = (rest[at + count], rest[at + count - 1]);
-        let (mut guess, mut left) = if high as u128 == top {
-            // The quotient needs one bit more than a digit has.
-            (1 << 64, low as u128)
+        let part = &mut rest[at..=at + count];
+        let (high, low, next) = (part[count], part[count - 1], part[count - 2]);
+        // The guess is at most two too large.
+        let (mut guess, mut left) = if high == top {
+            // The largest digit is the most that is possible.
+            let (left, is_large) = low.overflowing_add(top);
+            (u64::MAX, (!is_large).then_some(left))
         } else {
-            let (quotient, left) = divisor.divide(high, low);
-            (quotient as u128, left as u128)
+            let (guess, left) = divisor.divide(high, low);
+            (guess, Some(left))
         };
-        while guess >> 64 != 0 || guess * second > (left << 64 | rest[at + count - 2] as u128) {
-            guess -= 1;
-            left += top;
-            if left >> 64 != 0 {
+        while let Some(size) = left {
+            let (low, high) = multiply_add(guess, second, 0, 0);
+            if (high, low) <= (size, next) {
                 break;
             }
+            guess -= 1;
+            left = size.checked_add(top);
         }
-        let (mut carry, mut borrow) = (0u128, false);
-        for i in 0..=count {
-            let product = guess * by.get(i).copied().unwrap_or(0) as u128 + carry;
-            carry = product >> 64;
-            let (digit, first) = rest[at + i].overflowing_sub(product as u64);
-            let (digit, second) = digit.overflowing_sub(borrow as u64);
-            (rest[at + i], borrow) = (digit, first || second);
+        let mut carry = 0;
+        for (digit, by) in part.iter_mut().zip(by) {
+            let (low, high) = multiply_add(guess, *by, carry, 0);
+            let (difference, borrow) = digit.overflowing_sub(low);
+            (*digit, carry) = (difference, high + borrow as u64);
         }
+        let (difference, borrow) = part[count].overflowing_sub(carry);
+        part[count] = difference;
         if borrow {
             // The guess was one too large.
             guess -= 1;
             let mut carry = false;
-            for i in 0..=count {
-                let (sum, first) = rest[at + i].overflowing_add(by.get(i).copied().unwrap_or(0));
+            for (digit, by) in part.iter_mut().zip(by) {
+                let (sum, first) = digit.overflowing_add(*by);
                 let (sum, second) = sum.overflowing_add(carry as u64);
-                (rest[at + i], carry) = (sum, first || second);
+                (*digit, carry) = (sum, first || second);
             }
+            part[count] = part[count].wrapping_add(carry as u64);
         }
-        quotient[at] = guess as u64;
+        quotient[at] = guess;
     }
-    trim(&mut rest);
-    (quotient, shift_right(&rest, shift))
+    trim(rest);
+    trim(&mut quotient);
+    quotient
 }
 
 fn shift_left(digits: &[u64], count: usize) -> Digits {
@@ -498,34 +512,115 @@ const LIMIT_ADVICE: &str = "use sys.set_int_max_str_digits() to increase the lim
 const BY_TENS: Divisor = Divisor::new(10 * TENS_TOP);
 const TENS_TOP: u64 = 1_000_000_000_000_000_000;
 
-fn write_decimal(mut digits: Digits, least: usize, out: &mut String) {
-    trim(&mut digits);
-    if digits.len() < 60 {
-        // From the last decimal digit to the first.
-        let mut text = Vec::with_capacity(digits.len() * 20);
-        while !digits.is_empty() {
-            let part = divide_by_large(&mut digits, BY_TENS);
-            trim(&mut digits);
-            // Smaller numbers are faster to divide.
-            for (mut part, len) in [(part % 1_000_000_000, 9), (part / 1_000_000_000 % 1_000_000_000, 9), (part / TENS_TOP, 1)] {
-                for _ in 0..len {
-                    text.push(b'0' + (part % 10) as u8);
-                    part /= 10;
-                }
+const TENS_LEN: usize = 19;
+/// Numbers with up to this many digits are not split.
+const UNSPLIT: usize = 20;
+/// The number of decimal digits in the smallest parts of other numbers.
+const PART_LEN: usize = 8 * TENS_LEN;
+
+/// A power of ten that splits a number in two.
+struct Splitter {
+    /// The power times a power of two, so that the highest bit is set.
+    by: Digits,
+    shift: usize,
+    /// How many of its lowest digits are zero. Division can leave them out.
+    zeros: usize,
+    divisor: Divisor,
+}
+
+impl Splitter {
+    fn new(power: &[u64]) -> Splitter {
+        let shift = power[power.len() - 1].leading_zeros() as usize;
+        let by = shift_left(power, shift);
+        let zeros = by.iter().take_while(|digit| **digit == 0).count().min(by.len() - 2);
+        Splitter { shift, zeros, divisor: Divisor::new(by[by.len() - 1]), by }
+    }
+
+    fn split(&self, digits: &[u64]) -> (Digits, Digits) {
+        let mut low = shift_left(digits, self.shift);
+        if low.len() < self.by.len() {
+            return (Vec::new(), digits.to_vec());
+        }
+        let mut rest = low.split_off(self.zeros);
+        let high = divide_long(&mut rest, &self.by[self.zeros..], self.divisor);
+        low.extend(rest);
+        trim(&mut low);
+        (high, shift_right(&low, self.shift))
+    }
+}
+
+thread_local! {
+    /// Each splits numbers that are twice as long as those of the one before. They are
+    /// kept, because many programs print more than one long number.
+    static SPLITTERS: std::cell::RefCell<Vec<Splitter>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Longer ones are not kept, as they need much memory.
+const MOST_KEPT: usize = 1000;
+
+/// Adds the decimal digits, or nothing for 0.
+fn write_decimal(digits: Digits, out: &mut String) {
+    if digits.len() <= UNSPLIT {
+        let len = (digits.len() * 64 * 100 / 332 / TENS_LEN + 1) * TENS_LEN;
+        return write_parts(digits, &[], len, out);
+    }
+    SPLITTERS.with_borrow_mut(|splitters| {
+        if splitters.is_empty() {
+            splitters.push(Splitter::new(&power_of(&[10], PART_LEN as u64)));
+        }
+        let mut count = 1;
+        // The square has at least this many digits.
+        while 2 * splitters[count - 1].by.len() - 1 <= digits.len() {
+            if count == splitters.len() {
+                let last = &splitters[count - 1];
+                let mut power = square(&shift_right(&last.by, last.shift));
+                trim(&mut power);
+                splitters.push(Splitter::new(&power));
             }
+            count += 1;
         }
-        while text.last() == Some(&b'0') {
-            text.pop();
-        }
-        out.extend(std::iter::repeat_n('0', least.saturating_sub(text.len())));
-        out.extend(text.iter().rev().map(|digit| *digit as char));
+        write_parts(digits, &splitters[..count], PART_LEN << count, out);
+        splitters.retain(|splitter| splitter.by.len() <= MOST_KEPT);
+    });
+}
+
+fn write_parts(digits: Digits, splitters: &[Splitter], len: usize, out: &mut String) {
+    let mut text = vec![b'0'; len];
+    write_padded(digits, splitters, &mut text);
+    let zeros = text.iter().take_while(|digit| **digit == b'0').count();
+    out.push_str(std::str::from_utf8(&text[zeros..]).expect("only decimal digits"));
+}
+
+/// Writes the decimal digits to the end of `text`, which only has zeros.
+fn write_padded(mut digits: Digits, splitters: &[Splitter], text: &mut [u8]) {
+    if digits.is_empty() {
         return;
     }
-    // Splits the number in the middle.
-    let half = (bit_length(&digits) as f64 * std::f64::consts::LOG10_2 / 2.0) as usize;
-    let (high, low) = divide(&digits, &power_of(&[10], half as u64));
-    write_decimal(high, least.saturating_sub(half), out);
-    write_decimal(low, half, out);
+    if let [others @ .., splitter] = splitters {
+        let (high, low) = splitter.split(&digits);
+        let (start, end) = text.split_at_mut(text.len() / 2);
+        write_padded(high, others, start);
+        return write_padded(low, others, end);
+    }
+    for text in text.rchunks_exact_mut(TENS_LEN) {
+        if digits.is_empty() {
+            break;
+        }
+        let part = divide_by_large(&mut digits, BY_TENS);
+        trim(&mut digits);
+        // Smaller numbers are faster to divide.
+        text[0] += (part / TENS_TOP) as u8;
+        write_nine((part / 1_000_000_000 % 1_000_000_000) as u32, &mut text[1..10]);
+        write_nine((part % 1_000_000_000) as u32, &mut text[10..]);
+    }
+}
+
+fn write_nine(mut number: u32, text: &mut [u8]) {
+    for pair in text.rchunks_exact_mut(2) {
+        let two = (number % 100) as u8;
+        number /= 100;
+        (pair[0], pair[1]) = (b'0' + two / 10, b'0' + two % 10);
+    }
+    text[0] = b'0' + number as u8;
 }
 
 unsafe fn big_repr(word: u64, out: &mut String) {
@@ -541,7 +636,7 @@ unsafe fn big_repr(word: u64, out: &mut String) {
         too_long();
     }
     let before = out.len();
-    write_decimal(digits.into_owned(), 0, out);
+    write_decimal(digits.into_owned(), out);
     if out.len() == before {
         out.push('0');
     }
@@ -866,20 +961,48 @@ unsafe fn big_divmod(a: u64, b: u64, line: i64, message: &str) -> (u64, u64) {
     big(a).divided_by(&big(b))
 }
 
-// These numbers are also in `ir::bigint`.
 const BIG_FLOOR_DIV: i64 = 0;
 const BIG_MOD: i64 = 1;
 const BIG_POW: i64 = 2;
 const BIG_SHL: i64 = 3;
 const BIG_SHR: i64 = 4;
-const BIG_AND: i64 = 5;
-const BIG_OR: i64 = 6;
 
 /// Larger numbers would not fit into memory.
 const MOST_BITS: u64 = 1 << 36;
 
+macro_rules! big_operators {
+    ($($name:ident = $op:ident;)*) => {
+        $(#[no_mangle]
+        pub unsafe extern "C" fn $name(a: u64, b: u64, line: i64) -> u64 {
+            big_op(a, b, $op, line)
+        })*
+    };
+}
+
+big_operators! {
+    py_big_floor_div = BIG_FLOOR_DIV;
+    py_big_mod = BIG_MOD;
+    py_big_pow = BIG_POW;
+    py_big_shl = BIG_SHL;
+    py_big_shr = BIG_SHR;
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn py_big_op(a: u64, b: u64, op: i64, line: i64) -> u64 {
+pub unsafe extern "C" fn py_big_and(a: u64, b: u64) -> u64 {
+    big(a).bits(&big(b), |a, b| a & b)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_or(a: u64, b: u64) -> u64 {
+    big(a).bits(&big(b), |a, b| a | b)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_xor(a: u64, b: u64) -> u64 {
+    big(a).bits(&big(b), |a, b| a ^ b)
+}
+
+unsafe fn big_op(a: u64, b: u64, op: i64, line: i64) -> u64 {
     let zero_division = if op == BIG_MOD {
         "ZeroDivisionError: integer modulo by zero"
     } else {
@@ -913,7 +1036,7 @@ pub unsafe extern "C" fn py_big_op(a: u64, b: u64, op: i64, line: i64) -> u64 {
             }
             new_big(base.negative && odd, power_of(&base.digits, count))
         }
-        BIG_SHL | BIG_SHR => {
+        _ => {
             let (number, count) = (big(a), big(b));
             if count.negative {
                 fail(line, "ValueError: negative shift count");
@@ -935,9 +1058,6 @@ pub unsafe extern "C" fn py_big_op(a: u64, b: u64, op: i64, line: i64) -> u64 {
             }
             new_big(number.negative, result)
         }
-        BIG_AND => big(a).bits(&big(b), |a, b| a & b),
-        BIG_OR => big(a).bits(&big(b), |a, b| a | b),
-        _ => big(a).bits(&big(b), |a, b| a ^ b),
     })
 }
 
@@ -989,6 +1109,32 @@ unsafe fn big_hash(word: u64) -> i64 {
         -1 => -2,
         hash => hash,
     }
+}
+
+/// Rounds to a power of ten if `digits` is negative; a tie goes to the even one.
+#[no_mangle]
+pub unsafe extern "C" fn py_round_int(word: u64, digits: i64) -> u64 {
+    let number = big(word);
+    if digits >= 0 {
+        py_big_retain(word);
+        return word;
+    }
+    if digits.unsigned_abs() > number.digits.len() as u64 * 20 {
+        return py_big_from_int(0);
+    }
+    let unit = Big { negative: false, digits: power_of(&[10], digits.unsigned_abs()).into() };
+    let (mut quotient, rest) = number.divided_by(&unit);
+    let twice = py_big_add(rest, rest);
+    let is_odd = big(quotient).digits.first().is_some_and(|digit| digit & 1 != 0);
+    let order = order_digits(&big(twice).digits, &unit.digits);
+    if order == Ordering::Greater || (order == Ordering::Equal && is_odd) {
+        let next = py_big_add(quotient, 3);
+        py_big_release(quotient);
+        quotient = next;
+    }
+    let result = big(quotient).times(&unit);
+    [quotient, rest, twice].into_iter().for_each(|word| py_big_release(word));
+    result
 }
 
 /// Less than 0, 0, or more than 0
@@ -1179,6 +1325,10 @@ unsafe fn big_digits(word: u64, code: char) -> (bool, String) {
 /// `pow(base, exponent, modulus)`
 #[no_mangle]
 pub unsafe extern "C" fn py_big_pow_mod(base: u64, exponent: u64, modulus: u64, line: i64) -> u64 {
+    if base & exponent & modulus & 1 != 0 {
+        // This is much faster.
+        return py_big_from_int(py_pow_mod(base as i64 >> 1, exponent as i64 >> 1, modulus as i64 >> 1, line));
+    }
     guard(|| {
         if modulus == 1 {
             fail(line, "ValueError: pow() 3rd argument cannot be 0");

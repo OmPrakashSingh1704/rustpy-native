@@ -21,9 +21,9 @@ function put(bytes) {
 put(runtimeBytes);
 if (!use_runtime()) throw new Error("the runtime is damaged");
 
-async function outcome(source, big = false) {
+async function outcome(source) {
   put(new TextEncoder().encode(source));
-  const length = compile(big);
+  const length = compile();
   const found = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer, result(), length)));
   if (found.error) return found;
   const module = new Uint8Array(memory.buffer, program(), found.program.size).slice();
@@ -59,7 +59,7 @@ const names = readdirSync(tests).filter((name) => name.endsWith(".py")).map((nam
 const chosen = names.filter((name) => !LEFT_OUT.includes(name));
 for (const name of chosen) {
   const text = (ending) => readFileSync(new URL(name + ending, tests), "utf8").replaceAll("\r\n", "\n");
-  const found = await outcome(text(".py"), name === "big_ints_option");
+  const found = await outcome(text(".py"));
   check(name, found.output === text(".out"), found);
 }
 

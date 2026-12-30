@@ -26,3 +26,20 @@ for size in [1, 2, 11, 12, 13, 31, 32, 33, 39, 40, 41, 63, 64, 65, 79, 80, 81, 1
         most = 2 ** 64 ** 1 * n - 1
         total = (total * 31 + square + most * most + most * n) % (10 ** 50 + 9)
 print(total)
+
+# Long numbers are split at powers of ten to print them.
+total = 0
+power = 1
+for length in range(1, 4200):
+    power = power * 10
+    if length % 97 < 2 or length % 152 < 2:
+        for n in [power - 1, power, power + 1, power // 7, power * 2 // 3]:
+            text = str(n)
+            value = 0
+            for i in range(0, len(text), 15):
+                part = text[i:i + 15]
+                value = value * 10 ** len(part) + int(part)
+            if value != n:
+                print("wrong", length)
+            total = (total * 31 + len(text) + int(text[-12:])) % 1000000007
+print(total)

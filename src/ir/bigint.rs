@@ -52,19 +52,17 @@ impl<'a> Lowering<'a> {
     }
 
     fn big_op(&mut self, op: BinaryOp, a: Reg, b: Reg, pos: Pos) -> Reg {
-        // These numbers are also in the runtime.
-        let code = match op {
-            BinaryOp::FloorDiv => 0,
-            BinaryOp::Mod => 1,
-            BinaryOp::Pow => 2,
-            BinaryOp::Shl => 3,
-            BinaryOp::Shr => 4,
-            BinaryOp::BitAnd => 5,
-            BinaryOp::BitOr => 6,
-            _ => 7,
+        let function = match op {
+            BinaryOp::FloorDiv => &rt::BIG_FLOOR_DIV,
+            BinaryOp::Mod => &rt::BIG_MOD,
+            BinaryOp::Pow => &rt::BIG_POW,
+            BinaryOp::Shl => &rt::BIG_SHL,
+            BinaryOp::Shr => &rt::BIG_SHR,
+            BinaryOp::BitAnd => return self.runtime(&rt::BIG_AND, vec![a, b]),
+            BinaryOp::BitOr => return self.runtime(&rt::BIG_OR, vec![a, b]),
+            _ => return self.runtime(&rt::BIG_XOR, vec![a, b]),
         };
-        let code = self.int(code);
-        self.runtime_line(&rt::BIG_OP, vec![a, b, code], pos)
+        self.runtime_line(function, vec![a, b], pos)
     }
 
     /// Turns an owned big integer into an int.

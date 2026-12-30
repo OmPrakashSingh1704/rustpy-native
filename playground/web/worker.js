@@ -28,7 +28,7 @@ onmessage = async ({ data }) => {
   const begin = performance.now();
   try {
     put(wasm, new TextEncoder().encode(data.source));
-    const length = wasm.compile(data.big);
+    const length = wasm.compile();
     const text = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.result(), length));
     const result = JSON.parse(text);
     if (result.program) {

@@ -319,7 +319,7 @@ pub unsafe extern "C" fn py_object_type_name(object: *const PyObject) -> *const 
 }
 
 fn overflow<T>(line: i64) -> T {
-    raise(line, "OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit")
+    raise(line, "OverflowError: Python int too large to convert to C ssize_t")
 }
 
 #[no_mangle]
@@ -4939,21 +4939,6 @@ pub extern "C" fn py_pow_mod(base: i64, exponent: i64, modulus: i64, line: i64) 
     })
 }
 
-/// Rounds to a power of ten if `digits` is negative; a tie goes to the even one.
-#[no_mangle]
-pub extern "C" fn py_round_int(n: i64, digits: i64, line: i64) -> i64 {
-    if digits >= 0 {
-        return n;
-    }
-    if digits < -19 {
-        return 0;
-    }
-    let unit = 10i128.pow(digits.unsigned_abs() as u32);
-    let (quotient, rest) = ((n as i128).div_euclid(unit), (n as i128).rem_euclid(unit));
-    let up = rest * 2 > unit || (rest * 2 == unit && quotient % 2 != 0);
-    i64::try_from((quotient + up as i128) * unit).unwrap_or_else(|_| overflow(line))
-}
-
 /// The last value of a range that is not empty.
 #[no_mangle]
 pub extern "C" fn py_range_last(start: i64, step: i64, count: i64) -> i64 {
@@ -5126,8 +5111,8 @@ pub extern "C" fn py_float_pow(a: f64, b: f64, line: i64) -> f64 {
 }
 
 #[no_mangle]
-pub extern "C" fn py_round_float(n: f64, line: i64) -> i64 {
-    py_float_to_int(n.round_ties_even(), line)
+pub extern "C" fn py_round_float(n: f64, line: i64) -> u64 {
+    py_float_to_big(n.round_ties_even(), line)
 }
 
 /// Rounds the exact value of `n` to some digits after the point, or before it

@@ -58,10 +58,12 @@ itself, and a list that holds lists like itself without an end is an error.
 
 ## Large integers
 
-`src/semantic/growth.rs` looks for operators whose results are likely to grow, such as
-`x *= y` in a loop. Their results have the type `Type::Big`, and so has everything
-calculated from them. Such a value is a 63-bit number in the machine word itself, or a
-pointer to its digits; see `src/runtime/bigint.rs`. Other integers are plain 64-bit numbers.
+What cannot need more than 64 bits, such as a length or the variable of a loop over a
+range, is a plain machine number, `Type::Int`. The results of arithmetic have the type
+`Type::Big`: a 63-bit number in the machine word itself, or a pointer to its digits; see
+`src/runtime/bigint.rs`. The code generators do operations on small ones without a call
+(`small_ints`), so programs that never need large numbers are almost as fast as with
+machine numbers.
 
 ## Modules
 

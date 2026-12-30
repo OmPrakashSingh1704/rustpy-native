@@ -294,9 +294,8 @@ impl<'a> Analyzer<'a> {
             "any" => (Fold::Any, Type::Bool),
             "all" => (Fold::All, Type::Bool),
             // The sum of floats is more exact than one addition after the other.
-            _ if !matches!(item, Type::Int | Type::Bool) => return Ok(Err(list)),
-            _ if self.wide(pos) => return Ok(Err(list)),
-            _ => (Fold::Sum, Type::Int),
+            _ if !matches!(item, Type::Int | Type::Big | Type::Bool) => return Ok(Err(list)),
+            _ => (Fold::Sum, Type::Big),
         };
         match list.kind {
             ExprKind::Comprehension { mut element, value: None, clauses } => {

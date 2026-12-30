@@ -73,18 +73,7 @@ macro_rules! programs {
         }
     )*};
 }
-programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, big_powers, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
-
-#[test]
-fn big_ints_option() {
-    let source = include_str!("programs/big_ints_option.py");
-    let expected = include_str!("programs/big_ints_option.out").replace("\r\n", "\n");
-    for check in [false, true] {
-        let mut sources = Sources::from_text("", source);
-        sources.big_ints = true;
-        assert_eq!(run_files(&mut sources, "", check), (expected.clone(), String::new(), 0));
-    }
-}
+programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, big_powers, big_everywhere, big_library, big_containers, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
 
 /// Each program prints "start" and must then fail with the given message.
 macro_rules! runtime_errors {
@@ -164,14 +153,6 @@ runtime_errors! {
         => "line 5: TypeError: '<' not supported between instances of 'A' and 'NoneType'";
     negative_len: "class A:\n  def __len__(self): return -1\nprint(len(A()))"
         => "line 4: ValueError: __len__() should return >= 0";
-    add_overflow: "x = 9223372036854775807\nx = x + 1\nprint(x)"
-        => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
-    mul_overflow: "x = 4611686018427387904\nprint(x * -3)"
-        => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
-    negate_overflow: "x = -9223372036854775807 - 1\nprint(-x)"
-        => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
-    floor_div_overflow: "x = -9223372036854775807 - 1\ny = -1\nz = x % y\nprint(x // y)"
-        => "line 5: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     zero_division: "x = 0\nprint(1 / x)" => "line 3: ZeroDivisionError: division by zero";
     zero_modulo: "x = 0\nprint(1 % x)" => "line 3: ZeroDivisionError: integer modulo by zero";
     zero_step: "x = 0\nfor i in range(1, 2, x):\n  pass"
@@ -200,8 +181,6 @@ runtime_errors! {
     index_missing: "x = ['a']\nx.index('b')" => "line 3: ValueError: 'b' is not in list";
     empty_separator: "'a'.split('')" => "line 2: ValueError: empty separator";
     empty_max: "x = [1]\nx.pop()\nmax(x)" => "line 4: ValueError: max() iterable argument is empty";
-    sum_overflow: "x = [9223372036854775807, 1]\nsum(x)"
-        => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     dict_changed: "d = {1: 1}\nfor k in d:\n  d[k + 1] = 1"
         => "line 3: RuntimeError: dictionary changed size during iteration";
     unpack_too_few: "x = [1]\na, b = x" => "line 3: ValueError: not enough values to unpack (expected 2, got 1)";
@@ -212,7 +191,6 @@ runtime_errors! {
     bad_format_spec: "f'{1:abc}'" => "line 2: ValueError: Invalid format specifier 'abc' for object of type 'int'";
     bad_string_format: "f\"{'a':+}\"" => "line 2: ValueError: Sign not allowed in string format specifier";
     bad_int: "int(' 4x')" => "line 2: ValueError: invalid literal for int() with base 10: ' 4x'";
-    int_overflow: "s = str(9223372036854775807)\nint(s[:-1] + chr(56))" => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     bad_float: "float('1_.5')" => "line 2: ValueError: could not convert string to float: '1_.5'";
     end_of_input: "input()" => "line 2: EOFError: EOF when reading a line";
     bad_chr: "chr(-1)" => "line 2: ValueError: chr() arg not in range(0x110000)";
@@ -220,7 +198,6 @@ runtime_errors! {
     round_nan: "round(float('nan'))" => "line 2: ValueError: cannot convert float NaN to integer";
     no_inverse: "pow(2, -1, 4)" => "line 2: ValueError: base is not invertible for the given modulus";
     negative_shift: "x = -1\n1 << x" => "line 3: ValueError: negative shift count";
-    shift_overflow: "x = 63\n1 << x" => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     zero_slice_step: "x = 0\n[1][::x]" => "line 3: ValueError: slice step cannot be zero";
     unpack_rest_too_few: "x = [1]\na, *b, c = x"
         => "line 3: ValueError: not enough values to unpack (expected at least 2, got 1)";
@@ -622,5 +599,5 @@ fn listings() {
     for text in [&listing.clif, &listing.asm] {
         assert!(text.contains("; twice\n"), "{text}");
     }
-    assert!(listing.asm.contains("py_print_int") && !listing.asm.contains("userextname"), "{}", listing.asm);
+    assert!(listing.asm.contains("py_print_str") && !listing.asm.contains("userextname"), "{}", listing.asm);
 }

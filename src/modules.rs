@@ -41,8 +41,6 @@ pub struct Sources {
     /// Where to look for modules. Without it, only library modules exist.
     folder: Option<PathBuf>,
     files: Vec<SourceFile>,
-    /// Whether arithmetic with integers has no limit.
-    pub big_ints: bool,
 }
 
 struct SourceFile {
@@ -63,7 +61,7 @@ impl Sources {
     /// A program that has no place, and so no other files.
     pub fn from_text(path: &str, text: &str) -> Sources {
         let main = SourceFile { number: 0, path: path.into(), name: String::new(), text: text.into() };
-        Sources { folder: None, files: vec![main], big_ints: false }
+        Sources { folder: None, files: vec![main] }
     }
 
     fn file(&self, number: u32) -> &SourceFile {

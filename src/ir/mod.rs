@@ -174,14 +174,12 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::StrPad => (&rt::STR_PAD, true),
         Method::StrZeros => (&rt::STR_ZEROS, false),
         Method::StrPercent => (&rt::STR_PERCENT, true),
-        Method::StrToInt => (&rt::STR_TO_INT, true),
         Method::StrToFloat => (&rt::STR_TO_FLOAT, true),
         Method::Ord => (&rt::ORD, true),
         Method::Chr => (&rt::CHR, true),
-        Method::PowMod => (&rt::POW_MOD, true),
         Method::RoundFloat => (&rt::ROUND_FLOAT, true),
         Method::RoundFloatTo => (&rt::ROUND_FLOAT_TO, true),
-        Method::RoundInt => (&rt::ROUND_INT, true),
+        Method::RoundInt => (&rt::ROUND_INT, false),
         Method::Input => (&rt::INPUT, true),
         Method::StrJoin => (&rt::STR_JOIN, true),
         Method::StrReplace => (&rt::STR_REPLACE, false),
@@ -2315,7 +2313,12 @@ impl<'a> Lowering<'a> {
         match expr {
             Some(expr) if matches!(expr.ty, Type::Optional(_)) => {
                 let value = (self.expr(expr), expr.ty);
-                self.if_none(value, Type::Int, |s| s.int(default), |s, inside| s.to_int(inside))
+                let result = self.if_none(value, Type::Int, |s| s.int(default), |s, inside| match inside.1 {
+                    Type::Big => s.big_builtin(Builtin::Clamp, inside, expr.pos).expect("is for big integers"),
+                    _ => s.to_int(inside),
+                });
+                self.release(value);
+                result
             }
             Some(expr) => self.int_value(expr),
             None => self.int(default),
@@ -2530,7 +2533,7 @@ impl<'a> Lowering<'a> {
                     }
                 }
             }
-            ExprKind::Fold { fold, element, clauses } => self.fold(*fold, element, clauses, expr.pos),
+            ExprKind::Fold { fold, element, clauses } => self.fold(*fold, element, clauses),
             ExprKind::Yield { .. }
             | ExprKind::YieldEach { .. }
             | ExprKind::Delegate(_)

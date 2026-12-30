@@ -1411,6 +1411,7 @@ impl<'a> Analyzer<'a> {
         let mut targets = Vec::new();
         let mut returns = false;
         let object = given.positional[0];
+        let mut accepted = Vec::new();
         for Choice { key, first, classes } in choices {
             let mut passed = if let First::Object(_) = first {
                 let count = given.values.len();
@@ -1438,8 +1439,10 @@ impl<'a> Analyzer<'a> {
                 types[0] = Type::Class(owner);
             }
             let keywords = self.passed_keywords(&key, &passed);
-            let Some(function) = self.specialize_in(&key, None, types, keywords, pos)? else { continue };
+            let Some(function) = self.specialize_in(&key, None, types.clone(), keywords, pos)? else { continue };
             self.pass(cx, function, &mut passed, &mut given.values);
+            let owner = if let First::Object(owner) = first { Some(owner) } else { None };
+            accepted.push((targets.len(), key, owner, types));
             if self.instances[function].never_returns {
                 targets.push((classes, Target { function, passed }));
                 continue;
@@ -1451,6 +1454,24 @@ impl<'a> Analyzer<'a> {
             };
             ty = merged;
             targets.push((classes, Target { function, passed }));
+        }
+        // A later method can need a list with more general items than an earlier one.
+        for (at, key, owner, before) in accepted {
+            let target = &mut targets[at].1;
+            let mut types = self.passed_types(&key, &target.passed, &given.values, pos)?;
+            if let Some(owner) = owner {
+                types[0] = Type::Class(owner);
+            }
+            if types == before {
+                continue;
+            }
+            let keywords = self.passed_keywords(&key, &target.passed);
+            let Some(function) = self.specialize_in(&key, None, types, keywords, pos)? else { continue };
+            self.pass(cx, function, &mut target.passed, &mut given.values);
+            target.function = function;
+            if !self.instances[function].never_returns {
+                ty = ty.mix(self.instances[function].ret).unwrap_or(ty);
+            }
         }
         if !returns && !targets.is_empty() {
             ty = Type::None;

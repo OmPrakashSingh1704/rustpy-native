@@ -34,9 +34,9 @@ pub extern "C" fn reserve(len: usize) -> *mut u8 {
 
 /// Compiles the program, and returns the length of the result.
 #[no_mangle]
-pub extern "C" fn compile(big_ints: bool) -> usize {
+pub extern "C" fn compile() -> usize {
     let source = INPUT.with_borrow(|input| String::from_utf8_lossy(input).into_owned());
-    let output = stages(&source, big_ints);
+    let output = stages(&source);
     OUTPUT.with_borrow_mut(|out| {
         *out = output;
         out.len()
@@ -66,16 +66,16 @@ pub extern "C" fn use_runtime() -> bool {
 }
 
 /// Everything there is to show, up to the first stage that fails.
-fn stages(source: &str, big_ints: bool) -> String {
+fn stages(source: &str) -> String {
     let mut fields = Vec::new();
-    if let Err(error) = run_stages(source, big_ints, &mut fields) {
+    if let Err(error) = run_stages(source, &mut fields) {
         fields.push(("error", error));
     }
     let fields: Vec<String> = fields.iter().map(|(name, value)| format!("\"{name}\":{value}")).collect();
     format!("{{{}}}", fields.join(","))
 }
 
-fn run_stages(source: &str, big_ints: bool, fields: &mut Vec<(&str, String)>) -> Result<(), String> {
+fn run_stages(source: &str, fields: &mut Vec<(&str, String)>) -> Result<(), String> {
     let located = |e: CompileError| {
         format!("{{\"line\":{},\"col\":{},\"message\":{}}}", e.pos.line_in_file(), e.pos.col, json(&e.message))
     };
@@ -85,7 +85,6 @@ fn run_stages(source: &str, big_ints: bool, fields: &mut Vec<(&str, String)>) ->
     fields.push(("ast", json(&format!("{:#?}\n", parser::parse(&tokens).map_err(located)?))));
 
     let mut sources = Sources::from_text("main.py", source);
-    sources.big_ints = big_ints;
     let (module, warnings) = driver::compile_files(&mut sources).map_err(located)?;
     let warnings: Vec<String> = warnings.iter().map(|text| json(text)).collect();
     fields.push(("warnings", format!("[{}]", warnings.join(","))));

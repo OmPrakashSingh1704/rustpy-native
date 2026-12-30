@@ -219,18 +219,18 @@ pub unsafe extern "C" fn py_math_norm(list: *const PyList, _line: i64) -> f64 {
 }
 
 #[no_mangle]
-pub extern "C" fn py_math_floor(x: f64, line: i64) -> i64 {
-    py_float_to_int(x.floor(), line)
+pub extern "C" fn py_math_floor(x: f64, line: i64) -> u64 {
+    py_float_to_big(x.floor(), line)
 }
 
 #[no_mangle]
-pub extern "C" fn py_math_ceil(x: f64, line: i64) -> i64 {
-    py_float_to_int(x.ceil(), line)
+pub extern "C" fn py_math_ceil(x: f64, line: i64) -> u64 {
+    py_float_to_big(x.ceil(), line)
 }
 
 #[no_mangle]
-pub extern "C" fn py_math_trunc(x: f64, line: i64) -> i64 {
-    py_float_to_int(x, line)
+pub extern "C" fn py_math_trunc(x: f64, line: i64) -> u64 {
+    py_float_to_big(x, line)
 }
 
 #[no_mangle]
@@ -362,12 +362,25 @@ pub extern "C" fn py_random_random(_line: i64) -> f64 {
 }
 
 #[no_mangle]
-pub extern "C" fn py_random_bits(count: i64, line: i64) -> i64 {
-    match count {
-        ..=-1 => raise(line, "ValueError: number of bits must be non-negative"),
-        0..=63 => twister().bits(count as u32) as i64,
-        _ => overflow(line),
+pub unsafe extern "C" fn py_random_seed_big(seed: u64, _line: i64) {
+    let mut key: Vec<u32> = big(seed).digits.iter().flat_map(|digit| [*digit as u32, (digit >> 32) as u32]).collect();
+    while key.len() > 1 && key.last() == Some(&0) {
+        key.pop();
     }
+    twister().seed(if key.is_empty() { &[0] } else { &key });
+}
+
+#[no_mangle]
+pub extern "C" fn py_random_bits(count: i64, line: i64) -> u64 {
+    if count < 0 {
+        return raise(line, "ValueError: number of bits must be non-negative");
+    }
+    random_digits(count as usize)
+}
+
+fn random_digits(count: usize) -> u64 {
+    let parts = (0..count.div_ceil(64)).map(|i| twister().bits((count - i * 64).min(64) as u32));
+    new_big(false, parts.collect())
 }
 
 /// A number from 0 up to but not including `limit`, which must be positive.
@@ -379,6 +392,21 @@ pub extern "C" fn py_random_below(limit: i64, _line: i64) -> i64 {
         if number < limit {
             return number;
         }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_random_below_big(limit: u64, line: i64) -> u64 {
+    if let Some(limit) = big_as_int(limit) {
+        return py_big_from_int(py_random_below(limit, line));
+    }
+    let count = bit_length(&big(limit).digits);
+    loop {
+        let number = random_digits(count);
+        if order_bigs(number, limit) == Ordering::Less {
+            return number;
+        }
+        py_big_release(number);
     }
 }
 

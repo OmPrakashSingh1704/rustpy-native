@@ -293,22 +293,19 @@ impl<'a> Lowering<'a> {
 
     // ---- Loops with one result ----
 
-    pub(super) fn fold(&mut self, fold: Fold, element: &Expr, clauses: &[Clause], pos: Pos) -> Reg {
+    pub(super) fn fold(&mut self, fold: Fold, element: &Expr, clauses: &[Clause]) -> Reg {
         clauses.iter().for_each(|clause| self.renew_cells(&clause.pattern));
-        let result = self.new_local(if fold == Fold::Sum { Ty::I64 } else { Ty::Bool });
-        let start = if fold == Fold::Sum { self.int(0) } else { self.bool(fold == Fold::All) };
+        if fold == Fold::Sum {
+            return self.sum(element, clauses);
+        }
+        let result = self.new_local(Ty::Bool);
+        let start = self.bool(fold == Fold::All);
         self.store(result, start);
         let end = self.new_block();
         self.enter_loop(end, end);
         let target = self.loops.pop().expect("just added");
         self.clauses(clauses, &mut |s| {
             let value = s.expr(element);
-            if fold == Fold::Sum {
-                let rhs = s.to_int((value, element.ty));
-                let (lhs, target) = (s.load(result), s.error_target());
-                let sum = s.define(|dst| Instruction::IntChecked { dst, op: Arith::Add, lhs, rhs, line: pos.line, target });
-                return s.store(result, sum);
-            }
             // The first item that decides it ends all loops.
             let (decided, next) = (s.new_block(), s.new_block());
             if fold == Fold::Any {
@@ -324,5 +321,35 @@ impl<'a> Lowering<'a> {
         });
         self.enter(end);
         self.load(result)
+    }
+
+    /// Adds up integers of any size.
+    fn sum(&mut self, element: &Expr, clauses: &[Clause]) -> Reg {
+        // An error in the loop must release the sum, so something has to own it.
+        let zero = self.int(0);
+        let zero = self.to_big((zero, Type::Int));
+        let owner = (self.tuple(vec![(zero, Type::Big)]), Type::tuple(vec![Type::Big]));
+        self.hold(owner);
+        let end = self.new_block();
+        self.enter_loop(end, end);
+        self.loops.pop();
+        let place = |s: &mut Self| s.define(|dst| Instruction::TupleItem { dst, tuple: owner.0, index: 0 });
+        self.clauses(clauses, &mut |s| {
+            let value = s.expr(element);
+            let value = if element.ty == Type::Big { value } else { s.to_big((value, element.ty)) };
+            let address = place(s);
+            let old = s.define(|dst| Instruction::LoadItem { dst, address, ty: Ty::Ptr });
+            let src = s.runtime(&rt::BIG_ADD, vec![old, value]);
+            s.emit(Instruction::StoreItem { address, src });
+            s.release((old, Type::Big));
+            s.release((value, Type::Big));
+        });
+        self.enter(end);
+        let address = place(self);
+        let sum = self.define(|dst| Instruction::LoadItem { dst, address, ty: Ty::Ptr });
+        self.retain((sum, Type::Big));
+        self.unhold(owner.0);
+        self.release(owner);
+        sum
     }
 }
