@@ -11,10 +11,17 @@ def _sum(items, start):
     if isinstance(start, (int, float, complex)):
         # The sum of floats is more exact than one addition after the other.
         numbers = [start]
-        for item in items:
-            numbers.append(item)
+        given = list(items)
+        for item in given:
+            if isinstance(item, (int, float, complex)):
+                numbers.append(item)
+            else:
+                return _add(given, start)
         return sum(numbers)
-    total = start
+    return _add(items, start)
+
+
+def _add(items, total):
     for item in items:
         total = total + item
     return total
