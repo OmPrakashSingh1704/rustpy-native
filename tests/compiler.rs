@@ -572,3 +572,14 @@ fn import_errors() {
     let (_dir, mut sources) = folder(&[("main.py", "import main\n")]);
     assert_eq!(compile_files(&mut sources).err().unwrap().message, "'main' is the main file of this program, which cannot be imported");
 }
+
+/// What `emit clif` and `emit asm` print, and the demo page shows.
+#[test]
+fn listings() {
+    let (module, _) = compile_to_ir("def twice(n):\n    return n + n\nprint(twice(4))").unwrap();
+    let (_, listing) = rustpy_native::codegen::compile(&module, true).unwrap();
+    for text in [&listing.clif, &listing.asm] {
+        assert!(text.contains("; twice\n"), "{text}");
+    }
+    assert!(listing.asm.contains("py_print_int") && !listing.asm.contains("userextname"), "{}", listing.asm);
+}

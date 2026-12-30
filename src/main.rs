@@ -10,7 +10,7 @@ Usage:
     rustpy build FILE.py [-o OUTPUT]             compile to a native executable
     rustpy run [--check] FILE.py [ARGUMENT...]   compile and run; --check verifies
                                                  reference counting
-    rustpy emit tokens|ast|ir|clif FILE.py       print an intermediate stage
+    rustpy emit tokens|ast|ir|clif|asm FILE.py   print an intermediate stage
 
 With --big-ints after 'build', 'run' or 'emit', no arithmetic with integers can
 overflow. The program is slower. Without it, integers have 64 bits unless they
@@ -57,7 +57,7 @@ fn cli() -> Result<ExitCode, String> {
             let status = Command::new(&program).args(arguments).status().map_err(|e| format!("cannot run the program: {e}"))?;
             Ok(ExitCode::from(status.code().map_or(1, |c| if c == 0 { 0 } else { (c as u8).max(1) })))
         }
-        ["emit", stage @ ("tokens" | "ast" | "ir" | "clif"), file] => {
+        ["emit", stage @ ("tokens" | "ast" | "ir" | "clif" | "asm"), file] => {
             print!("{}", emit(stage, file, big_ints)?);
             Ok(ExitCode::SUCCESS)
         }
@@ -98,6 +98,6 @@ fn emit(stage: &str, file: &str, big_ints: bool) -> Result<String, String> {
     if stage == "ir" {
         return Ok(module.to_string());
     }
-    let (_, clif) = codegen::compile(&module, true).map_err(|e| e.to_string())?;
-    Ok(clif)
+    let (_, listing) = codegen::compile(&module, true).map_err(|e| e.to_string())?;
+    Ok(if stage == "clif" { listing.clif } else { listing.asm })
 }

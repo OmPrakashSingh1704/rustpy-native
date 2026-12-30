@@ -1,0 +1,5 @@
+{
+  "name": "rustpy-native",
+  "image": "mcr.microsoft.com/devcontainers/rust:1",
+  "postCreateCommand": "cargo install --path . --locked && rustpy run examples/primes.py"
+}

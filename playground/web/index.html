@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rustpy playground: from Python to machine code</title>
+<meta name="description" content="Type Python and see every stage of an ahead-of-time compiler, down to x86-64 machine code. Runs in your browser.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23b4410e'/><path d='M4 5l3 3-3 3M8.5 11.5H12' stroke='white' stroke-width='1.6' fill='none'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>rustpy</h1>
+    <p>A compiler from a subset of Python to native programs, written in Rust. Edit the
+    program and see each stage. The compiler itself runs in this page.</p>
+  </div>
+  <nav>
+    <a href="https://github.com/OmPrakashSingh1704/rustpy-native">Source on GitHub</a>
+    <a href="https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation">What is not supported</a>
+    <a href="https://codespaces.new/OmPrakashSingh1704/rustpy-native">Run programs in a Codespace</a>
+  </nav>
+</header>
+<main>
+  <section class="pane" aria-label="Program">
+    <div class="bar">
+      <label>Example <select id="examples"></select></label>
+      <label title="No arithmetic with integers can overflow, but it is slower"><input type="checkbox" id="big"> --big-ints</label>
+      <button id="share" type="button">Copy link</button>
+    </div>
+    <div class="editor">
+      <pre id="gutter" aria-hidden="true"></pre>
+      <textarea id="source" aria-label="Python program" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+    </div>
+  </section>
+  <section class="pane" aria-label="Result">
+    <div class="bar stages" id="stages" role="tablist" aria-label="Stages of the compiler"></div>
+    <p class="about" id="about"></p>
+    <pre id="view" role="tabpanel" tabindex="0"></pre>
+  </section>
+</main>
+<footer id="status" role="status">Loading the compiler (1.5 MB)…</footer>
+<script src="examples.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

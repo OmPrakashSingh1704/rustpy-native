@@ -1,0 +1,15 @@
+# Changes
+
+## Unreleased
+
+The first public version.
+
+- Numbers, including integers without a limit and complex numbers, text, bytes, lists, dicts,
+  sets, tuples and `None`
+- Functions with all kinds of parameters, closures, lambdas and decorators
+- Classes with multiple inheritance, properties and special methods
+- Exceptions, `with`, generators, `async` and `await`
+- Imports of your own files, and parts of `math`, `random`, `sys`, `time`, `os`, `io` and `asyncio`
+- Text and binary files
+- Reference counting, and a search for objects that refer to each other in a circle
+- A demo page that runs the compiler in a browser

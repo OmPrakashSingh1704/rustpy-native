@@ -1,0 +1,100 @@
+# How the compiler works
+
+```
+source -> lexer -> parser -> modules -> semantic -> ir -> codegen (Cranelift) -> driver (link with runtime) -> executable
+```
+
+`rustpy emit` prints what the stages make of a program, and the
+[demo](https://omprakashsingh1704.github.io/rustpy-native/) shows the same in a browser.
+
+| Stage | Where | What it does |
+| --- | --- | --- |
+| Lexer | `src/lexer` | Splits the text into tokens, including indentation. |
+| Parser | `src/parser` | Builds the syntax tree, without types. |
+| Modules | `src/modules.rs` | Joins a program and the files it imports. |
+| Semantic | `src/semantic` | Works out types and builds a typed tree. Almost all compile-time errors come from here. |
+| IR | `src/ir` | Turns the typed tree into basic blocks and decides who owns each object. |
+| Codegen | `src/codegen` | Translates the IR for Cranelift, which writes an object file. |
+| Driver | `src/driver.rs` | Compiles the runtime once, and links it with the object file. |
+| Runtime | `src/runtime` | Strings, lists, dicts, files, errors and so on, written in Rust with the standard library only. |
+
+The runtime is not a dependency but text inside the compiler. `rustc` compiles it on the
+first build, and the result is kept in `rustpy-runtime` next to the compiler's executable.
+The table in `src/runtime/mod.rs` tells the code generator the signature of each function,
+and must match the functions themselves.
+
+## Types
+
+Functions have no declared types, so each is compiled once for every
+combination of argument types it is called with. `add(1, 2)` becomes native
+integer addition, and `add("a", "b")` a separate function. Methods work the same
+way. Which method a call runs is decided at compile time, unless subclasses
+override it; then the class of the object selects it at run time.
+
+The type of a function value says which functions it can be. So `apply(f, x)` is
+compiled separately for each `f`, and calls it directly. Only where a variable can
+hold several functions does the value select one at run time. Nested functions get
+the variables they use as extra arguments; those that can still change are shared
+through a cell on the heap. See `src/semantic/scopes.rs` and
+`src/semantic/functions.rs`.
+
+## Large integers
+
+`src/semantic/growth.rs` looks for operators whose results are likely to grow, such as
+`x *= y` in a loop. Their results have the type `Type::Big`, and so has everything
+calculated from them. Such a value is a 63-bit number in the machine word itself, or a
+pointer to its digits; see `src/runtime/bigint.rs`. Other integers are plain 64-bit numbers.
+
+## Modules
+
+`src/modules.rs` joins a program and the files it imports into one syntax tree, before
+types are worked out: global names of a module `shapes` get the ending `¦shapes`, and
+its statements go where it is first imported. The rest of the compiler does not know
+about modules. The line number in a position also holds the number of the file.
+
+Library modules are Python files in `src/library`, embedded in the compiler. What they
+cannot do themselves they get from functions of the runtime in `src/runtime/library.rs`:
+a call of `__math_sin(x)` there runs `py_math_sin`. To add one, list it in `NATIVES` in
+`src/runtime/mod.rs`. Errors inside a library module are reported at the line of the
+program that called it.
+
+## Generators
+
+A generator function becomes two: one that makes the generator object, and one that runs
+the body from one `yield` to the next. What the body still needs after a `yield` is
+kept in the object, see `src/ir/suspend.rs`. Loops over `enumerate(x)` and similar
+calls, and calls such as `sum(x for x in y)`, need no object. Coroutines are generators
+too, which the event loop in `src/runtime/rt.rs` runs.
+
+## Memory management
+
+Strings, lists, tuples, dicts and objects are reference counted: `src/ir/mod.rs` decides
+who owns what and `src/runtime/rt.rs` does the counting. A string with a single owner grows in
+place, so `s += x` in a loop takes linear time. To verify the counting, run
+
+```
+cargo run -- run --check FILE.py
+```
+
+which fails if an object is used after it was freed, or is never freed.
+
+Objects that refer to each other in a circle, such as a parent and child that
+know each other, keep each other's counts up. The compiler knows from the types of
+the attributes which classes can be part of a circle, and tracks their objects. When
+there are many more of them than after the last search, the runtime looks for those
+that only other tracked objects refer to, and frees them; see `collect_circles` in
+`src/runtime/rt.rs`. Programs without such classes do not pay for this.
+
+## Errors
+
+In a program with a `try`, `with` or generator, compiled code checks for a pending exception
+after everything that can fail, and releases what it was using on the way to the
+handler; see `src/ir/unwind.rs`. Other programs contain no such checks: their first
+error ends them.
+
+## The demo page
+
+`playground` compiles the compiler itself to WebAssembly. Everything up to machine code
+works there; linking does not, so the page shows output that was recorded when it was
+built. `python playground/build.py` builds it, and `.github/workflows/pages.yml`
+publishes it. It needs the target `wasm32-unknown-unknown` and Node.js.

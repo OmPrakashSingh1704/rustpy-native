@@ -1,0 +1,30 @@
+name: Wrong result or crash
+description: A program behaves differently from CPython, or the compiler fails
+labels: [bug]
+body:
+  - type: textarea
+    id: program
+    attributes:
+      label: The program, as short as possible
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What CPython prints
+      render: text
+  - type: textarea
+    id: actual
+    attributes:
+      label: What rustpy prints
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and commit
+      placeholder: Ubuntu 24.04 on x86-64, commit 1234567
+    validations:
+      required: true

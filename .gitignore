@@ -2,3 +2,4 @@ target/
 *.exe
 *.o
 *.pdb
+site/

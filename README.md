@@ -1,37 +1,98 @@
 # rustpy-native
 
+[![CI](https://github.com/OmPrakashSingh1704/rustpy-native/actions/workflows/ci.yml/badge.svg)](https://github.com/OmPrakashSingh1704/rustpy-native/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+
 An ahead-of-time compiler, written in Rust, from a subset of Python to native
 executables. The executables need neither Python nor Rust to run.
 
-```
-source -> lexer -> parser -> modules -> semantic -> ir -> codegen (Cranelift) -> driver (link with runtime) -> .exe
-```
+**[Try the demo](https://omprakashsingh1704.github.io/rustpy-native/)**: type Python in your browser and see every stage of
+the compiler, down to machine code. To run programs without installing anything,
+[open a Codespace](https://codespaces.new/OmPrakashSingh1704/rustpy-native).
 
-## Setup
+```python
+# examples/primes.py
+def primes():
+    found = []
+    n = 2
+    while True:
+        if all(n % p for p in found):
+            found.append(n)
+            yield n
+        n += 1
 
-Install Rust from <https://rustup.rs>. On Windows, either install the Visual
-Studio C++ Build Tools, or use the toolchain that brings its own linker:
 
-```
-rustup default stable-x86_64-pc-windows-gnu
-```
+def take(count, items):
+    for _, item in zip(range(count), items):
+        yield item
 
-`rustc` is also needed when *using* the compiler: it builds the small runtime
-library (`src/runtime`) and links it with the generated object file. The
-library is compiled once, on the first build, and kept in `rustpy-runtime` next to
-the compiler's executable.
 
-## Usage
-
-```
-cargo run -- build examples/sum.py        # writes examples/sum.exe
-cargo run -- run examples/sum.py          # more arguments go to the program
-cargo run -- emit tokens examples/sum.py  # or: ast, ir, clif
-cargo test
+print(*take(12, primes()))
+print(sum(p * p for p in take(100, primes())))
 ```
 
-Integers have 64 bits, except where the compiler sees that they can get larger. With
-`--big-ints` after `build`, `run` or `emit`, none has a limit, but arithmetic is slower.
+```console
+$ rustpy build examples/primes.py -o primes
+$ ./primes
+2 3 5 7 11 13 17 19 23 29 31 37
+8384727
+```
+
+There are no type annotations to write: types are worked out from how the program
+uses its values. What the compiler accepts behaves as in CPython, which the tests
+check. What it does not support is an error that points at the source, not a
+different result; the few differences are listed in the
+[issues labelled "limitation"](https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation).
+
+> [!NOTE]
+> This is a young project. It compiles programs that use plain Python and small parts
+> of the standard library. It cannot import installed packages, such as `numpy`, and
+> it does not replace CPython.
+
+## Speed
+
+| Program | CPython 3.13 | rustpy | Faster |
+| --- | ---: | ---: | ---: |
+| `methods`: calling a method 3 million times | 459 ms | 18 ms | 26x |
+| `mandelbrot`: arithmetic with floats | 460 ms | 20 ms | 23x |
+| `sorting`: a list of a million numbers | 458 ms | 26 ms | 18x |
+| `fib`: recursive calls | 243 ms | 17 ms | 14x |
+| `matmul`: nested lists of floats | 172 ms | 13 ms | 13x |
+| `sieve`: a list of 2 million flags | 163 ms | 24 ms | 6.8x |
+| `dict_count`: a dict with numbers as keys | 373 ms | 56 ms | 6.7x |
+| `tree`: a binary tree of objects | 151 ms | 43 ms | 3.5x |
+| `word_count`: splitting text, a dict of words | 109 ms | 83 ms | 1.3x |
+
+Best of 7 runs of the whole process, on Windows 11 with an Intel Core i5-1335U. These
+are small programs that suit a compiler; measure your own. `python benchmarks/run.py`
+repeats the comparison.
+
+## Install
+
+You need [Rust](https://rustup.rs), also to *use* the compiler: `rustc` links the
+programs.
+
+```
+cargo install --git https://github.com/OmPrakashSingh1704/rustpy-native rustpy-native
+```
+
+On Windows, install the Visual Studio C++ Build Tools as well, or use the toolchain
+that brings its own linker: `rustup default stable-x86_64-pc-windows-gnu`.
+
+## Use
+
+```
+rustpy build FILE.py [-o OUTPUT]         compile to an executable
+rustpy run FILE.py [ARGUMENT...]         compile and run
+rustpy emit tokens|ast|ir|clif|asm FILE.py   print a stage of the compiler
+```
+
+The first build takes a few seconds longer, because it compiles the runtime library.
+
+Integers have 64 bits, except where the compiler sees that they can grow, as in a
+factorial. If another one gets too large, the program stops with an `OverflowError`;
+it never continues with a wrong number. With `--big-ints` after `build`, `run` or
+`emit`, no integer has a limit, but arithmetic is slower.
 
 ## What works
 
@@ -85,81 +146,18 @@ Integers have 64 bits, except where the compiler sees that they can get larger. 
   `sorted`, `sum`, `min`, `max`, `any`, `all`, `round`, `divmod`, `pow`, `ord`, `chr`,
   `tuple`, `input`, `bytes`, `complex`, `hex`, `oct`, `bin`
 
-Functions have no declared types, so each is compiled once for every
-combination of argument types it is called with. `add(1, 2)` becomes native
-integer addition, and `add("a", "b")` a separate function. Methods work the same
-way. Which method a call runs is decided at compile time, unless subclasses
-override it; then the class of the object selects it at run time.
+## Documentation
 
-The type of a function value says which functions it can be. So `apply(f, x)` is
-compiled separately for each `f`, and calls it directly. Only where a variable can
-hold several functions does the value select one at run time. Nested functions get
-the variables they use as extra arguments; those that can still change are shared
-through a cell on the heap. See `src/semantic/scopes.rs` and
-`src/semantic/functions.rs`.
+- [How the compiler works](docs/ARCHITECTURE.md)
+- [What is missing or different](https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation), by topic
+- [How to contribute](CONTRIBUTING.md)
+- [Changes](CHANGELOG.md)
 
-## Large integers
+## License
 
-`src/semantic/growth.rs` looks for operators whose results are likely to grow, such as
-`x *= y` in a loop. Their results have the type `Type::Big`, and so has everything
-calculated from them. Such a value is a 63-bit number in the machine word itself, or a
-pointer to its digits; see `src/runtime/bigint.rs`. Other integers are plain 64-bit numbers.
+Licensed under either of the [Apache License 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option. Some algorithms follow those of CPython;
+see the [third-party notices](THIRD-PARTY-NOTICES.md).
 
-## Modules
-
-`src/modules.rs` joins a program and the files it imports into one syntax tree, before
-types are worked out: global names of a module `shapes` get the ending `¦shapes`, and
-its statements go where it is first imported. The rest of the compiler does not know
-about modules. The line number in a position also holds the number of the file.
-
-Library modules are Python files in `src/library`, embedded in the compiler. What they
-cannot do themselves they get from functions of the runtime in `src/runtime/library.rs`:
-a call of `__math_sin(x)` there runs `py_math_sin`. To add one, list it in `NATIVES` in
-`src/runtime/mod.rs`. Errors inside a library module are reported at the line of the
-program that called it.
-
-## Generators
-
-A generator function becomes two: one that makes the generator object, and one that runs
-the body from one `yield` to the next. What the body still needs after a `yield` is
-kept in the object, see `src/ir/suspend.rs`. Loops over `enumerate(x)` and similar
-calls, and calls such as `sum(x for x in y)`, need no object. Coroutines are generators
-too, which the event loop in `src/runtime/rt.rs` runs.
-
-## Limitations
-
-Only part of Python is supported, and some things work differently: a variable
-keeps one type, and integers have 64 bits in most places. [LIMITATIONS.md](LIMITATIONS.md) has the
-full list, with what is missing divided into batches of work.
-
-## Memory management
-
-Strings, lists, tuples, dicts and objects are reference counted: `src/ir/mod.rs` decides
-who owns what and `src/runtime/rt.rs` does the counting. A string with a single owner grows in
-place, so `s += x` in a loop takes linear time. To verify the counting, run
-
-```
-cargo run -- run --check FILE.py
-```
-
-which fails if an object is used after it was freed, or is never freed.
-
-Objects that refer to each other in a circle, such as a parent and child that
-know each other, keep each other's counts up. The compiler knows from the types of
-the attributes which classes can be part of a circle, and tracks their objects. When
-there are many more of them than after the last search, the runtime looks for those
-that only other tracked objects refer to, and frees them; see `collect_circles` in
-`src/runtime/rt.rs`. Programs without such classes do not pay for this.
-
-## Errors
-
-In a program with a `try`, `with` or generator, compiled code checks for a pending exception
-after everything that can fail, and releases what it was using on the way to the
-handler; see `src/ir/unwind.rs`. Other programs contain no such checks: their first
-error ends them.
-
-## Tests
-
-`tests/programs/*.py` are compiled and run; the `.out` files hold what CPython
-prints for them. To add a program, create both files and list the name in
-`tests/compiler.rs`.
+Unless you say otherwise, any contribution you submit for inclusion in this project,
+as defined in the Apache-2.0 license, is licensed as above, without additional terms.

@@ -29,9 +29,18 @@ const TUPLE_ITEMS: i64 = 24;
 
 type Error = Box<dyn std::error::Error>;
 
+/// The code of a program as text.
+#[derive(Default)]
+pub struct Listing {
+    /// Cranelift's IR.
+    pub clif: String,
+    /// Machine code.
+    pub asm: String,
+}
+
 /// Compiles a module for the host machine. Returns the object file's bytes
-/// and, if `want_clif` is set, the Cranelift IR as text.
-pub fn compile(module: &ir::Module, want_clif: bool) -> Result<(Vec<u8>, String), Error> {
+/// and, if `want_listing` is set, the code as text.
+pub fn compile(module: &ir::Module, want_listing: bool) -> Result<(Vec<u8>, Listing), Error> {
     let isa = host_isa()?;
     let mut object = ObjectModule::new(ObjectBuilder::new(isa, "program", default_libcall_names())?);
 
@@ -71,20 +80,67 @@ pub fn compile(module: &ir::Module, want_clif: bool) -> Result<(Vec<u8>, String)
     let raised = define_data(&mut object, RAISED, Linkage::Export, true, None)?;
 
     let mut shared = Shared { module, object, functions, strings, globals, stack_limit, raised, runtime: HashMap::new() };
-    let mut clif = String::new();
+    let mut listing = Listing::default();
     let mut builder_context = FunctionBuilderContext::new();
     for (i, function) in module.functions.iter().enumerate() {
         let mut context = shared.object.make_context();
         context.func.signature = signature(&shared.object, function, i == 0);
         let builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
         Translator::translate(&mut shared, function, builder, i == 0)?;
-        if want_clif {
-            clif.push_str(&format!("; {}\n{}\n", function.name, context.func.display()));
+        if want_listing {
+            listing.clif.push_str(&format!("; {}\n{}\n", function.name, context.func.display()));
+            context.set_disasm(true);
         }
         let id = shared.functions[i];
         shared.object.define_function(id, &mut context)?;
+        if let Some(asm) = context.compiled_code().and_then(|code| code.vcode.as_ref()) {
+            listing.asm.push_str(&format!("; {}\n{}\n", function.name, readable(asm, &context.func, &shared.object)));
+        }
     }
-    Ok((shared.object.finish().emit()?, clif))
+    Ok((shared.object.finish().emit()?, listing))
+}
+
+/// Puts the names of functions and data into machine code, and leaves out notes
+/// about the stack.
+fn readable(asm: &str, function: &cranelift_codegen::ir::Function, object: &ObjectModule) -> String {
+    let declarations = object.declarations();
+    let name = |number: usize| {
+        let (_, name) = function.params.user_named_funcs().iter().nth(number)?;
+        Some(if name.namespace == 0 {
+            let id = FuncId::from_u32(name.index);
+            declarations.get_function_decl(id).linkage_name(id).into_owned()
+        } else {
+            let id = DataId::from_u32(name.index);
+            declarations.get_data_decl(id).linkage_name(id).into_owned()
+        })
+    };
+    let mut out = String::new();
+    for line in asm.lines().filter(|line| !line.trim_start().starts_with("unwind ")) {
+        let mut parts = line.split("userextname");
+        out.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+            let (number, rest) = part.split_at(digits);
+            match number.parse().ok().and_then(name) {
+                Some(name) => out.push_str(&name),
+                None => out.push_str(number),
+            }
+            out.push_str(rest.strip_prefix("+0").unwrap_or(rest));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The processor to generate code for: this one, or x86-64 in the playground.
+#[cfg(not(target_family = "wasm"))]
+fn target() -> Result<cranelift_codegen::isa::Builder, Error> {
+    Ok(cranelift_native::builder()?)
+}
+
+#[cfg(target_family = "wasm")]
+fn target() -> Result<cranelift_codegen::isa::Builder, Error> {
+    Ok(cranelift_codegen::isa::lookup_by_name("x86_64-unknown-linux-gnu")?)
 }
 
 fn host_isa() -> Result<OwnedTargetIsa, Error> {
@@ -96,7 +152,7 @@ fn host_isa() -> Result<OwnedTargetIsa, Error> {
     // Touch large stack frames page by page, so the guard page is not skipped.
     flags.set("enable_probestack", "true")?;
     flags.set("probestack_strategy", "inline")?;
-    Ok(cranelift_native::builder()?.finish(settings::Flags::new(flags))?)
+    Ok(target()?.finish(settings::Flags::new(flags))?)
 }
 
 fn clif_type(ty: Ty) -> Type {
