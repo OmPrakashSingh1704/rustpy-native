@@ -42,10 +42,29 @@ pub fn lower(program: &typed::Program, files: &[(u32, String)]) -> Result<Module
     // Each global is followed by its "is assigned" flag.
     let globals: Vec<Ty> = program.globals.iter().flat_map(|v| [machine_type(v.ty), Ty::Bool]).collect();
     let mut strings = Vec::new();
-    let mut functions =
-        program.functions.iter().map(|f| Lowering::function(program, files, f, &mut strings)).collect::<Result<Vec<_>>>()?;
+    let mut lower_all = |with_classes: bool| {
+        strings.clear();
+        let lower = |f| Lowering::function(program, files, f, &mut strings, with_classes);
+        program.functions.iter().map(lower).collect::<Result<Vec<_>>>()
+    };
+    // The library mentions exceptions, so all programs have their classes. Most small
+    // ones never make an object, and an error that nothing can catch needs none.
+    let mut functions = Vec::new();
+    let mut with_classes = program.catches || !program.values.is_empty();
+    if !with_classes {
+        functions = lower_all(false)?;
+        with_classes = functions.iter().any(makes_objects);
+    }
+    if with_classes {
+        functions = lower_all(true)?;
+    }
     generators::split(program, &mut functions, &globals, &mut strings);
     Ok(Module { functions, globals, strings, exported: None })
+}
+
+fn makes_objects(function: &Function) -> bool {
+    let mut instructions = function.blocks.iter().flat_map(|block| &block.instructions);
+    instructions.any(|instruction| matches!(instruction, Instruction::CallRuntime { function, .. } if function.name == rt::OBJECT_NEW.name))
 }
 
 fn machine_type(ty: Type) -> Ty {
@@ -535,7 +554,7 @@ fn circular(program: &typed::Program) -> Vec<bool> {
 }
 
 impl<'a> Lowering<'a> {
-    fn function(program: &'a typed::Program, files: &[(u32, String)], source: &'a typed::Function, strings: &'a mut Vec<Constant>) -> Result<Function> {
+    fn function(program: &'a typed::Program, files: &[(u32, String)], source: &'a typed::Function, strings: &'a mut Vec<Constant>, with_classes: bool) -> Result<Function> {
         let mut lowering = Lowering {
             program,
             source,
@@ -561,7 +580,9 @@ impl<'a> Lowering<'a> {
             if program.catches {
                 lowering.runtime_void(&rt::CATCH_ERRORS, vec![]);
             }
-            lowering.define_classes();
+            if with_classes {
+                lowering.define_classes();
+            }
             for (number, name) in files {
                 let (number, name) = (lowering.int(*number as i64), lowering.string(name));
                 lowering.runtime_void(&rt::FILE_NAME, vec![number, name]);

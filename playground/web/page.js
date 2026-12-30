@@ -208,7 +208,8 @@ function duration(ms) {
 function showBars() {
   const longest = Math.max(LEAST, ...Object.values(measured).map(({ time }) => time));
   for (const name of ["native", "python", "third"]) {
-    const found = measured[name];
+    // Bars would show who starts faster if all programs are too short.
+    const found = longest < COMPARABLE ? undefined : measured[name];
     $(`${name}-bar`).style.width = found ? `${(Math.max(found.time, LEAST) / longest) * 100}%` : "0";
     $(`${name}-time`).textContent = found ? `${found.unfinished ? "> " : ""}${duration(found.time)}` : "–";
   }
