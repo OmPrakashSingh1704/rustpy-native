@@ -18,7 +18,10 @@ pub(super) struct Given {
     pub positional: Vec<usize>,
     pub named: Vec<(String, usize)>,
     /// A list or dict that provides further arguments.
+    /// The list after `*`.
     pub unpacked: Option<Unpacked>,
+    /// The dict after `**`.
+    pub options: Option<Unpacked>,
 }
 
 /// The variable that holds `*list` or `**dict`, and its type.
@@ -34,6 +37,8 @@ pub(super) struct Unpacked {
 #[derive(Default)]
 struct Rule {
     least: usize,
+    /// How many the function needs without the dict.
+    needs: usize,
     most: usize,
     problem: String,
     required: Vec<String>,
@@ -46,17 +51,12 @@ struct Rule {
 impl Given {
     pub fn plain(values: Vec<Expr>) -> Given {
         let positional = (0..values.len()).collect();
-        Given { values, positional, named: Vec::new(), unpacked: None }
-    }
-
-    /// Whether the number of positional arguments is only known at run time.
-    pub fn unpacks_list(&self) -> bool {
-        self.unpacked.as_ref().is_some_and(|from| matches!(from.ty, Type::List(_)))
+        Given { values, positional, named: Vec::new(), unpacked: None, options: None }
     }
 
     /// The variable with the list of positional arguments, if there is one.
     pub fn list_variable(&self) -> Option<(VarRef, Type)> {
-        let from = self.unpacked.as_ref().filter(|_| self.unpacks_list())?;
+        let from = self.unpacked.as_ref()?;
         let ExprKind::Store { var, .. } = &self.values[self.positional.len()].kind else {
             unreachable!("lists are stored right after the other arguments")
         };
@@ -264,7 +264,9 @@ impl<'a> Analyzer<'a> {
         // An unpacked list is not passed itself.
         let positional = (0..values.len() - unpacked.is_some() as usize).collect();
         let mut named: Vec<(String, usize)> = Vec::new();
-        for (name, value) in keywords {
+        let mut options = None;
+        let joined = self.joined_options(cx, keywords);
+        for (name, value) in joined.as_deref().unwrap_or(keywords) {
             if name == "**" {
                 if let Some(names) = self.keyword_names(cx, value) {
                     // The names are known, so each value is passed on its own.
@@ -294,24 +296,40 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 let pos = value.pos;
-                let options = self.expr(cx, value)?;
-                let mut options = self.dict_in(cx, options)?;
-                match options.ty {
+                let value = self.expr(cx, value)?;
+                let mut value = self.dict_in(cx, value)?;
+                match value.ty {
                     Type::Unknown => return Ok(None),
                     Type::Dict(key, _) if key.suits(Type::Str) => {}
                     ty => return err(pos, format!("'**' in a call needs a dict with strings as keys, not {ty}")),
                 }
-                self.refine(cx, &mut options, Type::dict(Type::Str, Type::Unknown));
-                if unpacked.is_some() {
-                    return err(pos, "a call cannot unpack both a list and a dict");
-                }
-                unpacked = Some(self.unpack(cx, options, false, &mut values, pos)?);
+                self.refine(cx, &mut value, Type::dict(Type::Str, Type::Unknown));
+                options = Some(self.unpack(cx, value, false, &mut values, pos)?);
                 continue;
             }
             named.push((name.clone(), values.len()));
             values.push(self.expr(cx, value)?);
         }
-        Ok(Some(Given { values, positional, named, unpacked }))
+        Ok(Some(Given { values, positional, named, unpacked, options }))
+    }
+
+    /// The arguments with names, if several dicts are unpacked, with one dict
+    /// instead of them.
+    fn joined_options(&self, cx: &Context, keywords: &[(String, ast::Expr)]) -> Option<Vec<(String, ast::Expr)>> {
+        let is_dict = |(name, value): &(String, ast::Expr)| {
+            name == "**" && !matches!(value.kind, ast::ExprKind::Dict(_)) && self.keyword_names(cx, value).is_none()
+        };
+        if keywords.iter().filter(|keyword| is_dict(keyword)).count() < 2 {
+            return None;
+        }
+        let (dicts, mut rest): (Vec<_>, Vec<_>) = keywords.iter().cloned().partition(is_dict);
+        let join = |(name, all): (String, ast::Expr), (_, dict): (String, ast::Expr)| {
+            let pos = dict.pos;
+            let function = format!("_join_options{MODULE_MARK}_builtins");
+            (name, ast::Expr { kind: ast::ExprKind::Call { function, args: vec![all, dict], keywords: Vec::new() }, pos })
+        };
+        rest.push(dicts.into_iter().reduce(join).expect("there are two"));
+        Some(rest)
     }
 
     /// Keeps a list or dict, or a copy that the evaluation of other arguments
@@ -416,13 +434,12 @@ impl<'a> Analyzer<'a> {
         let mut positional = given.positional.clone().into_iter();
         let mut named = given.named.clone();
         let mut passed = Vec::new();
-        let (mut list, mut options) = match &given.unpacked {
-            Some(from) if matches!(from.ty, Type::Dict(..)) => (None, Some(from.clone())),
-            from => (from.clone(), None),
-        };
+        let (mut list, options) = (given.unpacked.clone(), given.options.clone());
+        // What the list can give a value, if there is a dict too.
+        let mut reached = Vec::new();
         // Arguments before the list, with the object of a method.
         let before = given.positional.len() + skip;
-        let mut rule = Rule { least: before, most: before, ..Rule::default() };
+        let mut rule = Rule { least: before, needs: before, most: before, ..Rule::default() };
         for param in def.params.iter().skip(skip) {
             let next = match param.kind {
                 ParamKind::Plain | ParamKind::PositionalOnly => positional.next(),
@@ -477,10 +494,28 @@ impl<'a> Analyzer<'a> {
             let Some(default) = &param.default else {
                 if let Some(from) = list.as_ref().filter(|_| is_item) {
                     let index = ExprKind::Int((rule.most - before) as i64);
-                    let Ok(value) = self.unpacked_item(cx, from, index, None)? else { unreachable!("no default") };
+                    // Without the item, it is in the dict.
+                    let option = match options.as_ref().filter(|_| is_option) {
+                        Some(options) => self.unpacked_item(cx, options, ExprKind::Str(param.name.clone()), None)?.ok(),
+                        None => None,
+                    };
+                    let has_option = option.is_some();
+                    let value = match self.unpacked_item(cx, from, index, option)? {
+                        Ok(value) => value,
+                        Err(value) => {
+                            return err(from.pos, format!("'*' and '**' have values of different types for '{}': {} and {}", param.name, from.ty.item(), value.ty));
+                        }
+                    };
                     passed.push(Passed::Default(value));
                     rule.most += 1;
-                    rule.least = rule.most;
+                    rule.needs = rule.most;
+                    if has_option {
+                        rule.required.push(param.name.clone());
+                        reached.push(param.name.clone());
+                    } else {
+                        rule.least = rule.most;
+                        reached.push("/".into());
+                    }
                     continue;
                 }
                 if let Some(from) = options.as_ref().filter(|_| is_option) {
@@ -515,12 +550,23 @@ impl<'a> Analyzer<'a> {
                 self.load_hidden(cx, &default_name(function, param), pos)?
             };
             self.declare(cx, param.annotation.as_ref(), &mut value);
+            if let Some(from) = options.as_ref().filter(|_| is_option) {
+                let name = ExprKind::Str(param.name.clone());
+                let (names, item) = match self.unpacked_item(cx, from, name, Some(value))? {
+                    Ok(value) => (&mut rule.optional, value),
+                    Err(value) => (&mut rule.unfit, value),
+                };
+                names.push(param.name.clone());
+                value = item;
+            }
             if let Some(from) = list.as_ref().filter(|_| is_item) {
                 let index = ExprKind::Int((rule.most - before) as i64);
                 let ty = value.ty;
                 value = match self.unpacked_item(cx, from, index, Some(value))? {
                     Ok(value) => {
                         rule.most += 1;
+                        // Parameters without names cannot be in the dict.
+                        reached.push(if is_option { param.name.clone() } else { "/".into() });
                         value
                     }
                     Err(value) => {
@@ -530,14 +576,6 @@ impl<'a> Analyzer<'a> {
                         value
                     }
                 };
-            } else if let Some(from) = options.as_ref().filter(|_| is_option) {
-                let name = ExprKind::Str(param.name.clone());
-                let (names, item) = match self.unpacked_item(cx, from, name, Some(value))? {
-                    Ok(value) => (&mut rule.optional, value),
-                    Err(value) => (&mut rule.unfit, value),
-                };
-                names.push(param.name.clone());
-                value = item;
             }
             passed.push(Passed::Default(value));
         }
@@ -547,18 +585,27 @@ impl<'a> Analyzer<'a> {
         if let Some((name, i)) = named.first() {
             return err(given.values[*i].pos, format!("'{function}' has no parameter '{name}'"));
         }
-        if let Some(from) = &given.unpacked {
-            let rule = if options.take().is_some() {
+        if given.unpacked.is_some() || given.options.is_some() {
+            let options_rule = || {
                 let rest = if def.params.iter().any(|p| p.kind == ParamKind::KeywordRest) { "*" } else { "" };
                 let lists = [&rule.required, &rule.required_keywords, &rule.optional, &rule.taken, &rule.unfit];
                 format!("{function}|{}|{rest}", lists.map(|names| names.join(",")).join("|"))
-            } else {
+            };
+            let list_rule = || {
                 let plain = |p: &&ast::Param| matches!(p.kind, ParamKind::Plain | ParamKind::PositionalOnly);
                 let names: Vec<&str> = def.params.iter().filter(plain).map(|p| p.name.as_str()).collect();
-                format!("{function}|{before}|{}|{}|{}|{}", rule.least, rule.most, names.join(","), rule.problem)
+                format!("{function}|{before}|{}|{}|{}|{}|{}", rule.least, rule.most, names.join(","), rule.problem, rule.needs)
             };
-            let value = Box::new(self.load_hidden(cx, &from.name, from.pos)?);
-            passed.insert(0, Passed::Check(Expr { kind: ExprKind::Check { value, rule }, ty: Type::None, pos }));
+            let rule = match (&given.unpacked, &given.options) {
+                (Some(_), Some(_)) => format!("{}\n{}\n{}", list_rule(), options_rule(), reached.join(",")),
+                (Some(_), None) => list_rule(),
+                _ => options_rule(),
+            };
+            let mut values = Vec::new();
+            for from in given.unpacked.iter().chain(&given.options) {
+                values.push(self.load_hidden(cx, &from.name, from.pos)?);
+            }
+            passed.insert(0, Passed::Check(Expr { kind: ExprKind::Check { values, rule }, ty: Type::None, pos }));
         }
         Ok(passed)
     }
@@ -606,7 +653,7 @@ impl<'a> Analyzer<'a> {
         Ok(Passed::Dict { items: named, value: ty, rest })
     }
 
-    pub(super) fn passed_types(&self, function: &str, passed: &[Passed], args: &[Expr], pos: Pos) -> Result<Vec<Type>> {
+    pub(super) fn passed_types(&self, passed: &[Passed], args: &[Expr]) -> Result<Vec<Type>> {
         let mut types = Vec::new();
         for passed in passed {
             types.push(match passed {
@@ -628,9 +675,6 @@ impl<'a> Analyzer<'a> {
                 Passed::Dict { value, .. } => Type::dict(Type::Str, *value),
                 Passed::Check(_) => continue,
             });
-        }
-        if self.strict && types.iter().any(|ty| ty.has_unknown()) {
-            return err(pos, format!("cannot infer the item type of a container passed to '{}'; {ANNOTATE}", label(function)));
         }
         Ok(types)
     }

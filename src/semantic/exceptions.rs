@@ -254,7 +254,7 @@ impl Analyzer<'_> {
 
     /// Checks the arguments that the constructor of a builtin exception gets.
     pub(super) fn exception_arguments(&self, class: Class, given: &Given, pos: Pos) -> Result<()> {
-        if !given.named.is_empty() || (given.unpacked.is_some() && !given.unpacks_list()) {
+        if !given.named.is_empty() || given.options.is_some() {
             return err(pos, format!("'{}' takes no arguments with names", class.0.name));
         }
         if !class.is_a(self.builtin_class("OSError")) || !(2..=5).contains(&given.values.len()) {

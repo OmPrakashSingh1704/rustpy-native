@@ -92,6 +92,7 @@ programs!(
     big_powers,
     bits,
     bytes,
+    changed_targets,
     circles,
     circles_in_use,
     class_iterators,
@@ -125,6 +126,7 @@ programs!(
     failing_methods,
     failure_points,
     files,
+    filled_containers,
     frozensets,
     fstrings,
     function_exceptions,
@@ -162,6 +164,7 @@ programs!(
     mixed_shapes,
     mixed_trees,
     mixed_types,
+    mixed_updates,
     named_tuples,
     nested_classes,
     not_implemented,
@@ -201,6 +204,7 @@ programs!(
     tuples_long,
     tuples_of_text,
     unpacked_arguments,
+    unpacked_both,
     unpacked_values,
     unpacking,
     unrelated_equality,
@@ -477,7 +481,8 @@ fn class_member_errors() {
     assert_eq!(error_in("A().x = 5"), "6:1 the property 'x' of 'A' cannot be assigned, because it has no setter");
     assert_eq!(error_in("a = A()\na.x, b = 1, 2"), "7:2 the property 'x' of 'A' cannot be assigned, because it has no setter");
     assert_eq!(error_in("del A().x"), "6:1 the property 'x' of 'A' cannot be deleted, because it has no deleter");
-    assert_eq!(error_in("a = A()\na.y = 1\ndel a.y"), "8:6 cannot delete 'y': only properties with a deleter can be deleted yet");
+    assert_eq!(error_in("A.y = 1\ndel A.f"), "6:1 'A' has no class variable 'y'; assign it in the class body first");
+    assert_eq!(error_in("del A.f"), "6:6 the class variable 'f' of 'A' cannot be deleted");
     assert_eq!(error_in("A().x()"), "6:4 this is int, which cannot be called");
     assert_eq!(error_in("A.f(1, 2)"), "6:2 'A.f' takes 1 argument(s), got 2");
     assert_eq!(error_in("A.y = 2"), "6:1 'A' has no class variable 'y'; assign it in the class body first");
@@ -613,8 +618,6 @@ fn mixed_types_fail_like_in_python() {
 fn list_type_errors() {
     assert_eq!(error("x = []\nx.append(x)\n").split(' ').next(), Some("2:10"));
     assert_eq!(error("x = [1]\nx['a'] = 1\n"), "2:3 indices must be int, not str");
-    assert_eq!(error("def f(x):\n  x.append(1)\nx = []\nf(x)\n"),
-        "4:1 cannot infer the item type of a container passed to 'f'; declare it, for example 'xs: list[int] = []'");
     assert_eq!(error("for c in 123:\n  pass\n"), "1:10 cannot iterate over int");
 }
 

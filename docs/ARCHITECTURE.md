@@ -116,6 +116,11 @@ to write in Python: `sum(items, start)`, `x in range(...)` and `a ** -b`. `repla
 in `src/modules.rs` puts calls of them into the program. It also has the class `slice`, which
 objects get for `x[a:b]`.
 
+An empty container such as `[]` gets the type of its items from what the program puts in.
+That can also happen in a function it is passed to: `specialize_in` in `src/semantic/mod.rs`
+compiles the function for a container of unknown items once nothing else says what they are,
+and the parameter then gets the type from the body. What nothing ever fills holds integers.
+
 ## Classes
 
 If code outside of a class assigns an attribute that no method assigns, the analysis notes it

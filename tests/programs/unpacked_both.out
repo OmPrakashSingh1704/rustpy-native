@@ -1,0 +1,24 @@
+(1, 2, (3,), 9, {'z': 8}) (0, 1, (2, 3), 9, {'z': 8}) (1, 2, (3,), 9, {'x': 5, 'z': 8}) (1, 2, (), 9, {'z': 8}) (1, 2, (), 4, {})
+(1, 5, 3) (1, 1, 7) (1, 5, 0)
+(1, 5, 6) (1, 5, 6) (1, 2, 1) (1, 1, 1)
+g() got multiple values for argument 'b'
+g() got multiple values for argument 'b'
+g() missing 1 required positional argument: 'b'
+g() missing 2 required positional arguments: 'a' and 'b'
+g() takes from 2 to 3 positional arguments but 6 were given
+g() got an unexpected keyword argument 'd'
+h() missing 1 required keyword-only argument: 'k'
+h() missing 1 required positional argument: 'b'
+(1, 2, 3)
+P(1, 3, {'w': 1}) P(2, 7, {'w': 1})
+1 []
+2 []
+1 ['h', 'scale']
+1 ['h']
+4 6 20 20
+[2, 5, 8] [2, 3, 4, 5, 6, 7, 8, 9] 6 [5, 6, 7] [8, 5, 2]
+[0, 2, 4, 6]
+0 0
+1 1
+range expected at least 1 argument, got 0
+range expected at most 3 arguments, got 4

@@ -331,6 +331,7 @@ runtime! {
     // Whether an attribute has been assigned. The object must not be null.
     OBJECT_HAS = "py_object_has"(Ptr, I64) -> Bool;
     OBJECT_MARK = "py_object_mark"(Ptr, I64);
+    OBJECT_UNMARK = "py_object_unmark"(Ptr, I64, Ptr, I64) or error;
     // The third argument is a `CompareOp`, as above.
     OBJECT_COMPARE = "py_object_compare"(Ptr, Ptr, I64, I64) -> Bool or error;
     OBJECT_TRUTHY = "py_object_truthy"(Ptr, I64) -> Bool or error;
@@ -342,6 +343,7 @@ runtime! {
     // The second argument is a rule, see the functions.
     CHECK_ITEMS = "py_check_items"(Ptr, Ptr, I64) or error;
     CHECK_OPTIONS = "py_check_options"(Ptr, Ptr, I64) or error;
+    CHECK_BOTH = "py_check_both"(Ptr, Ptr, Ptr, I64) or error;
     // Adds the items of a dict with other keys than those in the string.
     DICT_ADD_REST = "py_dict_add_rest"(Ptr, Ptr, Ptr);
     // Must come first in programs that can catch errors.

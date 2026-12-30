@@ -113,8 +113,8 @@ number that needs more than 63 bits switches to a larger form by itself.
   such as `split`, `join`, `replace`, `find`, `strip`, `format` and `translate`
 - tuples: indexing, slices, `+`, `*`, `count`, `index`, comparing, unpacking (`a, b = b, a`,
   also nested and in loops), as dict keys, and of any length: `tuple(some_list)`
-- `x = y = 5`, `first, *rest = x`, `del x`, `x[a:b] = y`, `:=`
-- `*` and `**` in calls, lists, dicts, sets and tuples: `f(0, *xs, 1)`, `f(**d)`, `[*a, *b]`, `{**d, "x": 1}`
+- `x = y = 5`, `first, *rest = x`, `del x`, `del obj.x`, `x[a:b] = y`, `:=`
+- `*` and `**` in calls, lists, dicts, sets and tuples: `f(0, *xs, **d)`, `[*a, *b]`, `{**d, "x": 1}`
 - f-strings with formats (`f"{x:>8.2f}"`), `!r`, `!s` and `=`; `format`, `repr`
 - list, dict and set comprehensions
 - generators: `yield`, `yield from`, `send`, `throw`, `close`, generator expressions, `iter`

@@ -1527,7 +1527,7 @@ impl<'a> Analyzer<'a> {
                 let at = passed.iter().take_while(|passed| matches!(passed, Passed::Check(_))).count();
                 passed.insert(at, Passed::Default(self.class_value(cx, class, pos)?));
             }
-            let mut types = self.passed_types(&key, &passed, &given.values, pos)?;
+            let mut types = self.passed_types(&passed, &given.values)?;
             if let First::Object(owner) = first {
                 types[0] = Type::Class(owner);
             }
@@ -1551,7 +1551,7 @@ impl<'a> Analyzer<'a> {
         // A later method can need a list with more general items than an earlier one.
         for (at, key, owner, before) in accepted {
             let target = &mut targets[at].1;
-            let mut types = self.passed_types(&key, &target.passed, &given.values, pos)?;
+            let mut types = self.passed_types(&target.passed, &given.values)?;
             if let Some(owner) = owner {
                 types[0] = Type::Class(owner);
             }
@@ -1622,7 +1622,7 @@ impl<'a> Analyzer<'a> {
             let at = passed.iter().take_while(|passed| matches!(passed, Passed::Check(_))).count();
             passed.insert(at, Passed::Default(self.class_value(cx, class, pos)?));
         }
-        let types = self.passed_types(key, &passed, &given.values, pos)?;
+        let types = self.passed_types(&passed, &given.values)?;
         let keywords = self.passed_keywords(key, &passed);
         let Some(function) = self.specialize_in(key, None, types, keywords, pos)? else { return Ok(unknown) };
         self.pass(cx, function, &mut passed, &mut given.values);
@@ -1870,7 +1870,7 @@ impl<'a> Analyzer<'a> {
             // The object itself is not among the arguments.
             let mut passed = self.match_arguments(cx, &key, &mut given, 1, pos)?;
             let mut types = vec![Type::Class(owner)];
-            types.extend(self.passed_types(&key, &passed, &given.values, pos)?);
+            types.extend(self.passed_types(&passed, &given.values)?);
             let keywords = self.passed_keywords(&key, &passed);
             if let Some(function) = self.specialize_in(&key, None, types, keywords, pos)? {
                 self.pass(cx, function, &mut passed, &mut given.values);

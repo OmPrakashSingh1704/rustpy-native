@@ -116,6 +116,8 @@ impl<'a> Analyzer<'a> {
             let ty = if method == Method::SetCombine { left.ty } else { Type::None };
             return Ok(Expr { kind: ExprKind::None, ty, pos });
         }
+        let message = optional::operand_error(op, method == Method::SetUpdate, &left.ty.python_name(), "{}");
+        self.only(&mut right, |ty| ty.is_set(), message);
         if !right.ty.some().is_set() {
             return err(pos, format!("unsupported operand types for {}: {} and {}", op.symbol(), left.ty, right.ty));
         }

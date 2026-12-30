@@ -148,6 +148,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         instances: vec![Instance { name: "<module>".into(), ..Instance::default() }],
         changed: true,
         settled: false,
+        fills: false,
         strict: false,
         keyword_types: HashMap::new(),
         module_cells,
@@ -159,8 +160,8 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         }),
         exceptions: exceptions::Known::default(),
     };
-    for settled in [false, true] {
-        (analyzer.settled, analyzer.changed) = (settled, true);
+    for (settled, fills) in [(false, false), (true, false), (true, true)] {
+        (analyzer.settled, analyzer.fills, analyzer.changed) = (settled, fills, true);
         while analyzer.changed {
             analyzer.changed = false;
             analyzer.round(module)?;
@@ -449,6 +450,8 @@ struct Analyzer<'a> {
     /// Whether the types of all arguments that occur are known. What can then
     /// still be empty everywhere gets some type.
     settled: bool,
+    /// Whether that also goes for the containers that functions get.
+    fills: bool,
     strict: bool,
     /// The type of the values that each function gets in `**kwargs`.
     keyword_types: HashMap<String, Type>,
@@ -1056,6 +1059,19 @@ impl<'a> Analyzer<'a> {
             ast::StmtKind::AugAssignIndex { base, index, op, value } => {
                 let found = self.expr(cx, base)?.ty;
                 self.no_slice(found, index)?;
+                if let Some(bounds) = self.slice_bounds(found, index) {
+                    let function = match op {
+                        BinaryOp::Add => "_extend_slice",
+                        BinaryOp::Mul => "_repeat_slice",
+                        _ => return err(pos, format!("a list does not support '{}='", op.symbol())),
+                    };
+                    let args: Vec<_> = std::iter::once(base.clone()).chain(bounds).chain([value.clone()]).collect();
+                    return self.call(cx, &format!("{function}{MODULE_MARK}_builtins"), &args, &[], pos).map(|call| Some(Stmt::Expr(call)));
+                }
+                if let (Type::Dict(..), BinaryOp::BitOr) = (found.some().item(), op) {
+                    let item = ast::ExprKind::Index { base: Box::new(base.clone()), index: Box::new(index.clone()) };
+                    return self.update_dict(cx, item, value, pos).map(Some);
+                }
                 if found.is_mixed() {
                     let make = |base, _| {
                         vec![ast::StmtKind::AugAssignIndex { base, index: index.clone(), op: *op, value: value.clone() }]
@@ -1074,7 +1090,7 @@ impl<'a> Analyzer<'a> {
                 let (mut base, index) = self.subscript(cx, base, index)?;
                 self.known_items(&base)?;
                 let ty = base.ty.item();
-                let mut right = self.expr(cx, value)?;
+                let mut right = self.added(cx, ty, *op, value)?;
                 if *op == BinaryOp::Add && matches!(ty.some(), Type::List(_)) {
                     let mut target = Expr {
                         kind: ExprKind::Index { base: Box::new(base), index: Box::new(index) },
@@ -1150,6 +1166,10 @@ impl<'a> Analyzer<'a> {
                 let flow = cx.flow.clone();
                 let current = self.attribute(cx, object, name, pos)?.ty;
                 cx.flow = flow;
+                if let (Type::Dict(..), BinaryOp::BitOr, false) = (current.some(), op, self.is_property_of(&typed, name)) {
+                    let dict = ast::ExprKind::Attribute { object: Box::new(object.clone()), name: name.clone() };
+                    return self.update_dict(cx, dict, value, pos).map(Some);
+                }
                 if self.is_property_of(&typed, name) || self.updates_in_place(current, *op) {
                     let hidden = format!("object@{}:{}", pos.line, pos.col);
                     let base = Box::new(ast::Expr { kind: ast::ExprKind::Name(hidden.clone()), pos });
@@ -1157,7 +1177,7 @@ impl<'a> Analyzer<'a> {
                     return self.update_through(cx, vec![(hidden, object.clone())], target, *op, value, pos).map(Some);
                 }
                 let mut target = self.attribute(cx, object, name, pos)?;
-                let mut right = self.expr(cx, value)?;
+                let mut right = self.added(cx, target.ty, *op, value)?;
                 if *op == BinaryOp::Add && matches!(target.ty.some(), Type::List(_)) {
                     self.updatable(&target, name)?;
                     self.extend(cx, &mut target, &mut right, pos)?;
@@ -1328,15 +1348,34 @@ impl<'a> Analyzer<'a> {
             }
             return Ok(Stmt::Delete { var, name: name.clone(), checked, pos });
         }
-        if let ast::ExprKind::Attribute { object, name } = &target.kind {
-            let object = self.expr(cx, object)?;
+        if let ast::ExprKind::Attribute { object: source, name } = &target.kind {
+            if let Some(class) = self.class_ref(cx, source) {
+                return err(target.pos, format!("the class variable '{name}' of '{}' cannot be deleted", label(&class.0.name)));
+            }
+            let object = self.expr(cx, source)?;
             if object.ty == Type::Unknown && !self.strict {
                 return Ok(Stmt::Expr(object));
             }
-            if !self.is_property_of(&object, name) {
-                return err(target.pos, format!("cannot delete '{name}': only properties with a deleter can be deleted yet"));
+            if object.ty.is_mixed() {
+                let make = |object, _| {
+                    let kind = ast::ExprKind::Attribute { object: Box::new(object), name: name.clone() };
+                    vec![ast::StmtKind::Delete(vec![ast::Expr { kind, pos: target.pos }])]
+                };
+                let failure = |s: &Self, ty| s.attribute_change_failure(ty, name);
+                return self.mixed_statement(cx, source, None, &failure, &make, pos);
             }
-            return self.delete_property(cx, object, name, pos).map(Stmt::Expr);
+            if self.is_property_of(&object, name) {
+                return self.delete_property(cx, object, name, pos).map(Stmt::Expr);
+            }
+            let is_builtin = |class: Class| class.0.is_exception && exceptions::is_builtin_attribute(name, |base| class.is_a(self.builtin_class(base)));
+            if matches!(object.ty, Type::Class(class) if is_builtin(class)) {
+                return err(target.pos, format!("the attribute '{name}' of an exception cannot be deleted"));
+            }
+            let (object, field) = self.attribute_target(cx, object, name, Type::Unknown, pos)?;
+            let Some(field) = field else { return Ok(Stmt::Expr(object)) };
+            // From now on, reading it needs a check.
+            self.changed |= !std::mem::replace(&mut self.fields[field.id].checked, true);
+            return Ok(Stmt::DeleteAttribute { object, field, name: name.clone(), pos });
         }
         let ast::ExprKind::Index { base, index } = &target.kind else { unreachable!("the parser checks targets") };
         if let Some(changed) = self.change_slice(cx, "_delete_slice", None, base, index, pos)? {
@@ -1403,7 +1442,10 @@ impl<'a> Analyzer<'a> {
             let failure = |_: &Self, ty: Type| Some(format!("TypeError: unsupported operand type(s) for {}=: '{}'", op.symbol(), ty.python_name()));
             return self.mixed_statement(cx, &source, None, &failure, &make, pos);
         }
-        let mut right = self.expr(cx, value)?;
+        if let (Type::Dict(..), BinaryOp::BitOr) = (left.ty.some(), op) {
+            return self.update_dict(cx, ast::ExprKind::Name(name.into()), value, pos);
+        }
+        let mut right = self.added(cx, left.ty, op, value)?;
         if op == BinaryOp::Add && matches!(left.ty.some(), Type::List(_)) {
             self.extend(cx, &mut left, &mut right, pos)?;
             return Ok(Stmt::Extend { target: left, value: right });
@@ -1414,6 +1456,27 @@ impl<'a> Analyzer<'a> {
         self.update_operands(&mut left, op, &mut right);
         let mut value = self.augmented(cx, left, op, right, pos)?;
         Ok(Stmt::Assign { var: self.assign_value(cx, name, &mut value, pos)?, value })
+    }
+
+    /// Types what `target op= value` adds. A list takes anything iterable.
+    fn added(&mut self, cx: &mut Context, target: Type, op: BinaryOp, value: &ast::Expr) -> Result<Expr> {
+        if op == BinaryOp::Add && matches!(target.some(), Type::List(_)) {
+            let is_other = self.is_builtin_call(value, "range") || {
+                let ty = self.type_of(cx, value)?;
+                matches!(ty, Type::Tuple(_) | Type::Row(_) | Type::Str | Type::Bytes | Type::Set(_) | Type::Frozen(_) | Type::Dict(..) | Type::Class(_))
+            };
+            if is_other {
+                return self.sequence(cx, value);
+            }
+        }
+        self.expr(cx, value)
+    }
+
+    /// Types `dict |= value`, which changes the dict itself.
+    fn update_dict(&mut self, cx: &mut Context, dict: ast::ExprKind, value: &ast::Expr, pos: Pos) -> Result<Stmt> {
+        let object = Box::new(ast::Expr { kind: dict, pos });
+        let kind = ast::ExprKind::MethodCall { object, method: "update".into(), args: vec![value.clone()], keywords: Vec::new() };
+        self.expr(cx, &ast::Expr { kind, pos }).map(Stmt::Expr)
     }
 
     /// Completes the type of a value with that in an annotation.
@@ -1491,9 +1554,21 @@ impl<'a> Analyzer<'a> {
             ast::ExprKind::Call { args, keywords, .. } if keywords.is_empty() => args,
             _ => return err(pos, "range() takes no keyword arguments"),
         };
+        let given = match &args[..] {
+            [ast::Expr { kind: ast::ExprKind::Starred(values), .. }] => {
+                let mut all = values.clone();
+                if !matches!(self.type_of(cx, values)?, Type::Tuple(_)) {
+                    let function = format!("_range_parts{MODULE_MARK}_builtins");
+                    all.kind = ast::ExprKind::Call { function, args: vec![(**values).clone()], keywords: Vec::new() };
+                }
+                let all = ast::Expr { kind: ast::ExprKind::Starred(all), pos: args[0].pos };
+                // Three parts, until their types are known.
+                self.given(cx, &[all], &[])?.map_or_else(|| (0..3).map(|_| Expr { kind: ExprKind::Int(1), ty: Type::Int, pos }).collect(), |given| given.values)
+            }
+            args => args.iter().map(|arg| self.expr(cx, arg)).collect::<Result<_>>()?,
+        };
         let mut typed = Vec::new();
-        for arg in args {
-            let mut arg = self.expr(cx, arg)?;
+        for mut arg in given {
             self.as_index(cx, &mut arg)?;
             self.some(&mut arg, "TypeError: 'NoneType' object cannot be interpreted as an integer");
             self.only_int(cx, &mut arg, "TypeError: '{}' object cannot be interpreted as an integer")?;
@@ -1775,6 +1850,19 @@ impl<'a> Analyzer<'a> {
         if object.ty == Type::Str {
             return self.string_method(cx, object, name, args, keywords, pos);
         }
+        if let (Type::Dict(..), "update", [] | [_], false) = (object.ty, name, args, keywords.is_empty()) {
+            // One dict with everything.
+            let new = |kind| ast::Expr { kind, pos };
+            let call = |function: String, args| new(ast::ExprKind::Call { function, args, keywords: Vec::new() });
+            let first = args.first().map(|other| call("dict".into(), vec![other.clone()]));
+            let named = keywords.iter().map(|(name, value)| match name.as_str() {
+                "**" => value.clone(),
+                _ => new(ast::ExprKind::Dict(vec![(new(ast::ExprKind::Str(name.clone())), value.clone())])),
+            });
+            let join = |all, more| call(format!("_merge{MODULE_MARK}_builtins"), vec![all, more]);
+            let all = first.into_iter().chain(named).reduce(join).expect("there are arguments");
+            return self.method_on(cx, object, name, &[all], &[], pos);
+        }
         if !keywords.is_empty() && name != "sort" {
             return err(pos, format!("'{name}' takes no keyword arguments here"));
         }
@@ -1857,8 +1945,15 @@ impl<'a> Analyzer<'a> {
                 (Method::DictPopItem, vec![], Type::tuple(vec![object.ty.key(), object.ty.item()]))
             }
             (Type::Dict(..), "update", [other]) => {
-                let other = self.expr(cx, other)?;
+                let is_pairs = |ty| matches!(ty, Type::List(_) | Type::Tuple(_) | Type::Row(_) | Type::Set(_) | Type::Iterator(_) | Type::View(..));
+                let kind = match is_pairs(self.type_of(cx, other)?) {
+                    true => ast::ExprKind::Call { function: "dict".into(), args: vec![other.clone()], keywords: Vec::new() },
+                    false => other.kind.clone(),
+                };
+                let other = self.expr(cx, &ast::Expr { kind, pos: other.pos })?;
                 let mut other = self.dict_in(cx, other)?;
+                self.some(&mut other, "TypeError: 'NoneType' object is not iterable");
+                self.only(&mut other, |ty| matches!(ty, Type::Dict(..)), "TypeError: cannot update a dict with a value of type '{}' here");
                 self.extend(cx, &mut object, &mut other, pos)?;
                 (Method::DictUpdate, vec![other], Type::None)
             }
@@ -1912,6 +2007,17 @@ impl<'a> Analyzer<'a> {
             }
             ast::ExprKind::Index { base, index } => {
                 let typed = self.expr(cx, base)?;
+                self.no_slice(typed.ty, index)?;
+                if let Some(bounds) = self.slice_bounds(typed.ty, index) {
+                    let mut given = vec![typed];
+                    for bound in &bounds {
+                        given.push(self.expr(cx, bound)?);
+                    }
+                    return self.bind_call(cx, ty, pos, |s, cx, value| {
+                        given.insert(0, value);
+                        s.call_directly(cx, &format!("_set_slice{MODULE_MARK}_builtins"), None, Some(Given::plain(given)), pos)
+                    });
+                }
                 if let Type::Class(_) = typed.ty {
                     let index = self.expr(cx, index)?;
                     return self.bind_call(cx, ty, pos, |s, cx, value| {
@@ -2813,10 +2919,6 @@ impl<'a> Analyzer<'a> {
             ast::ExprKind::Binary { left: first, op, right: second } => {
                 let mut left = self.expr(cx, first)?;
                 let mut right = self.expr(cx, second)?;
-                if let (Type::Dict(..), BinaryOp::BitOr, Type::Dict(..)) = (left.ty, op, right.ty) {
-                    let args = [(**first).clone(), (**second).clone()];
-                    return self.call(cx, &format!("_merge{MODULE_MARK}_builtins"), &args, &[], pos);
-                }
                 if let BinaryOp::Add | BinaryOp::Mul | BinaryOp::Mod = op {
                     // Unless the class says what the operator does.
                     if left.ty.is_named_tuple() && self.has_operator(left.ty, *op) || right.ty.is_named_tuple() && self.has_operator(right.ty, *op) {
@@ -3247,6 +3349,19 @@ impl<'a> Analyzer<'a> {
         Some((self.not_none(cx, mixed::again(object)?, "indices"), true))
     }
 
+    /// Start, stop and step, if this is the slice of a list as a target.
+    fn slice_bounds(&self, base: Type, index: &ast::Expr) -> Option<Vec<ast::Expr>> {
+        let ast::ExprKind::Call { function, args, .. } = &index.kind else { return None };
+        if function != SLICE || !matches!(base, Type::List(_)) {
+            return None;
+        }
+        let mut bounds = args.clone();
+        if let Some(step) = bounds.last_mut().filter(|step| step.kind == ast::ExprKind::None) {
+            step.kind = ast::ExprKind::Integer(1);
+        }
+        Some(bounds)
+    }
+
     /// Assigns to a slice of a list, or deletes it, with a function of `_builtins`.
     fn change_slice(
         &mut self,
@@ -3257,14 +3372,9 @@ impl<'a> Analyzer<'a> {
         index: &ast::Expr,
         pos: Pos,
     ) -> Result<Option<Expr>> {
-        let ast::ExprKind::Call { function: name, args: bounds, .. } = &index.kind else { return Ok(None) };
-        if name != SLICE || !matches!(self.type_of(cx, base)?, Type::List(_)) {
-            return Ok(None);
-        }
-        let mut args: Vec<_> = value.into_iter().chain([base]).chain(bounds).cloned().collect();
-        if let Some(step) = args.last_mut().filter(|step| step.kind == ast::ExprKind::None) {
-            step.kind = ast::ExprKind::Integer(1);
-        }
+        let ty = self.type_of(cx, base)?;
+        let Some(bounds) = self.slice_bounds(ty, index) else { return Ok(None) };
+        let args: Vec<_> = value.into_iter().chain([base]).cloned().chain(bounds).collect();
         self.call(cx, &format!("{function}{MODULE_MARK}_builtins"), &args, &[], pos).map(Some)
     }
 
@@ -3272,7 +3382,7 @@ impl<'a> Analyzer<'a> {
     /// to change.
     fn no_slice(&self, base: Type, index: &ast::Expr) -> Result<()> {
         let is_slice = matches!(&index.kind, ast::ExprKind::Call { function, .. } if function == SLICE);
-        if is_slice && !matches!(base, Type::Class(_) | Type::Unknown) {
+        if is_slice && !matches!(base, Type::Class(_) | Type::Unknown | Type::List(_)) {
             return err(index.pos, format!("a slice of {base} cannot be assigned or deleted yet"));
         }
         Ok(())
@@ -3478,6 +3588,9 @@ impl<'a> Analyzer<'a> {
         if left.ty.some() == Type::Complex || right.ty.some() == Type::Complex {
             return self.complex_binary(left, op, right, pos);
         }
+        if let (Type::Dict(..), BinaryOp::BitOr, Type::Dict(..)) = (left.ty, op, right.ty) {
+            return self.call_directly(cx, &format!("_merge{MODULE_MARK}_builtins"), None, Some(Given::plain(vec![left, right])), pos);
+        }
         if let (true, Some(code), true) = (left.ty.some().is_set(), sets::operation(op), right.ty.some().is_set()) {
             return self.set_operation(cx, Method::SetCombine, left, op, code, right, pos);
         }
@@ -3629,7 +3742,7 @@ impl<'a> Analyzer<'a> {
         let unknown = |args| Ok(Expr { kind: ExprKind::Call { function: 0, args, passed: Vec::new() }, ty: Type::Unknown, pos });
         let Some(mut given) = self.given(cx, args, keywords)? else { return unknown(Vec::new()) };
         let mut passed = self.match_arguments(cx, name, &mut given, 0, pos)?;
-        let types = self.passed_types(name, &passed, &given.values, pos)?;
+        let types = self.passed_types(&passed, &given.values)?;
         // Not enough may be known to choose a specialization in this round.
         let keywords = self.passed_keywords(name, &passed);
         let Some(function) = self.specialize_in(name, None, types, keywords, pos)? else { return unknown(given.values) };
@@ -3687,10 +3800,25 @@ impl<'a> Analyzer<'a> {
             return err(pos, format!("the types passed to '{}' are nested too deeply", label(name)));
         }
         if types.iter().any(|ty| ty.has_unknown()) {
-            if self.strict {
+            if !self.settled || types.contains(&Type::Unknown) && !self.strict {
+                return Ok(None);
+            }
+            // Nothing else says what is in this container. The function may fill
+            // it, and then its parameter gets the type.
+            let made = |types: &[Type]| self.instances.iter().any(|i| {
+                i.name == name && i.parent == parent && i.keywords == keywords && i.given == types && !i.args.iter().any(|ty| ty.has_unknown())
+            });
+            let is_made = made(&types);
+            if self.strict && !is_made && !made(&types.iter().map(|ty| ty.filled()).collect::<Vec<_>>()) {
                 return err(pos, format!("cannot infer the item type of a container passed to '{}'; {ANNOTATE}", label(name)));
             }
-            return Ok(None);
+            if self.fills && !is_made {
+                // Nothing ever fills it, so any type will do.
+                types.iter_mut().for_each(|ty| *ty = ty.filled());
+                if types.iter().any(|ty| ty.has_unknown()) {
+                    return Ok(None);
+                }
+            }
         }
         // Types that only differ in object types, including None, share an
         // instance, whose parameters have the more general types.

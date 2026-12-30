@@ -796,6 +796,7 @@ impl<'a> Analyzer<'a> {
         ty.is_mixed() && ty.members().iter().any(|ty| match ty {
             Type::List(_) => op == BinaryOp::Add,
             Type::Set(_) => sets::operation(op).is_some(),
+            Type::Dict(..) => op == BinaryOp::BitOr,
             Type::Class(class) => self.has_method(*class, &format!("__i{}__", classes::operator_name(op))),
             _ => false,
         })
