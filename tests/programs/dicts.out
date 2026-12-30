@@ -1,0 +1,26 @@
+{'ann': 32, 'bob': 25, 'cy': 40} 3 25 True True -1 40
+ann 32; bob 25; cy 40; 
+ann 32; cy 40; end
+25 97 40 ['ann', 'bob', 'cy'] [25, 32, 40] ['ann', 'bob', 'cy'] ['ann', 'bob', 'cy']
+True True
+{'bob': 1} 32 7 40 {'bob': 1}
+{} True False True True True True
+{1: 1.5} {True: 'x'} {2.5: None, -0.0: None} {"it's": [1, 2]} {'a': {'b': {'c': 1}}} {'k': 'v'}!
+zero {'a': 3, 'b': 2}
+{'the': 3, 'cat': 1, 'and': 2, 'dog': 1, 'bird': 1}
+{'a': ['apple', 'avocado'], 'b': ['banana', 'blueberry'], 'c': ['cherry']}
+{'x': [1, 0, 2, 0], 'y': [2, 0]}
+{} 0 True
+{'m': 1, 'i': 4, 's': 4, 'p': 2} {'m': 1, 'i': 4, 's': 4, 'p': 2}
+{'m': 1, 'i': 4, 's': 4, 'p': 2, 'z': 0} {} True
+{'m': 100, 'i': 4, 's': 4, 'p': 2, 'z': 0, 'new': 5}
+{'a': {'x': 10}, 'b': {'y': 2}} {'y': 2} [{'a': {'x': 10}, 'b': {'y': 2}}] {1: [{2: 't'}]}
+3433 657459 1 0 True
+0 1 2 3 4 extra2 {}
+{'k1': 'changed1', 'k2': 'v2!', 'k3': 'v3v3'} v1 v0 {'k1': 'changed1', 'k2': 'v2!', 'k3': 'v3v3'}
+default1 changed1 used2 {'k1': 'changed1', 'k2': 'v2!', 'k3': 'v3v3', 'k9': 'used2'}
+{'q': 5}
+one1 0 {'b': 'two2'}
+t1 ['u2', 't1']
+b none m
+23416728348467685 79

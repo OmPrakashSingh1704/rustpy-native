@@ -1,0 +1,134 @@
+lookup: list index out of range IndexError('list index out of range') IndexError
+finally 0
+lookup: 'zz' KeyError('zz') KeyError
+finally 1
+division
+finally 2
+value: bad 3
+bad 3 ValueError('bad 3')
+finally 3
+value: list.remove(x): x not in list
+list.remove(x): x not in list ValueError('list.remove(x): x not in list')
+finally 4
+other: RuntimeError() True
+finally 5
+fine
+no error
+finally 6
+cleanup 0
+cleanup 1
+returned 1
+cleanup 0
+odd 1
+cleanup 1
+cleanup 2
+cleanup 3
+end
+b2
+swallowed
+swallowed
+['body', 'after', 'inner finally', 'between']
+['body', "inner 'k1'", 'inner finally', 'between']
+['body', "inner 'k2'", 'inner finally', "outer KeyError('k2')"]
+['body', "inner 'k3'", 'inner finally', "outer ValueError('new')"]
+['body', "inner 'k4'", 'inner finally', "outer TypeError('none')"]
+['t0', 't0'] ('t1', 't0x') t0t0
+{'t0': 't1', 't1': 't0'}
+['t0,']
+{'t0': ['t0']}
+t0 True
+store list assignment index out of range
+at0t0t0t1
+unpack not enough values to unpack (expected 2, got 1)
+['t0', 't1'] ('t1', 't1x') t0t1
+{'t0': 't1', 't1': 't1'}
+['t0,', 't1,']
+{'t0': ['t0'], 't1': ['t1']}
+t1 False
+index list assignment index out of range
+store list assignment index out of range
+caught text 2
+unpack not enough values to unpack (expected 2, got 1)
+caught text 2
+store list assignment index out of range
+caught text 3
+unpack not enough values to unpack (expected 2, got 1)
+caught text 3
+store list assignment index out of range
+caught text 4
+unpack not enough values to unpack (expected 2, got 1)
+['st0t0t0.t1', 'st0t1t1?', 's?']
+box negative
+ValueError
+texti0 ['i0'] list index out of range
+box list index out of range
+IndexError
+done x0
+loop 'px1'
+['x2']
+0 ZeroDivisionError division by zero
+1 ZeroDivisionError float division by zero
+2 ZeroDivisionError float floor division by zero
+3 ZeroDivisionError float modulo by zero
+4 ZeroDivisionError integer modulo by zero
+5 IndexError('string index out of range')
+6 IndexError('pop index out of range')
+7 IndexError('list assignment index out of range')
+8 ValueError('7 is not in list')
+9 ValueError('max() iterable argument is empty')
+10 ValueError('empty separator')
+11 OverflowError cannot convert float infinity to integer
+12 ValueError('not enough values to unpack (expected 2, got 1)')
+13 ValueError("Unknown format code 'z' for object of type 'int'")
+14 ValueError('range() arg 3 must not be zero')
+0
+assertion AssertionError('one is not allowed: 1') [one is not allowed: 1]
+assertion AssertionError() []
+3
+assigned
+no x
+RecursionError('maximum recursion depth exceeded')
+('a', 1) Exception('a', 1) Exception() KeyError(3) 'x' 
+base one True
+lookup
+[ValueError('one'), KeyError('two')] True False
+exit 3
+bare
+again disk
+0 ValueError("invalid literal for int() with base 10: '4x'")
+1 ValueError("could not convert string to float: 'x.5'")
+2 ValueError('chr() arg not in range(0x110000)')
+3 TypeError('ord() expected a character, but string of length 2 found')
+4 ValueError('slice step cannot be zero')
+5 ValueError('not enough values to unpack (expected at least 2, got 1)')
+6 ValueError('substring not found')
+7 TypeError('not enough arguments for format string')
+8 KeyError('a')
+9 ValueError('cannot convert float NaN to integer')
+10 ValueError('negative shift count')
+11 ValueError('base is not invertible for the given modulus')
+12 OverflowError('cannot convert float infinity to integer')
+13 ZeroDivisionError('integer division or modulo by zero')
+14 ValueError('empty separator')
+15 TypeError('The fill character must be exactly one character long')
+16 ValueError('negative shift count')
+17 TypeError('%d format: a real number is required, not str')
+prompt 18 EOFError('EOF when reading a line')
+x0
+finally y0 x0
+y0x0
+gone
+gone True
+nothing
+no x deleted
+gone True
+nothing
+v0
+v0
+v1
+v1
+v0
+no e
+v1
+no e
+no z

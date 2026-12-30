@@ -1,0 +1,765 @@
+//! The typed tree: names are resolved and every expression has a static type.
+
+use crate::error::Pos;
+use crate::parser::ast::{BinaryOp, CompareOp};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Type {
+    Int,
+    Float,
+    Bool,
+    Str,
+    None,
+    /// A list whose items all have the given type.
+    List(&'static Type),
+    /// A dict's key and value types.
+    Dict(&'static Type, &'static Type),
+    /// The types of a tuple's items.
+    Tuple(&'static [Type]),
+    /// An object of a class or one of its subclasses, or `None`.
+    Class(Class),
+    /// One of some functions, or `None`.
+    Function(Functions),
+    /// Not inferred yet. In a finished [`Program`] it only appears as the item
+    /// type of lists and dicts that are always empty.
+    Unknown,
+}
+
+/// What is known about a class before types are inferred. Lives as long as the
+/// compiler runs, like types.
+#[derive(Debug)]
+pub struct ClassInfo {
+    pub id: usize,
+    pub name: String,
+    pub parent: Option<Class>,
+    /// The attributes of its objects with their indexes in
+    /// [`Program::fields`], those of the parent first. The position is where
+    /// the attribute is stored.
+    pub fields: Vec<(String, usize)>,
+    /// Whether the class, or any class it is related to, defines methods that
+    /// printing or comparing calls, such as `__eq__`.
+    pub has_hooks: bool,
+    /// Whether a related class defines `__eq__`.
+    pub has_equality: bool,
+    /// Whether objects can be compared with `<`.
+    pub is_ordered: bool,
+    /// Whether the class derives from `BaseException`.
+    pub is_exception: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Class(pub &'static ClassInfo);
+
+impl PartialEq for Class {
+    fn eq(&self, other: &Class) -> bool {
+        self.0.id == other.0.id
+    }
+}
+
+impl Eq for Class {}
+
+impl std::hash::Hash for Class {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.id.hash(state);
+    }
+}
+
+impl fmt::Debug for Class {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.name)
+    }
+}
+
+/// What is known about a function that is used as a value.
+#[derive(Debug)]
+pub struct FunctionInfo {
+    /// The index in [`Program::values`].
+    pub id: usize,
+    pub name: String,
+    /// How it is printed, without the address and what it is bound to.
+    pub description: String,
+}
+
+/// Functions that a value can be, ordered by `id`. Knowing them all, a call can
+/// be compiled for each one. Functions that capture variables also stand for
+/// one particular specialization of the function around them.
+#[derive(Clone, Copy)]
+pub struct Functions(pub &'static [&'static FunctionInfo]);
+
+impl PartialEq for Functions {
+    fn eq(&self, other: &Functions) -> bool {
+        self.0.iter().map(|f| f.id).eq(other.0.iter().map(|f| f.id))
+    }
+}
+
+impl Eq for Functions {}
+
+impl std::hash::Hash for Functions {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.iter().for_each(|f| f.id.hash(state));
+    }
+}
+
+impl fmt::Debug for Functions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.0.iter().map(|f| &f.name)).finish()
+    }
+}
+
+impl Functions {
+    fn union(self, other: Functions) -> Functions {
+        let mut all = self.0.to_vec();
+        all.extend(other.0.iter().filter(|f| self.0.iter().all(|known| known.id != f.id)));
+        if all.len() == self.0.len() {
+            return self;
+        }
+        all.sort_by_key(|f| f.id);
+        Functions(all.leak())
+    }
+}
+
+impl Class {
+    /// The class itself, its parent, and so on.
+    pub fn ancestors(self) -> impl Iterator<Item = Class> {
+        std::iter::successors(Some(self), |class| class.0.parent)
+    }
+
+    pub fn is_a(self, other: Class) -> bool {
+        self.ancestors().any(|class| class == other)
+    }
+
+    /// Where an attribute is, if objects of the class can have it.
+    pub fn field(self, name: &str) -> Option<Field> {
+        let slot = self.0.fields.iter().position(|(n, _)| n == name)?;
+        Some(Field { slot, id: self.0.fields[slot].1 })
+    }
+}
+
+/// An attribute: its position in objects and in [`Program::fields`].
+#[derive(Debug, Clone, Copy)]
+pub struct Field {
+    pub slot: usize,
+    pub id: usize,
+}
+
+/// Bounds types like that of `x` in `x = [x]`, which would grow for ever.
+pub const MAX_DEPTH: u32 = 8;
+
+impl Type {
+    pub fn is_numeric(self) -> bool {
+        matches!(self, Type::Int | Type::Float | Type::Bool)
+    }
+
+    /// Whether values are pointers to reference-counted objects.
+    pub fn is_heap(self) -> bool {
+        matches!(self, Type::Str | Type::List(_) | Type::Dict(..) | Type::Tuple(_)) || self.is_nullable()
+    }
+
+    /// Whether values can also be `None`, which is then a null pointer.
+    pub fn is_nullable(self) -> bool {
+        matches!(self, Type::Class(_) | Type::Function(_))
+    }
+
+    /// Types live as long as the compiler runs.
+    fn leak(self) -> &'static Type {
+        match self {
+            Type::Int => &Type::Int,
+            Type::Float => &Type::Float,
+            Type::Bool => &Type::Bool,
+            Type::Str => &Type::Str,
+            Type::None => &Type::None,
+            Type::Unknown => &Type::Unknown,
+            Type::List(_) | Type::Dict(..) | Type::Tuple(_) | Type::Class(_) | Type::Function(_) => {
+                Box::leak(Box::new(self))
+            }
+        }
+    }
+
+    /// The type of a list of `self`.
+    pub fn list(self) -> Type {
+        Type::List(self.leak())
+    }
+
+    pub fn dict(key: Type, value: Type) -> Type {
+        Type::Dict(key.leak(), value.leak())
+    }
+
+    pub fn tuple(items: Vec<Type>) -> Type {
+        Type::Tuple(items.leak())
+    }
+
+    /// The common type of a tuple's items, if there is one.
+    pub fn common_item(self) -> Option<Type> {
+        let Type::Tuple(items) = self else { return None };
+        items.iter().try_fold(Type::Unknown, |common, item| common.merge(*item))
+    }
+
+    /// Whether values can be dict keys: what they are equal to must never change.
+    pub fn is_hashable(self) -> bool {
+        match self {
+            Type::List(_) | Type::Dict(..) => false,
+            Type::Tuple(items) => items.iter().all(|item| item.is_hashable()),
+            Type::Class(class) => !class.0.has_equality,
+            _ => true,
+        }
+    }
+
+    /// Whether values can be compared with `<`.
+    pub fn is_ordered(self) -> bool {
+        match self {
+            Type::None | Type::Dict(..) | Type::Function(_) => false,
+            Type::List(item) => item.is_ordered(),
+            Type::Tuple(items) => items.iter().all(|item| item.is_ordered()),
+            Type::Class(class) => class.0.is_ordered,
+            _ => true,
+        }
+    }
+
+    /// Whether printing or comparing values can call methods of the program.
+    pub fn has_hooks(self) -> bool {
+        match self {
+            Type::Class(class) => class.0.has_hooks,
+            Type::List(item) => item.has_hooks(),
+            Type::Dict(key, value) => key.has_hooks() || value.has_hooks(),
+            Type::Tuple(items) => items.iter().any(|item| item.has_hooks()),
+            _ => false,
+        }
+    }
+
+    /// The type of `x[...]` if `x` has this type.
+    pub fn item(self) -> Type {
+        match self {
+            Type::List(item) | Type::Dict(_, item) => *item,
+            Type::Str => Type::Str,
+            _ => Type::Unknown,
+        }
+    }
+
+    /// The key type of a dict.
+    pub fn key(self) -> Type {
+        if let Type::Dict(key, _) = self { *key } else { Type::Unknown }
+    }
+
+    pub fn has_unknown(self) -> bool {
+        match self {
+            Type::Unknown => true,
+            Type::List(item) => item.has_unknown(),
+            Type::Dict(key, value) => key.has_unknown() || value.has_unknown(),
+            Type::Tuple(items) => items.iter().any(|item| item.has_unknown()),
+            _ => false,
+        }
+    }
+
+    pub fn depth(self) -> u32 {
+        match self {
+            Type::Tuple(items) => 1 + items.iter().map(|item| item.depth()).max().unwrap_or(0),
+            Type::List(item) | Type::Dict(_, item) => 1 + item.depth(),
+            _ => 0,
+        }
+    }
+
+    /// Combines what is known about one type from two places. `None` if they
+    /// contradict each other.
+    pub fn merge(self, other: Type) -> Option<Type> {
+        let merged = match (self, other) {
+            (a, b) if a == b => a,
+            (Type::Unknown, known) | (known, Type::Unknown) => known,
+            (Type::List(a), Type::List(b)) => a.merge(*b)?.list(),
+            // These types include None.
+            (Type::None, ty) | (ty, Type::None) if ty.is_nullable() => ty,
+            (Type::Function(a), Type::Function(b)) => Type::Function(a.union(b)),
+            (Type::Class(a), Type::Class(b)) => Type::Class(a.ancestors().find(|class| b.is_a(*class))?),
+            (Type::Dict(k, v), Type::Dict(l, w)) => Type::dict(k.merge(*l)?, v.merge(*w)?),
+            (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
+                Type::tuple(a.iter().zip(b).map(|(a, b)| a.merge(*b)).collect::<Option<_>>()?)
+            }
+            _ => return None,
+        };
+        (merged.depth() <= MAX_DEPTH).then_some(merged)
+    }
+}
+
+impl Type {
+    /// Whether `merge` would only have to widen object types, so that values of
+    /// both types look the same to compiled code. Function types must be the
+    /// same, so that every function gets its own copy of what it is passed to.
+    pub fn is_compatible(self, other: Type) -> bool {
+        match (self, other) {
+            (Type::None | Type::Class(_), Type::None | Type::Class(_)) => self.merge(other).is_some(),
+            (Type::List(a), Type::List(b)) => a.is_compatible(*b),
+            (Type::Dict(k, v), Type::Dict(l, w)) => k.is_compatible(*l) && v.is_compatible(*w),
+            (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.is_compatible(*b)),
+            _ => self == other,
+        }
+    }
+
+    /// Whether a parameter of this type can take an argument of the other type
+    /// as it is. Unlike above, a function can be one of several, and None can be
+    /// passed where a function is expected.
+    pub fn accepts(self, other: Type) -> bool {
+        match (self, other) {
+            (Type::Function(all), Type::Function(some)) => {
+                some.0.iter().all(|info| all.0.iter().any(|known| known.id == info.id))
+            }
+            (Type::Function(_), Type::None) => true,
+            (Type::List(a), Type::List(b)) => a.accepts(*b),
+            (Type::Dict(k, v), Type::Dict(l, w)) => k.accepts(*l) && v.accepts(*w),
+            (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.accepts(*b)),
+            _ => self.is_compatible(other),
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Type::List(item) => return write!(f, "list[{item}]"),
+            Type::Dict(key, value) => return write!(f, "dict[{key}, {value}]"),
+            Type::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(Type::to_string).collect();
+                return write!(f, "tuple[{}]", items.join(", "));
+            }
+            Type::Class(class) => class.0.name.trim_start_matches('@'),
+            Type::Function(_) => "function",
+            Type::Int => "int",
+            Type::Float => "float",
+            Type::Bool => "bool",
+            Type::Str => "str",
+            Type::None => "None",
+            Type::Unknown => "unknown",
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Program {
+    /// `functions[0]` is the module's top-level code.
+    pub functions: Vec<Function>,
+    pub globals: Vec<Variable>,
+    pub classes: Vec<ClassLayout>,
+    /// The functions that are used as values.
+    pub values: Vec<FunctionValue>,
+    /// All attributes of all classes.
+    pub fields: Vec<FieldInfo>,
+    /// Whether errors can be caught, so that compiled code must check for them.
+    pub catches: bool,
+}
+
+/// What the runtime must know about a class.
+#[derive(Debug)]
+pub struct ClassLayout {
+    pub info: Class,
+    /// The methods that the runtime calls: index in [`HOOKS`], function, and the
+    /// class that a second operand must have.
+    pub hooks: Vec<(usize, usize, usize)>,
+}
+
+/// What the runtime must know about a function that is used as a value.
+#[derive(Debug)]
+pub struct FunctionValue {
+    pub info: &'static FunctionInfo,
+    /// What such a value carries along. Calls pass it on after the arguments.
+    pub captures: Vec<Captured>,
+}
+
+/// A captured value, or a cell that holds it if the variable can change.
+#[derive(Debug, Clone, Copy)]
+pub struct Captured {
+    pub ty: Type,
+    pub cell: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldInfo {
+    /// The class that introduces the attribute.
+    pub owner: usize,
+    pub ty: Type,
+    /// Objects may exist without the attribute, so reading it needs a check.
+    pub checked: bool,
+}
+
+/// Methods that the runtime calls, with their results. All take the object,
+/// and the comparisons a second one. The runtime knows them by position.
+pub const HOOKS: [(&str, Type); 9] = [
+    ("__repr__", Type::Str),
+    ("__str__", Type::Str),
+    ("__eq__", Type::Bool),
+    ("__lt__", Type::Bool),
+    ("__le__", Type::Bool),
+    ("__gt__", Type::Bool),
+    ("__ge__", Type::Bool),
+    ("__len__", Type::Int),
+    ("__bool__", Type::Bool),
+];
+
+/// One specialization of a source function for particular argument types.
+#[derive(Debug)]
+pub struct Function {
+    pub name: String,
+    /// The first `params` locals are the parameters. The last `captures` of
+    /// these are the variables captured from functions around this one.
+    pub params: usize,
+    pub captures: usize,
+    pub locals: Vec<Variable>,
+    pub ret: Type,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Variable {
+    pub name: String,
+    pub ty: Type,
+    /// Some read may happen before the first assignment, so the variable needs
+    /// a run-time "is assigned" flag.
+    pub needs_flag: bool,
+    /// The variable is shared with nested functions while it can change, so it
+    /// is kept in a cell on the heap, together with its flag.
+    pub cell: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarRef {
+    Local(usize),
+    /// A module variable that some function uses, kept in memory.
+    Global(usize),
+}
+
+#[derive(Debug)]
+pub enum Stmt {
+    Expr(Expr),
+    Assign { var: VarRef, value: Expr },
+    If { condition: Expr, body: Vec<Stmt>, else_body: Vec<Stmt> },
+    While { condition: Expr, body: Vec<Stmt>, else_body: Vec<Stmt> },
+    AssignIndex { base: Expr, index: Expr, value: Expr },
+    /// `base[index] op= ...`; `value` contains one [`ExprKind::Item`].
+    UpdateIndex { base: Expr, index: Expr, value: Expr },
+    AssignAttribute { object: Expr, field: Field, value: Expr },
+    /// `object.name op= ...`; the target is an [`ExprKind::Attribute`] and
+    /// `value` contains one [`ExprKind::Item`].
+    UpdateAttribute { target: Expr, value: Expr },
+    /// `target += value` for lists, which changes the list itself.
+    Extend { target: Expr, value: Expr },
+    Unpack { pattern: Pattern, value: Expr },
+    /// `del name`
+    Delete { var: VarRef, name: String, checked: bool, pos: Pos },
+    For { pattern: Pattern, iterable: Iterable, body: Vec<Stmt>, else_body: Vec<Stmt> },
+    Return(Option<Expr>),
+    Break,
+    Continue,
+    /// Raises an exception, or without one, the one being handled again.
+    Raise(Option<Expr>, Pos),
+    Try { body: Vec<Stmt>, handlers: Vec<Handler>, else_body: Vec<Stmt>, finally_body: Vec<Stmt> },
+    /// After `enter`, `exit` is evaluated however the body ends. If that is by
+    /// an exception, `error` holds it and `kind` its type; the exception goes on
+    /// unless `exit` is true. Otherwise they are None.
+    With { enter: Vec<Stmt>, body: Vec<Stmt>, exit: Expr, kind: VarRef, error: VarRef },
+}
+
+/// An `except` block.
+#[derive(Debug)]
+pub struct Handler {
+    /// What it handles, including subclasses; `None` for everything.
+    pub classes: Option<Vec<usize>>,
+    pub var: Option<VarRef>,
+    pub body: Vec<Stmt>,
+}
+
+/// What values are assigned to.
+#[derive(Debug)]
+pub enum Pattern {
+    Var(VarRef),
+    Item { base: Expr, index: Expr },
+    Attribute { object: Expr, field: Field },
+    /// Takes a tuple or list apart. One of the parts can be starred.
+    Tuple(Vec<Pattern>, Pos),
+    /// Gets a list of what the other parts of a tuple leave over.
+    Starred(Box<Pattern>),
+    /// Assigns one value to several targets.
+    Chain(Vec<Pattern>),
+}
+
+impl Pattern {
+    pub fn is_starred(&self) -> bool {
+        matches!(self, Pattern::Starred(_))
+    }
+}
+
+/// What a loop goes through.
+#[derive(Debug)]
+pub enum Iterable {
+    Range(Box<Range>),
+    /// The items of a list, or the characters of a string.
+    Sequence(Expr),
+    /// The keys or values of a dict, or tuples of both.
+    Dict { dict: Expr, keys: bool, values: bool },
+    Enumerate { inner: Box<Iterable>, start: Expr },
+    Zip(Vec<Iterable>),
+    /// `map`, or `filter` if `filter` is set. The items go to `pattern`, then
+    /// `call` gives the result, or whether to keep the item.
+    Map { function: Option<(VarRef, Expr)>, inner: Box<Iterable>, pattern: Pattern, call: Expr, result: VarRef, filter: bool },
+}
+
+#[derive(Debug)]
+pub struct Clause {
+    pub pattern: Pattern,
+    pub iterable: Iterable,
+    pub conditions: Vec<Expr>,
+}
+
+#[derive(Debug)]
+pub struct Range {
+    pub start: Expr,
+    pub stop: Expr,
+    pub step: Expr,
+    /// Whether to go through it backwards.
+    pub reversed: bool,
+    pub pos: Pos,
+}
+
+#[derive(Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Type,
+    pub pos: Pos,
+}
+
+/// A function and what its parameters get.
+#[derive(Debug)]
+pub struct Target {
+    pub function: usize,
+    pub passed: Vec<Passed>,
+}
+
+/// What a parameter gets. The numbers are indexes into the arguments of the
+/// call, which are evaluated in the order of the source. Every argument is
+/// passed exactly once, except for an [`ExprKind::Store`].
+#[derive(Debug)]
+pub enum Passed {
+    Arg(usize),
+    Default(Expr),
+    /// A default that the function value carries along: its index in the
+    /// captures.
+    Captured(usize, Type),
+    /// For `*args`.
+    Tuple(Vec<usize>),
+    /// For `**kwargs`.
+    Dict {
+        items: Vec<(String, usize)>,
+        /// The type of the values.
+        value: Type,
+        /// A dict whose items are added, except for those with the names given,
+        /// separated by commas.
+        rest: Option<(Expr, String)>,
+    },
+    /// Not for a parameter, but an [`ExprKind::Check`] to run first.
+    Check(Expr),
+}
+
+#[derive(Debug)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    None,
+    /// `checked` loads must test the variable's "is assigned" flag.
+    Load { var: VarRef, name: String, checked: bool },
+    Neg(Box<Expr>),
+    Not(Box<Expr>),
+    /// Converts any value to the bool that `if` would see.
+    Truthy(Box<Expr>),
+    /// Operands keep their own types; the result type decides the operation.
+    Binary { left: Box<Expr>, op: BinaryOp, right: Box<Expr> },
+    Compare { first: Box<Expr>, rest: Vec<(CompareOp, Expr)> },
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    Conditional { condition: Box<Expr>, then_value: Box<Expr>, else_value: Box<Expr> },
+    Call { function: usize, args: Vec<Expr>, passed: Vec<Passed> },
+    /// Calls one of several functions, selected by the value of `callee`.
+    CallValue { callee: Box<Expr>, targets: Vec<(Vec<usize>, Target)>, args: Vec<Expr> },
+    /// A function as a value: its index in [`Program::values`].
+    Function { function: usize, captures: Vec<Expr> },
+    /// The cell of a variable. Only used as a capture.
+    Cell(VarRef),
+    /// The `__name__` of a function.
+    FunctionName(Box<Expr>),
+    /// Assigns a hidden variable for the time that `body` is evaluated.
+    Let { var: VarRef, value: Box<Expr>, body: Box<Expr> },
+    /// Creates an object, and calls the function `init` for it. The first
+    /// `positional` arguments have no names.
+    New { class: usize, init: Option<(usize, Vec<Passed>)>, args: Vec<Expr>, positional: usize },
+    /// The constructor of the builtin exceptions, for an existing object.
+    InitException { object: Box<Expr>, args: Vec<Expr> },
+    /// Calls a method of the argument with index `object`, whose class selects
+    /// the target.
+    Invoke { name: String, targets: Vec<(Vec<usize>, Target)>, complete: bool, args: Vec<Expr>, object: usize },
+    /// Assigns a value to a variable, and is that value.
+    Keep { var: VarRef, value: Box<Expr> },
+    /// Assigns a value to a variable, and is None.
+    Store { var: VarRef, value: Box<Expr> },
+    /// Fails if a list or dict cannot be unpacked into the parameters of a
+    /// function. The rule is described at `py_check_items` in the runtime.
+    Check { value: Box<Expr>, rule: String },
+    /// Reads an attribute. Without a `field`, or if the object does not have the
+    /// attribute, the class of the object selects a class variable.
+    Attribute { object: Box<Expr>, name: String, field: Option<Field>, defaults: Vec<(Vec<usize>, Expr)> },
+    /// Passes on an object if its class is in the list, or if there is no list,
+    /// if it is not None. `name` is what is needed from it.
+    Require { object: Box<Expr>, name: String, classes: Option<Vec<usize>> },
+    /// For values that are not objects, the answer is `otherwise`.
+    IsInstance { object: Box<Expr>, classes: Vec<usize>, otherwise: bool },
+    Is { left: Box<Expr>, right: Box<Expr>, negated: bool },
+    Builtin { builtin: Builtin, arg: Box<Expr> },
+    List(Vec<Expr>),
+    Dict(Vec<(Expr, Expr)>),
+    Tuple(Vec<Expr>),
+    /// An item of a tuple whose position is known.
+    TupleItem { base: Box<Expr>, index: usize },
+    /// Joins strings.
+    Concat(Vec<Expr>),
+    /// Formats an int, float, bool or string.
+    Format { value: Box<Expr>, spec: Box<Expr> },
+    /// Builds a list, or a dict if there is a `value`.
+    Comprehension { element: Box<Expr>, value: Option<Box<Expr>>, clauses: Vec<Clause> },
+    /// An operation that one runtime function carries out.
+    Method { method: Method, object: Box<Expr>, args: Vec<Expr> },
+    /// `min` or `max` of several arguments.
+    Extreme { args: Vec<Expr>, max: bool },
+    Index { base: Box<Expr>, index: Box<Expr> },
+    Slice { base: Box<Expr>, lower: Option<Box<Expr>>, upper: Option<Box<Expr>>, step: Option<Box<Expr>> },
+    /// A tuple of some items of another one.
+    TupleSlice { base: Box<Expr>, indexes: Vec<usize> },
+    DivMod { left: Box<Expr>, right: Box<Expr> },
+    /// The previous value of what [`Stmt::UpdateIndex`] or
+    /// [`Stmt::UpdateAttribute`] updates.
+    Item,
+    Append { list: Box<Expr>, value: Box<Expr> },
+    Pop { list: Box<Expr>, index: Option<Box<Expr>> },
+    Contains { item: Box<Expr>, container: Box<Expr>, negated: bool },
+    Print { args: Vec<Expr>, sep: Option<Box<Expr>>, end: Option<Box<Expr>> },
+}
+
+/// Methods and builtins on containers, with their arguments in brackets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    /// (reverse)
+    ListSort,
+    /// (keys, reverse)
+    ListSortBy,
+    ListReverse,
+    /// (index, item)
+    ListInsert,
+    ListRemove,
+    ListIndex,
+    ListCount,
+    ListExtend,
+    ListClear,
+    ListCopy,
+    ListReversed,
+    /// Whether any item, or all items, count as true.
+    ListAny,
+    ListAll,
+    /// `del list[index]`
+    ListDelete,
+    /// (reverse)
+    ListSorted,
+    ListSumInt,
+    ListSumFloat,
+    /// (whether to find the maximum)
+    ListExtreme,
+    /// (keys, whether to find the maximum)
+    ListExtremeBy,
+    /// (keys, reverse)
+    ListSortedBy,
+    /// (key, default)
+    DictGet,
+    DictPop,
+    /// (key, default)
+    DictPopOr,
+    /// (key, default)
+    DictSetDefault,
+    DictUpdate,
+    DictClear,
+    DictCopy,
+    DictKeys,
+    DictValues,
+    StrUpper,
+    StrLower,
+    /// (which one, see `py_str_case` in the runtime)
+    StrCase,
+    /// (which question, see `py_str_is` in the runtime)
+    StrIs,
+    /// (1 for the left side, 2 for the right side, 3 for both)
+    StrStrip,
+    /// (characters, sides as above)
+    StrStripOf,
+    /// (most splits or -1, whether to start on the right)
+    StrSplit,
+    /// (separator, most splits or -1, whether to start on the right)
+    StrSplitOn,
+    /// (whether to keep the line ends)
+    StrLines,
+    /// (separator, whether to start on the right)
+    StrPartition,
+    StrJoin,
+    /// (old, new, most replacements or -1)
+    StrReplace,
+    StrStartsWith,
+    StrEndsWith,
+    /// (prefix or suffix, whether it is a suffix)
+    StrRemove,
+    /// (part, start, end, 1 to start on the right plus 2 to fail if missing)
+    StrFind,
+    /// (part, start, end)
+    StrCount,
+    /// (width, fill character, sides to pad)
+    StrPad,
+    /// (width)
+    StrZeros,
+    /// `%`, with a tuple of the values
+    StrPercent,
+    /// (base)
+    StrToInt,
+    StrToFloat,
+    Ord,
+    /// These take a number in place of an object.
+    Chr,
+    /// (exponent, modulus)
+    PowMod,
+    RoundFloat,
+    /// (digits)
+    RoundFloatTo,
+    /// (digits)
+    RoundInt,
+    /// Takes the prompt.
+    Input,
+    StrChars,
+    /// (index)
+    TupleIndex,
+    TupleToList,
+}
+
+impl Method {
+    /// Whether the method changes its object.
+    pub fn mutates(self) -> bool {
+        use Method::*;
+        matches!(
+            self,
+            ListSort | ListSortBy | ListReverse | ListInsert | ListRemove | ListExtend | ListClear | ListDelete
+                | DictPop | DictPopOr | DictSetDefault | DictUpdate | DictClear
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    Int,
+    Float,
+    Str,
+    Repr,
+    Abs,
+    Len,
+    /// `type(x).__name__`
+    TypeName,
+}

@@ -1,0 +1,33 @@
+Hello, Ann! Hi, Bob! Hello, Cy? Hello, Di.Hello, Di.
+c 1
+a 2
+b 3
+231
+21.5 2.5 19.5 42.5
+[0, 1, 2, 4] [0, 1, 2, 4] [7, 3] [0, 1, 2, 4]
+1 2 1
+[1] [2] [0, 3] ['x'] ['w', 'y']
+1-2 5-6 1 1+2 9
+0 4 6
+0 1 6 13 4.5
+a, 0 () (no rest) | a;2 (1, 'x') | b, 0 () width=3 height=4 (no rest)
+c, 2 ([1], (2, 3)) color=red1 size=big 24
+pair pair pair 134 789 456 145 25
+1234 1205
+x none 9 -1 3
+to be or
+to-be-or!
+n:, 1.5, 2.0, True, 1, z, None
+7 8 end
+a b c k
+empty
+> shape ?m 1.0  ?cm * shape ?in 1.0  ?cm ?km
+> square 4mTrue2 1.0 flat/even 4mmTrue3 * square 4inTrue4 1.0 flat/even 4mmFalse5 4kmTrue6
+> square 9mTrue7 1.5 flat/even 9mmTrue8 * square 9inTrue9 1.5 flat/even 9mmFalse10 9kmTrue11
+> square 16mTrue12 2.0 flat/even 16mmTrue13 * square 16inTrue14 2.0 flat/even 16mmFalse15 16kmTrue16
+> x ?m 3.0 1/t ?cm * x ?in 3.0 1/t ?cm ?km
+square True ?ly
+3 0 7 2
+42 1
+[3, 0, 1, 2] [9, 0, 1]
+0 a; 1 b; 0 1; ['aa', 'bb'] [] [2]

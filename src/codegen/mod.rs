@@ -1,0 +1,548 @@
+//! Translates the IR to Cranelift IR and that to a native object file.
+
+use crate::ir::instruction::{self as ir, Arith, Bits, Instruction, Terminator, Ty};
+use crate::parser::ast::CompareOp;
+use crate::runtime::{self as rt, RuntimeFn};
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{
+    types, AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Type, Value,
+};
+use cranelift_codegen::isa::OwnedTargetIsa;
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+use std::collections::HashMap;
+
+/// The symbol that the runtime calls to start the program.
+const ENTRY: &str = "py_main";
+
+/// Holds the pending exception, see `py_raised` in the runtime.
+const RAISED: &str = "py_raised";
+
+/// Offsets in the runtime's `PyList`. The length is there in all objects.
+const LIST_LEN: i32 = 8;
+const LIST_ITEMS: i32 = 24;
+/// Where the items of a tuple start, see `PyTuple` in the
+/// runtime, and the attributes in a `PyObject`.
+const TUPLE_ITEMS: i64 = 24;
+
+type Error = Box<dyn std::error::Error>;
+
+/// Compiles a module for the host machine. Returns the object file's bytes
+/// and, if `want_clif` is set, the Cranelift IR as text.
+pub fn compile(module: &ir::Module, want_clif: bool) -> Result<(Vec<u8>, String), Error> {
+    let isa = host_isa()?;
+    let mut object = ObjectModule::new(ObjectBuilder::new(isa, "program", default_libcall_names())?);
+
+    let mut functions = Vec::new();
+    for (i, function) in module.functions.iter().enumerate() {
+        let signature = signature(&object, function, i == 0);
+        functions.push(if i == 0 {
+            object.declare_function(ENTRY, Linkage::Export, &signature)?
+        } else {
+            object.declare_function(&format!("py.{i}.{}", function.name), Linkage::Local, &signature)?
+        });
+    }
+
+    let mut data = Vec::new();
+    for (i, text) in module.strings.iter().enumerate() {
+        // The layout of `PyStr` in the runtime: a reference count of -1, which
+        // marks an immortal string, then the length, the capacity, the number of
+        // characters and the contents.
+        let mut bytes = (-1i64).to_ne_bytes().to_vec();
+        bytes.extend_from_slice(&text.len().to_ne_bytes());
+        bytes.extend_from_slice(&text.len().to_ne_bytes());
+        bytes.extend_from_slice(&text.chars().count().to_ne_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+        data.push(define_data(&mut object, &format!("str.{i}"), Linkage::Local, false, Some(bytes))?);
+    }
+    let strings = data;
+    let mut globals = Vec::new();
+    for i in 0..module.globals.len() {
+        globals.push(define_data(&mut object, &format!("global.{i}"), Linkage::Local, true, None)?);
+    }
+    let stack_limit = define_data(&mut object, "stack_limit", Linkage::Local, true, None)?;
+    let raised = define_data(&mut object, RAISED, Linkage::Export, true, None)?;
+
+    let mut shared = Shared { module, object, functions, strings, globals, stack_limit, raised, runtime: HashMap::new() };
+    let mut clif = String::new();
+    let mut builder_context = FunctionBuilderContext::new();
+    for (i, function) in module.functions.iter().enumerate() {
+        let mut context = shared.object.make_context();
+        context.func.signature = signature(&shared.object, function, i == 0);
+        let builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+        Translator::translate(&mut shared, function, builder, i == 0)?;
+        if want_clif {
+            clif.push_str(&format!("; {}\n{}\n", function.name, context.func.display()));
+        }
+        let id = shared.functions[i];
+        shared.object.define_function(id, &mut context)?;
+    }
+    Ok((shared.object.finish().emit()?, clif))
+}
+
+fn host_isa() -> Result<OwnedTargetIsa, Error> {
+    let mut flags = settings::builder();
+    flags.set("opt_level", "speed")?;
+    // Executables are position-independent everywhere but on Windows, whose
+    // loader relocates absolute addresses instead.
+    flags.set("is_pic", if cfg!(windows) { "false" } else { "true" })?;
+    // Touch large stack frames page by page, so the guard page is not skipped.
+    flags.set("enable_probestack", "true")?;
+    flags.set("probestack_strategy", "inline")?;
+    Ok(cranelift_native::builder()?.finish(settings::Flags::new(flags))?)
+}
+
+fn clif_type(ty: Ty) -> Type {
+    match ty {
+        Ty::I64 | Ty::Ptr => types::I64,
+        Ty::F64 => types::F64,
+        Ty::Bool => types::I8,
+    }
+}
+
+fn abi_param(ty: Ty) -> AbiParam {
+    let param = AbiParam::new(clif_type(ty));
+    if ty == Ty::Bool { param.uext() } else { param }
+}
+
+/// The entry function takes the stack limit instead of its (absent) parameters.
+fn signature(object: &ObjectModule, function: &ir::Function, is_entry: bool) -> Signature {
+    let mut signature = object.make_signature();
+    if is_entry {
+        signature.params.push(AbiParam::new(types::I64));
+    } else {
+        signature.params.extend(function.locals[..function.params].iter().map(|ty| abi_param(*ty)));
+        signature.returns.push(abi_param(function.ret));
+    }
+    signature
+}
+
+/// Defines 8-byte aligned data; `None` stands for one zeroed 8-byte slot.
+fn define_data(
+    object: &mut ObjectModule,
+    name: &str,
+    linkage: Linkage,
+    writable: bool,
+    bytes: Option<Vec<u8>>,
+) -> Result<DataId, Error> {
+    let id = object.declare_data(name, linkage, writable, false)?;
+    let mut description = DataDescription::new();
+    description.set_align(8);
+    match bytes {
+        Some(bytes) => description.define(bytes.into_boxed_slice()),
+        None => description.define_zeroinit(8),
+    }
+    object.define_data(id, &description)?;
+    Ok(id)
+}
+
+/// State common to all functions of the module.
+struct Shared<'a> {
+    module: &'a ir::Module,
+    object: ObjectModule,
+    functions: Vec<FuncId>,
+    strings: Vec<DataId>,
+    globals: Vec<DataId>,
+    stack_limit: DataId,
+    raised: DataId,
+    runtime: HashMap<&'static str, FuncId>,
+}
+
+struct Translator<'a, 'b> {
+    shared: &'a mut Shared<'b>,
+    builder: FunctionBuilder<'a>,
+    registers: Vec<Option<Value>>,
+    locals: Vec<Variable>,
+    callees: HashMap<FuncId, FuncRef>,
+    /// The blocks of the function.
+    blocks: Vec<Block>,
+    /// For each place where errors go, a block that reports an integer overflow
+    /// first. It takes the line number as a parameter.
+    overflow: Vec<(Option<ir::BlockId>, Block)>,
+}
+
+impl<'a, 'b> Translator<'a, 'b> {
+    fn translate(
+        shared: &'a mut Shared<'b>,
+        function: &ir::Function,
+        builder: FunctionBuilder<'a>,
+        is_entry: bool,
+    ) -> Result<(), Error> {
+        let mut t = Translator {
+            shared,
+            builder,
+            registers: vec![None; function.registers as usize],
+            locals: Vec::new(),
+            callees: HashMap::new(),
+            blocks: Vec::new(),
+            overflow: Vec::new(),
+        };
+        for ty in &function.locals {
+            let variable = t.builder.declare_var(clif_type(*ty));
+            t.locals.push(variable);
+        }
+        let entry = t.builder.create_block();
+        t.builder.append_block_params_for_function_params(entry);
+        t.builder.switch_to_block(entry);
+        let params = t.builder.block_params(entry).to_vec();
+        let limit_address = t.address(t.shared.stack_limit);
+        let blocks: Vec<Block> = function.blocks.iter().map(|_| t.builder.create_block()).collect();
+        t.blocks = blocks.clone();
+        if is_entry {
+            t.builder.ins().store(MemFlagsData::trusted(), params[0], limit_address, 0);
+            t.builder.ins().jump(blocks[0], &[]);
+        } else {
+            for (variable, value) in t.locals.clone().into_iter().zip(params) {
+                t.builder.def_var(variable, value);
+            }
+            let limit = t.builder.ins().load(types::I64, MemFlagsData::trusted(), limit_address, 0);
+            let stack = t.builder.ins().get_stack_pointer(types::I64);
+            let too_deep = t.builder.ins().icmp(IntCC::UnsignedLessThan, stack, limit);
+            let fail = t.builder.create_block();
+            t.builder.set_cold_block(fail);
+            t.builder.ins().brif(too_deep, fail, &[], blocks[0], &[]);
+            t.builder.switch_to_block(fail);
+            t.call_runtime(&rt::RECURSION, &[])?;
+            t.fail(function.unwind);
+        }
+
+        for (block, target) in function.blocks.iter().zip(&blocks) {
+            t.builder.switch_to_block(*target);
+            for instruction in &block.instructions {
+                t.instruction(instruction)?;
+            }
+            match block.terminator {
+                Terminator::Jump(to) => {
+                    t.builder.ins().jump(blocks[to.0 as usize], &[]);
+                }
+                Terminator::Branch { condition, then_block, else_block } => {
+                    let condition = t.get(condition);
+                    let (then_block, else_block) = (blocks[then_block.0 as usize], blocks[else_block.0 as usize]);
+                    t.builder.ins().brif(condition, then_block, &[], else_block, &[]);
+                }
+                Terminator::Return(_) if is_entry => {
+                    t.builder.ins().return_(&[]);
+                }
+                Terminator::Return(value) => {
+                    let value = t.get(value);
+                    t.builder.ins().return_(&[value]);
+                }
+                Terminator::Unreachable => t.trap(),
+            }
+        }
+        for (target, block) in std::mem::take(&mut t.overflow) {
+            t.builder.switch_to_block(block);
+            let line = t.builder.block_params(block)[0];
+            t.call_runtime(&rt::OVERFLOW, &[line])?;
+            t.fail(target);
+        }
+        t.builder.seal_all_blocks();
+        let config = t.shared.object.isa().frontend_config();
+        t.builder.finalize(config);
+        Ok(())
+    }
+
+    /// Follows the report of an error.
+    fn fail(&mut self, target: Option<ir::BlockId>) {
+        match target {
+            Some(target) => {
+                self.builder.ins().jump(self.blocks[target.0 as usize], &[]);
+            }
+            None => self.trap(),
+        }
+    }
+
+    fn trap(&mut self) {
+        self.builder.ins().trap(TrapCode::unwrap_user(1));
+    }
+
+    fn get(&self, reg: ir::Reg) -> Value {
+        self.registers[reg.0 as usize].expect("registers are defined before use")
+    }
+
+    fn set(&mut self, reg: ir::Reg, value: Value) {
+        self.registers[reg.0 as usize] = Some(value);
+    }
+
+    fn address(&mut self, data: DataId) -> Value {
+        let global = self.shared.object.declare_data_in_func(data, self.builder.func);
+        self.builder.ins().symbol_value(types::I64, global)
+    }
+
+    fn call(&mut self, function: FuncId, args: &[Value]) -> Option<Value> {
+        let callee = *self
+            .callees
+            .entry(function)
+            .or_insert_with(|| self.shared.object.declare_func_in_func(function, self.builder.func));
+        let call = self.builder.ins().call(callee, args);
+        self.builder.inst_results(call).first().copied()
+    }
+
+    fn call_runtime(&mut self, function: &'static RuntimeFn, args: &[Value]) -> Result<Option<Value>, Error> {
+        let id = match self.shared.runtime.get(function.name) {
+            Some(id) => *id,
+            None => {
+                let mut signature = self.shared.object.make_signature();
+                signature.params.extend(function.params.iter().map(|ty| abi_param(*ty)));
+                signature.returns.extend(function.ret.map(abi_param));
+                let id = self.shared.object.declare_function(function.name, Linkage::Import, &signature)?;
+                self.shared.runtime.insert(function.name, id);
+                id
+            }
+        };
+        Ok(self.call(id, args))
+    }
+
+    fn instruction(&mut self, instruction: &Instruction) -> Result<(), Error> {
+        let (dst, value) = match *instruction {
+            Instruction::ConstInt { dst, value } => (dst, self.builder.ins().iconst(types::I64, value)),
+            Instruction::ConstFloat { dst, value } => (dst, self.builder.ins().f64const(value)),
+            Instruction::ConstBool { dst, value } => (dst, self.builder.ins().iconst(types::I8, value as i64)),
+            Instruction::ConstStr { dst, value } => {
+                let data = self.shared.strings[value.0 as usize];
+                (dst, self.address(data))
+            }
+            Instruction::ConstNull { dst } => (dst, self.builder.ins().iconst(types::I64, 0)),
+            Instruction::LoadLocal { dst, local } => (dst, self.builder.use_var(self.locals[local.0 as usize])),
+            Instruction::StoreLocal { local, src } => {
+                let value = self.get(src);
+                self.builder.def_var(self.locals[local.0 as usize], value);
+                return Ok(());
+            }
+            Instruction::LoadGlobal { dst, global } => {
+                let address = self.address(self.shared.globals[global.0 as usize]);
+                let ty = clif_type(self.shared.module.globals[global.0 as usize]);
+                (dst, self.builder.ins().load(ty, MemFlagsData::trusted(), address, 0))
+            }
+            Instruction::StoreGlobal { global, src } => {
+                let address = self.address(self.shared.globals[global.0 as usize]);
+                let value = self.get(src);
+                self.builder.ins().store(MemFlagsData::trusted(), value, address, 0);
+                return Ok(());
+            }
+            Instruction::IntChecked { dst, op, lhs, rhs, line, target } => {
+                let (lhs, rhs) = (self.get(lhs), self.get(rhs));
+                (dst, self.checked(op, lhs, rhs, line, target))
+            }
+            Instruction::IntBits { dst, op, lhs, rhs } => {
+                let (lhs, rhs) = (self.get(lhs), self.get(rhs));
+                let ins = self.builder.ins();
+                let value = match op {
+                    Bits::And => ins.band(lhs, rhs),
+                    Bits::Or => ins.bor(lhs, rhs),
+                    Bits::Xor => ins.bxor(lhs, rhs),
+                    Bits::Shr => ins.sshr(lhs, rhs),
+                };
+                (dst, value)
+            }
+            Instruction::IntAddWrap { dst, lhs, rhs } => {
+                let (lhs, rhs) = (self.get(lhs), self.get(rhs));
+                (dst, self.builder.ins().iadd(lhs, rhs))
+            }
+            // Native division truncates. The remainder of a floor division is
+            // never negative, so a negative one means the quotient is one too
+            // large. `sign` is -1 in that case and 0 otherwise.
+            Instruction::IntFloorDivConst { dst, lhs, divisor } => {
+                let lhs = self.get(lhs);
+                let quotient = self.builder.ins().sdiv_imm_s(lhs, divisor);
+                let remainder = self.builder.ins().srem_imm_s(lhs, divisor);
+                let sign = self.builder.ins().sshr_imm_u(remainder, 63);
+                (dst, self.builder.ins().iadd(quotient, sign))
+            }
+            Instruction::IntModConst { dst, lhs, divisor } => {
+                let lhs = self.get(lhs);
+                let remainder = self.builder.ins().srem_imm_s(lhs, divisor);
+                let sign = self.builder.ins().sshr_imm_u(remainder, 63);
+                let correction = self.builder.ins().band_imm_s(sign, divisor);
+                (dst, self.builder.ins().iadd(remainder, correction))
+            }
+            Instruction::FloatArith { dst, op, lhs, rhs } => {
+                let (lhs, rhs) = (self.get(lhs), self.get(rhs));
+                let ins = self.builder.ins();
+                let value = match op {
+                    Arith::Add => ins.fadd(lhs, rhs),
+                    Arith::Sub => ins.fsub(lhs, rhs),
+                    Arith::Mul => ins.fmul(lhs, rhs),
+                };
+                (dst, value)
+            }
+            Instruction::FloatNeg { dst, src } => {
+                let src = self.get(src);
+                (dst, self.builder.ins().fneg(src))
+            }
+            Instruction::FloatAbs { dst, src } => {
+                let src = self.get(src);
+                (dst, self.builder.ins().fabs(src))
+            }
+            Instruction::IntCompare { dst, op, lhs, rhs } => {
+                let condition = match op {
+                    CompareOp::Eq => IntCC::Equal,
+                    CompareOp::Ne => IntCC::NotEqual,
+                    CompareOp::Lt => IntCC::SignedLessThan,
+                    CompareOp::Le => IntCC::SignedLessThanOrEqual,
+                    CompareOp::Gt => IntCC::SignedGreaterThan,
+                    CompareOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                };
+                let (lhs, rhs) = (self.get(lhs), self.get(rhs));
+                (dst, self.builder.ins().icmp(condition, lhs, rhs))
+            }
+            Instruction::FloatCompare { dst, op, lhs, rhs } => {
+                let condition = match op {
+                    CompareOp::Eq => FloatCC::Equal,
+                    CompareOp::Ne => FloatCC::NotEqual,
+                    CompareOp::Lt => FloatCC::LessThan,
+                    CompareOp::Le => FloatCC::LessThanOrEqual,
+                    CompareOp::Gt => FloatCC::GreaterThan,
+                    CompareOp::Ge => FloatCC::GreaterThanOrEqual,
+                };
+                let (lhs, rhs) = (self.get(lhs), self.get(rhs));
+                (dst, self.builder.ins().fcmp(condition, lhs, rhs))
+            }
+            Instruction::ListLen { dst, list } => {
+                let list = self.get(list);
+                (dst, self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_LEN))
+            }
+            Instruction::ListItem { dst, list, index, write, line, target } => {
+                let (list, index) = (self.get(list), self.get(index));
+                (dst, self.list_item(list, index, write, line, target)?)
+            }
+            Instruction::TupleItem { dst, tuple, index } => {
+                let tuple = self.get(tuple);
+                let offset = self.builder.ins().iconst(types::I64, TUPLE_ITEMS + 8 * index as i64);
+                (dst, self.builder.ins().iadd(tuple, offset))
+            }
+            Instruction::LoadItem { dst, address, ty } => {
+                let address = self.get(address);
+                let bits = self.builder.ins().load(types::I64, MemFlagsData::trusted(), address, 0);
+                (dst, self.from_item(bits, ty))
+            }
+            Instruction::StoreItem { address, src } => {
+                let address = self.get(address);
+                let value = self.get(src);
+                let bits = self.to_item(value);
+                self.builder.ins().store(MemFlagsData::trusted(), bits, address, 0);
+                return Ok(());
+            }
+            Instruction::ToItem { dst, src } => {
+                let src = self.get(src);
+                (dst, self.to_item(src))
+            }
+            Instruction::FromItem { dst, src, ty } => {
+                let src = self.get(src);
+                (dst, self.from_item(src, ty))
+            }
+            Instruction::FunctionAddress { dst, function } => {
+                let id = self.shared.functions[function.0 as usize];
+                let function = self.shared.object.declare_func_in_func(id, self.builder.func);
+                (dst, self.builder.ins().func_addr(types::I64, function))
+            }
+            Instruction::BoolNot { dst, src } => {
+                let src = self.get(src);
+                (dst, self.builder.ins().bxor_imm_u(src, 1))
+            }
+            Instruction::BoolToInt { dst, src } => {
+                let src = self.get(src);
+                (dst, self.builder.ins().uextend(types::I64, src))
+            }
+            Instruction::IntToFloat { dst, src } => {
+                let src = self.get(src);
+                (dst, self.builder.ins().fcvt_from_sint(types::F64, src))
+            }
+            Instruction::CheckRaised { target } => {
+                let address = self.address(self.shared.raised);
+                let raised = self.builder.ins().load(types::I64, MemFlagsData::trusted(), address, 0);
+                let (next, target) = (self.builder.create_block(), self.blocks[target.0 as usize]);
+                self.builder.set_cold_block(target);
+                self.builder.ins().brif(raised, target, &[], next, &[]);
+                self.builder.switch_to_block(next);
+                return Ok(());
+            }
+            Instruction::Call { dst, function, ref args } => {
+                let args: Vec<Value> = args.iter().map(|a| self.get(*a)).collect();
+                let value = self.call(self.shared.functions[function.0 as usize], &args);
+                (dst, value.expect("compiled functions return a value"))
+            }
+            Instruction::CallRuntime { dst, function, ref args } => {
+                let args: Vec<Value> = args.iter().map(|a| self.get(*a)).collect();
+                let value = self.call_runtime(function, &args)?;
+                match (dst, value) {
+                    (Some(dst), Some(value)) => (dst, value),
+                    _ => return Ok(()),
+                }
+            }
+        };
+        self.set(dst, value);
+        Ok(())
+    }
+
+    fn to_item(&mut self, value: Value) -> Value {
+        match self.builder.func.dfg.value_type(value) {
+            types::F64 => self.builder.ins().bitcast(types::I64, MemFlagsData::new(), value),
+            types::I8 => self.builder.ins().uextend(types::I64, value),
+            _ => value,
+        }
+    }
+
+    fn from_item(&mut self, bits: Value, ty: Ty) -> Value {
+        match ty {
+            Ty::F64 => self.builder.ins().bitcast(types::F64, MemFlagsData::new(), bits),
+            Ty::Bool => self.builder.ins().ireduce(types::I8, bits),
+            Ty::I64 | Ty::Ptr => bits,
+        }
+    }
+
+    fn list_item(
+        &mut self,
+        list: Value,
+        index: Value,
+        write: bool,
+        line: u32,
+        target: Option<ir::BlockId>,
+    ) -> Result<Value, Error> {
+        let len = self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_LEN);
+        let from_end = self.builder.ins().iadd(index, len);
+        let negative = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, index, 0);
+        let index = self.builder.ins().select(negative, from_end, index);
+        // As an unsigned number, an index that is still negative is too large.
+        let valid = self.builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+        let (next, fail) = (self.builder.create_block(), self.builder.create_block());
+        self.builder.set_cold_block(fail);
+        self.builder.ins().brif(valid, next, &[], fail, &[]);
+        self.builder.switch_to_block(fail);
+        let write = self.builder.ins().iconst(types::I8, write as i64);
+        let line = self.builder.ins().iconst(types::I64, line as i64);
+        self.call_runtime(&rt::INDEX_ERROR, &[write, line])?;
+        self.fail(target);
+        self.builder.switch_to_block(next);
+        let items = self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_ITEMS);
+        let offset = self.builder.ins().ishl_imm_u(index, 3);
+        Ok(self.builder.ins().iadd(items, offset))
+    }
+
+    fn checked(&mut self, op: Arith, lhs: Value, rhs: Value, line: u32, target: Option<ir::BlockId>) -> Value {
+        let ins = self.builder.ins();
+        let (value, overflowed) = match op {
+            Arith::Add => ins.sadd_overflow(lhs, rhs),
+            Arith::Sub => ins.ssub_overflow(lhs, rhs),
+            Arith::Mul => ins.smul_overflow(lhs, rhs),
+        };
+        let known = self.overflow.iter().find(|(known, _)| *known == target);
+        let fail = match known {
+            Some((_, block)) => *block,
+            None => {
+                let block = self.builder.create_block();
+                self.builder.append_block_param(block, types::I64);
+                self.builder.set_cold_block(block);
+                self.overflow.push((target, block));
+                block
+            }
+        };
+        let next = self.builder.create_block();
+        let line = self.builder.ins().iconst(types::I64, line as i64);
+        self.builder.ins().brif(overflowed, fail, &[BlockArg::Value(line)], next, &[]);
+        self.builder.switch_to_block(next);
+        value
+    }
+}

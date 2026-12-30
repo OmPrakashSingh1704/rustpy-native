@@ -1,0 +1,16 @@
+ZeroDivisionError: integer division or modulo by zero ok 5 IndexError: list index out of range
+done bad
+done bad
+fine caught n=2
+'k'!
+2 ['a', 'exit']
+sort failed two [3, 1, 2]
+sort failed one [1, 2, 3]
+go?
+err go
+ValueError made
+KeyError 'made'
+integer division or modulo by zero
+NameError
+1
+'NoneType' object is not callable

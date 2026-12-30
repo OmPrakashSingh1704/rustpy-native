@@ -1,0 +1,33 @@
+8 abab 4.5 4 12!
+2
+3
+12
+double 10
+triple 15
+neg -5
+add 7
+mul 12
+clicked cancel
+idle does nothing
+['ok']
+12 12 12
+Point(11, 2) Point(11, 4) Point(10, 7)
+Point(3, 4) [Point(0, 0), Point(1, 1)]
+['Fig', 'pear', 'kiwi', 'Date', 'apple'] ['apple', 'Date', 'Fig', 'kiwi', 'pear'] ['apple', 'pear', 'kiwi', 'Date', 'Fig']
+['Fig', 'Date', 'kiwi', 'pear', 'apple']
+Fig apple -7 [1, 2, 3]
+[Point(1, 5), Point(2, 2), Point(3, 1)] Point(3, 1) Point(1, 5)
+b ['a', 'c', 'b'] [('b', 7), ('c', 5), ('a', 3)]
+[2, 4, 6] ['1', '2'] [11, 22]
+[0, 2, 4, 6, 8] [1, 2] 1, 2
+0 X
+1 Y
+6 [2, 2] 5
+[2, 6]
+Point(2, 2) None
+HEY
+True   Hey You 
+double upper True False True
+<built-in function len> <class 'str'> <class '__main__.Point'> True
+6 9
+123

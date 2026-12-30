@@ -1,0 +1,45 @@
+['Hello World', 'Hello world', 'HELLO WORLD'] [False, False, True]
+['Hello', 'Hello', 'hello'] [False, True, False]
+["They'Re Bill'S", "They're bill's", "THEY'RE BILL'S"] [False, False, True]
+['A1B2', 'A1b2', 'A1B2'] [False, False, True]
+['', '', ''] [False, False, False]
+['  X ', '  x ', '  X '] [False, False, True]
+['Ss X', 'Ss x', 'SS X'] [False, False, True]
+['École Ñandú', 'École ñandú', 'École ÑANDÚ'] [False, False, False]
+['Ὀδυσσεύς Ός', 'Ὀδυσσεύς ός', 'ὀδυσσεύς ός'] [False, True, False]
+'12' True True True False True False True False
+'1.5' False False False False False False True False
+'' False False False False False False True False
+'abc' False False False True True False True False
+'ab1' False False False False True False True False
+' \t' False False False False False True True False
+'A' False False False True True False True True
+'é' False False False True True False False False
+'²' True False True False True False False False
+'½' False False True False True False False False
+'٣' True True True False True False False False
+'a b' False False False False False False True False
+'Ab Cd' False False False False False False True True
+['a', 'b', 'c', 'd'] ['a\n', '\n', 'b'] [] [2, 2, 1] ['']
+['00042', '-0042', '+0007', 'abcdefg', '00000', '0000é']
+[' a  |', '**ab*', 'ab', 'éabcéé', 'x..|', '  x', '--é']
+['a', 'b,c'] ['a,b', 'c'] ['a,b,c'] ['a', 'b  c '] [' a  b', 'c'] ['a', 'b', 'c'] ['a', 'b'] [] ['a', ''] ['x']
+('k', '=', 'v=w') ('k=v', '=', 'w') ('k', '', '') ('', '', 'k')
+name x: y
+4 4 -1 3 -1 -1 3 2 5 3 -1 1 4 0 2
+hi hiabc hi abc a
+bba bbb -a-b-c- -a-bc aa
+happy file abc
+Ann is 30 years and 1.76 m
+   42|42   |00042|+42| 42|ff|FF|10|0xff|0o10|005|+005|0x0000ff|1|2
+3|1|-0003|7    |
+1.500000|1.234568e+04|1e-07|1E+20|     3.142|2.0       |-000003.50|+2|3.|1.23e+03|0.000000E+00
+00inf|00nan|  -0.0|-inf
+é 'é' '\xe9\U0001f600'          a|b         |ab|    x|    a
+[] {'k': 1.0} (1, 2) None True
+5 x [1, 2] None 50% 100% Az     1|2   |3.14
+x and     y, x 007
+1-b
+x-2.5
+<1> P2 [P3]  <4>
+[1, 2] 3

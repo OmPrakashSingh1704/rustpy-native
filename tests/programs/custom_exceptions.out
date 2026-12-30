@@ -1,0 +1,115 @@
+app plain AppError('plain') False
+with code (code 42) 43 CodeError('with code')
+('x', 1.5) x [1.5] Raw('x', 1.5)
+app shown Shown('hidden') True
+exception TimeoutError('late')
+app  AppError() False
+42
+area 6.25
+not implemented: area
+6
+0 ValueError('unlucky')
+17
+18
+19
+[P3, P2, P1]
+6
+1 ValueError('unlucky')
+17
+1 KeyError('no repr')
+18
+[P15, P3, P1]
+19
+True 1 False
+6
+2 ValueError('unlucky')
+17
+False 1 False
+18
+False 1 False
+19
+[P3, P2, P1] {'a': [P3, P2, P1]} (1, [P3, P2, P1])
+6
+[P3, P13, P1] {'a': [P3, P13, P1]} (1, [P3, P13, P1])
+17
+3 KeyError('no repr')
+18
+[P3, P15, P1] {'a': [P3, P15, P1]} (1, [P3, P15, P1])
+19
+P3 P0
+6
+4 ValueError('unlucky')
+17
+4 KeyError('no repr')
+18
+P15 P0
+19
+P3 False 2
+6
+P3 False 13
+17
+P3 False 14
+18
+5 TypeError('no truth')
+19
+False
+6
+6 ValueError('unlucky')
+17
+False
+18
+False
+19
+P2P2
+6
+P13P13
+17
+7 KeyError('no repr')
+18
+P15P15
+19
+enter outer
+enter inner
+outer! inner!
+exit inner None None True
+exit outer None None True
+returned outer!
+enter outer
+enter inner
+outer! inner!
+exit inner <class 'ValueError'> in body True
+ValueError True
+exit outer None None True
+after
+enter outer
+enter inner
+outer! inner!
+exit inner <class 'ValueError'> in body True
+ValueError True
+exit outer <class 'ValueError'> in body True
+ValueError True
+escaped in body
+enter outer
+enter inner
+outer! inner!
+exit inner None None True
+exit outer None None True
+after
+timer stops
+5
+timer stops
+list index out of range
+enter broken
+cannot enter
+enter last
+enter loop0
+exit loop0 None None True
+enter loop1
+exit loop1 <class '__main__.AppError'> dropped True
+AppError False
+enter loop2
+exit loop2 None None True
+exit last <class '__main__.CodeError'> with code True
+CodeError False
+timer stops
+end

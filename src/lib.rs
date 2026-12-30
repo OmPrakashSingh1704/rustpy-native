@@ -1,0 +1,13 @@
+//! An ahead-of-time compiler from a Python subset to native executables.
+//!
+//! Pipeline: source -> [`lexer`] -> [`parser`] -> [`semantic`] -> [`ir`] ->
+//! [`codegen`] (object file) -> [`driver`] (linked with [`runtime`]).
+
+pub mod codegen;
+pub mod driver;
+pub mod error;
+pub mod ir;
+pub mod lexer;
+pub mod parser;
+pub mod runtime;
+pub mod semantic;

@@ -1,0 +1,18 @@
+<Rex!> dog/animal: Rex! says Woof True False
+<Tom> cat: Tom says ... (quietly) False True
+<Bit!> puppy/dog/animal: Bit! says Woof True True
+Collie fetches small fetches 3 3 Woof ... <Bit!> [Puppy('Bit!')] Woof
+Collie Collie fetches; small small fetches; ['ball'] Bit!
+Rex! says WOOF Tom says ... (quietly)
+[9.0, 12.0, 1.0] 22.0 True True
+4 3.0
+Vec(4, 6) Vec(-2, -2) Vec(3, 6) Vec(3, 6) Vec(-1, -2) Vec(7, 10) True True False True False True False
+Vec(8, 12) 8 12 2 True True True False True yes
+Vec(5, 12) Vec(5, 12)   Vec(5, 12) Vec(5, 12)Vec(3, 4) [Vec(5, 12), Vec(3, 4)] {'v': Vec(5, 12)} (Vec(5, 12), 1)
+[Vec(1, 1), Vec(-1, 1), Vec(2, 0), Vec(3, 3)] [Vec(3, 3), Vec(2, 0), Vec(1, 1), Vec(-1, 1)] Vec(1, 1) Vec(3, 3) Vec(1, 1) True 3 1
+[Vec(-1, 1), Vec(2, 0), Vec(3, 3)] True True True True
+[(1, 'a'), (2, 'b')] Vec(3, 4) Vec(3, 4)
+$2.50 True True True $7.00
+noisy1 [] noisy2 noisy1? [1]
+[1, 1, 2]
+Base.gt Derived.lt Derived.lt Base.gt Derived.eq Derived.eq Derived.eq Base.eq True False False True False False True True
