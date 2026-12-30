@@ -11,3 +11,18 @@ for b in [2, 3, 7, 10, 98, 4294967296, 2 ** 63, 2 ** 64, 10 ** 25]:
         print(p // m % 1000003, -p % m, end=" ")
     print()
 print(10 ** 200 - 1, len(str(3 ** 9000)))
+
+# Different methods are used for different sizes.
+total = 0
+for size in [1, 2, 11, 12, 13, 31, 32, 33, 39, 40, 41, 63, 64, 65, 79, 80, 81, 109, 110, 111, 160, 230]:
+    for low in [0, 1, 2 ** 40 + 12345, 2 ** 62]:
+        n = 1
+        for i in range(size - 1):
+            n = n * 2 ** 64 + (2 ** 64 - 1 if i % 3 else low)
+        m = n + 1
+        square = n * n
+        if square != m * n - n or square // n != n or n ** 2 != square or n ** 3 != square * n:
+            print("wrong", size, low)
+        most = 2 ** 64 ** 1 * n - 1
+        total = (total * 31 + square + most * most + most * n) % (10 ** 50 + 9)
+print(total)

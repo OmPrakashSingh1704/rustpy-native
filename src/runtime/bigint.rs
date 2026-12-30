@@ -139,20 +139,50 @@ fn add_digits(a: &[u64], b: &[u64]) -> Digits {
     result
 }
 
-/// Below this size, the simple method is faster.
-const KARATSUBA: usize = 40;
+/// `x * y + more + carry` as the low and the high digit. This cannot overflow.
+#[inline(always)]
+fn multiply_add(x: u64, y: u64, more: u64, carry: u64) -> (u64, u64) {
+    if WASM {
+        // The function that the Rust compiler calls for 128-bit products is slower.
+        const LOW: u64 = 0xffff_ffff;
+        let (x_low, x_high, y_low, y_high) = (x & LOW, x >> 32, y & LOW, y >> 32);
+        let low = x_low * y_low + (more & LOW) + (carry & LOW);
+        let first = x_high * y_low + (low >> 32) + (more >> 32);
+        let second = x_low * y_high + (first & LOW) + (carry >> 32);
+        return (second << 32 | low & LOW, x_high * y_high + (first >> 32) + (second >> 32));
+    }
+    let sum = x as u128 * y as u128 + more as u128 + carry as u128;
+    (sum as u64, (sum >> 64) as u64)
+}
+
+/// WebAssembly has no 128-bit products and no carry, so there it is faster to split
+/// longer numbers into pieces of 28 bits. See [`add_products`].
+const WASM: bool = cfg!(target_family = "wasm");
+/// From this size on, numbers are split into pieces.
+const PIECES: usize = if WASM { 32 } else { usize::MAX };
+const PIECES_SQUARE: usize = if WASM { 12 } else { usize::MAX };
+/// Below this size, the simple method is faster than Karatsuba's. More than 110 digits
+/// would be too many for the sums of [`add_products`].
+const KARATSUBA: usize = if WASM { 80 } else { 40 };
+/// The same for squares, whose simple method is faster than that for products.
+const KARATSUBA_SQUARE: usize = if WASM { 110 } else { 64 };
 
 fn multiply(a: &[u64], b: &[u64]) -> Digits {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    if std::ptr::eq(a, b) {
+        return square(a);
+    }
     let mut result = vec![0; long.len() + short.len()];
-    if short.len() < KARATSUBA && std::ptr::eq(a, b) {
-        square_to(a, &mut result);
+    if (PIECES..KARATSUBA).contains(&short.len()) {
+        let (short, long) = (pieces(short), pieces(long));
+        let mut sums = vec![0; short.len() + long.len()];
+        add_products(&short, &long, &mut sums);
+        join_pieces(&sums, &mut result);
     } else if short.len() < KARATSUBA {
         for (i, x) in short.iter().enumerate() {
             let mut carry = 0;
             for (y, digit) in long.iter().zip(&mut result[i..]) {
-                let sum = *x as u128 * *y as u128 + *digit as u128 + carry as u128;
-                (*digit, carry) = (sum as u64, (sum >> 64) as u64);
+                (*digit, carry) = multiply_add(*x, *y, *digit, carry);
             }
             result[i + long.len()] = carry;
         }
@@ -192,10 +222,10 @@ impl Divisor {
     /// Quotient and remainder. `high` must be less than the divisor.
     #[inline]
     fn divide(self, high: u64, low: u64) -> (u64, u64) {
-        let guess = (self.inverse as u128 * high as u128).wrapping_add((high as u128) << 64 | low as u128);
-        let mut quotient = ((guess >> 64) as u64).wrapping_add(1);
+        let (guess, more) = multiply_add(self.inverse, high, low, 0);
+        let mut quotient = more.wrapping_add(high).wrapping_add(1);
         let mut rest = low.wrapping_sub(quotient.wrapping_mul(self.by));
-        if rest > guess as u64 {
+        if rest > guess {
             quotient = quotient.wrapping_sub(1);
             rest = rest.wrapping_add(self.by);
         }
@@ -544,11 +574,11 @@ fn power_of(base: &[u64], exponent: u64) -> Digits {
     let (mut result, mut next) = (Vec::with_capacity(room as usize), Vec::with_capacity(room as usize));
     result.extend_from_slice(base);
     for bit in (0..63 - exponent.leading_zeros()).rev() {
-        if result.len() < KARATSUBA {
+        if result.len() < KARATSUBA_SQUARE {
             square_to(&result, &mut next);
             std::mem::swap(&mut result, &mut next);
         } else {
-            result = multiply(&result, &result);
+            result = square(&result);
         }
         trim(&mut result);
         if exponent >> bit & 1 != 0 {
@@ -570,12 +600,115 @@ fn multiply_by(digits: &mut Digits, by: u64) {
     }
     let mut carry = 0;
     for digit in digits.iter_mut() {
-        let sum = *digit as u128 * by as u128 + carry as u128;
-        (*digit, carry) = (sum as u64, (sum >> 64) as u64);
+        (*digit, carry) = multiply_add(*digit, by, carry, 0);
     }
     if carry != 0 {
         digits.push(carry);
     }
+}
+
+const PIECE_BITS: usize = 28;
+
+fn pieces(digits: &[u64]) -> Vec<u32> {
+    let mut pieces = Vec::with_capacity(digits.len() * 64 / PIECE_BITS + 1);
+    let (mut bits, mut count) = (0u128, 0);
+    for digit in digits {
+        bits |= (*digit as u128) << count;
+        count += 64;
+        while count >= PIECE_BITS {
+            pieces.push(bits as u32 & ((1 << PIECE_BITS) - 1));
+            bits >>= PIECE_BITS;
+            count -= PIECE_BITS;
+        }
+    }
+    if count > 0 {
+        pieces.push(bits as u32);
+    }
+    pieces
+}
+
+/// Makes digits from sums of products, which can be larger than a piece.
+fn join_pieces(sums: &[u64], digits: &mut [u64]) {
+    let (mut bits, mut count, mut carry) = (0u128, 0, 0);
+    let mut digits = digits.iter_mut();
+    for sum in sums {
+        let sum = sum + carry;
+        carry = sum >> PIECE_BITS;
+        bits |= ((sum & ((1 << PIECE_BITS) - 1)) as u128) << count;
+        count += PIECE_BITS;
+        if count >= 64 {
+            if let Some(digit) = digits.next() {
+                *digit = bits as u64;
+            }
+            bits >>= 64;
+            count -= 64;
+        }
+    }
+    if let Some(digit) = digits.next() {
+        *digit = bits as u64;
+    }
+}
+
+/// Adds the product to `sums`. A product of two pieces has 56 bits, so 255 of them fit
+/// into 64 bits, and nothing has to be carried.
+fn add_products(short: &[u32], long: &[u32], sums: &mut [u64]) {
+    let product = |x: u32, y: u32| x as u64 * y as u64;
+    let len = long.len();
+    // Four rows at once load and store the sums less often.
+    let rows = if len < 4 { 0 } else { short.len() / 4 * 4 };
+    for (at, x) in short[..rows].chunks_exact(4).enumerate() {
+        let sums = &mut sums[4 * at..][..len + 3];
+        for (i, x) in x.iter().enumerate() {
+            for j in (0..3 - i).chain(len - i..len) {
+                sums[i + j] += product(*x, long[j]);
+            }
+        }
+        let long = long[3..].iter().zip(&long[2..]).zip(&long[1..]).zip(long);
+        for ((((a, b), c), d), sum) in long.zip(&mut sums[3..]) {
+            *sum += product(x[0], *a) + product(x[1], *b) + product(x[2], *c) + product(x[3], *d);
+        }
+    }
+    for (i, x) in short.iter().enumerate().skip(rows) {
+        for (y, sum) in long.iter().zip(&mut sums[i..]) {
+            *sum += product(*x, *y);
+        }
+    }
+}
+
+fn square_pieces(pieces: &[u32], result: &mut [u64]) {
+    let mut sums = vec![0; 2 * pieces.len()];
+    // Products of different pieces count twice, so they are only calculated once.
+    for (at, row) in pieces.chunks(4).enumerate() {
+        let (start, end) = (4 * at, 4 * at + row.len());
+        for i in 0..row.len() {
+            add_products(&row[i..=i], &row[i + 1..], &mut sums[2 * (start + i) + 1..]);
+        }
+        add_products(row, &pieces[end..], &mut sums[start + end..]);
+    }
+    for (pair, piece) in sums.chunks_exact_mut(2).zip(pieces) {
+        pair[0] = 2 * pair[0] + *piece as u64 * *piece as u64;
+        pair[1] *= 2;
+    }
+    join_pieces(&sums, result);
+}
+
+fn square(digits: &[u64]) -> Digits {
+    let mut result = Vec::new();
+    if digits.len() < KARATSUBA_SQUARE {
+        square_to(digits, &mut result);
+        return result;
+    }
+    let half = digits.len().div_ceil(2);
+    let (a, b) = digits.split_at(half);
+    let (low, high, mut middle) = (square(a), square(b), square(&add_digits(a, b)));
+    subtract_from(&mut middle, &low);
+    subtract_from(&mut middle, &high);
+    trim(&mut middle);
+    result.resize(2 * digits.len(), 0);
+    result[..low.len()].copy_from_slice(&low);
+    result[2 * half..].copy_from_slice(&high);
+    add_to(&mut result, &middle, half);
+    result
 }
 
 /// Puts the square into `result`, whose memory is used again.
@@ -583,23 +716,26 @@ fn square_to(digits: &[u64], result: &mut Digits) {
     let len = digits.len();
     result.clear();
     result.resize(2 * len, 0);
+    if len >= PIECES_SQUARE {
+        return square_pieces(&pieces(digits), result);
+    }
     // Products of different digits count twice, so they are only calculated once.
     for (i, x) in digits.iter().enumerate() {
         let mut carry = 0;
         for (y, digit) in digits[i + 1..].iter().zip(&mut result[2 * i + 1..]) {
-            let sum = *x as u128 * *y as u128 + *digit as u128 + carry as u128;
-            (*digit, carry) = (sum as u64, (sum >> 64) as u64);
+            (*digit, carry) = multiply_add(*x, *y, *digit, carry);
         }
         result[i + len] = carry;
     }
-    let (mut high_bit, mut carry) = (0, 0);
+    let (mut high_bit, mut carry) = (0, 0u64);
     for (x, pair) in digits.iter().zip(result.chunks_exact_mut(2)) {
-        let square = *x as u128 * *x as u128;
+        let square = multiply_add(*x, *x, carry, 0);
         let twice = [pair[0] << 1 | high_bit, pair[1] << 1 | pair[0] >> 63];
         high_bit = pair[1] >> 63;
-        let low = twice[0] as u128 + (square as u64) as u128 + carry as u128;
-        let high = twice[1] as u128 + (square >> 64) + (low >> 64);
-        (pair[0], pair[1], carry) = (low as u64, high as u64, (high >> 64) as u64);
+        let (low, more) = twice[0].overflowing_add(square.0);
+        let (high, first) = twice[1].overflowing_add(square.1);
+        let (high, second) = high.overflowing_add(more as u64);
+        (pair[0], pair[1], carry) = (low, high, first as u64 + second as u64);
     }
 }
 
