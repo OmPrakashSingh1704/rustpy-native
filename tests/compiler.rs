@@ -587,6 +587,20 @@ fn programs_that_catch_nothing_have_no_checks() {
     assert!(checks("def f(x):\n  raise ValueError\ntry: f(1)\nexcept ValueError: pass\n"));
 }
 
+/// The library mentions exceptions, but that alone must not cost anything.
+#[test]
+fn programs_without_objects_have_no_classes() {
+    let classes = |source: &str| {
+        let (module, _) = compile_to_ir(source).unwrap();
+        module.to_string().contains("py_class_define")
+    };
+    assert!(!classes("x = '42'\nprint(int(x), [1][0])\n"));
+    assert!(!classes("def f(x):\n  return x + 1\nprint(f(1))\n"));
+    assert!(classes("raise ValueError('no')\n"));
+    assert!(classes("try: print(1)\nexcept ValueError: pass\n"));
+    assert!(classes("class A: pass\nprint(A() is None)\n"));
+}
+
 #[test]
 fn argument_errors() {
     let call = |source: &str| error(&format!("def f(a, b=1, *, c=2): return a\ndef g(*r, **k): return len(k)\n{source}\n"));
