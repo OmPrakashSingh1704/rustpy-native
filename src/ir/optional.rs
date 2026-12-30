@@ -19,9 +19,10 @@ const NONE_BOOL: i64 = 2;
 /// The runtime then sees the kinds that the tuple has.
 fn fits(from: Type, to: Type) -> bool {
     match (from, to) {
-        (Type::Mixed(a), Type::Mixed(b)) => a.iter().all(|a| {
-            let whole = b.iter().find(|b| a.is_like(**b));
-            !a.is_tuple() || whole.map_or(true, |b| fits(*a, *b))
+        (a, b) if a == b => true,
+        (Type::Mixed(_) | Type::Json, Type::Mixed(_) | Type::Json) => from.members().iter().all(|a| {
+            let whole = to.members().into_iter().find(|b| a.is_like(*b));
+            !a.is_tuple() || whole.map_or(true, |b| fits(*a, b))
         }),
         (Type::Tuple(a), Type::Tuple(b)) => a.iter().zip(b).all(|(a, b)| fits(*a, *b)),
         (Type::Tuple(items), Type::Row(whole)) => items.iter().all(|item| fits(*item, *whole)),
@@ -30,7 +31,7 @@ fn fits(from: Type, to: Type) -> bool {
         (Type::None, Type::Optional(b)) => b.is_heap(),
         (Type::Int | Type::Bool, Type::Big) | (Type::Big, Type::Int) => false,
         (a, Type::Optional(b)) => fits(a, *b),
-        (Type::Mixed(_), _) | (_, Type::Mixed(_)) => false,
+        (Type::Mixed(_) | Type::Json, _) | (_, Type::Mixed(_) | Type::Json) => false,
         _ => true,
     }
 }
@@ -49,6 +50,8 @@ fn agree(from: Type, to: Type) -> bool {
         unknown || mixed && (kind(a) == kind(b) || (a.is_heap() && b.is_heap()) || (a == Type::None && b.is_heap())) && agree(a, b)
     };
     match (from.some(), to.some()) {
+        // A type can contain itself.
+        (a, b) if a == b => true,
         (a, b) if a.is_mixed() || b.is_mixed() => {
             let others = b.members();
             a.members().iter().all(|a| others.iter().all(|b| !a.is_like(*b) || agree(*a, *b)))

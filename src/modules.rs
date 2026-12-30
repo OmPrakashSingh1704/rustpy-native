@@ -35,6 +35,7 @@ const LIBRARY: &[(&str, &str)] = &[
     ("functools", include_str!("library/functools.py")),
     ("io", include_str!("library/io.py")),
     ("itertools", include_str!("library/itertools.py")),
+    ("json", include_str!("library/json.py")),
     ("math", include_str!("library/math.py")),
     ("os", include_str!("library/os.py")),
     ("os.path", include_str!("library/os_path.py")),

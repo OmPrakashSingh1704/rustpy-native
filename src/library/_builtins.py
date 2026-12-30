@@ -273,3 +273,14 @@ def _print_end_flush(file, end, flush):
     file.write(end)
     if flush:
         file.flush()
+
+
+# separator.join(parts), where not all parts have to be texts
+def _texts(parts):
+    texts = []
+    for i, part in enumerate(parts):
+        if isinstance(part, str):
+            texts.append(part)
+        else:
+            raise TypeError(f"sequence item {i}: expected str instance, {type(part).__name__} found")
+    return texts

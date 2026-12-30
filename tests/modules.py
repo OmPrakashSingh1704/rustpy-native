@@ -36,6 +36,7 @@ fast.say("x")
 fast.posonly(1), fast.posonly(2, 3.0, "z"), fast.posonly(2, c="z")
 fast.area((1.0, 2.0, 3.0)), fast.area(())
 fast.stop(3)
+fast.read('{"a": [1, 2.5, null, true, {"b": "é", "c": [[], {}]}], "n": 123456789012345678901234567890}')
 fast.missing("there is no such file")
 fast.decode(b"abc")
 issubclass(fast.TooSmall, ValueError), fast.TooSmall.__name__, fast.TooSmall.__module__

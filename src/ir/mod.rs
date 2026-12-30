@@ -54,7 +54,7 @@ fn machine_type(ty: Type) -> Ty {
         Type::Bool => Ty::Bool,
         Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) => Ty::Ptr,
         Type::Tuple(_) | Type::Row(_) | Type::Class(_) | Type::Function(_) => Ty::Ptr,
-        Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Mixed(_) => Ty::Ptr,
+        Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Mixed(_) | Type::Json => Ty::Ptr,
         // An Unknown variable is one that is never read.
         Type::Int | Type::None | Type::Unknown => Ty::I64,
         // There are three values.
@@ -93,7 +93,7 @@ fn kind(ty: Type) -> i64 {
         Type::View(View::Values, ..) => 12,
         Type::Iterator(_) | Type::Coroutine(_) => 13,
         Type::Task(_) => 14,
-        Type::Mixed(_) => 23,
+        Type::Mixed(_) | Type::Json => 23,
     }
 }
 
@@ -989,7 +989,7 @@ impl<'a> Lowering<'a> {
             Type::View(..) => self.runtime_void(&rt::DICT_RELEASE, vec![value]),
             Type::Iterator(_) | Type::Coroutine(_) => self.runtime_void(&rt::GENERATOR_RELEASE, vec![value]),
             Type::Task(_) => self.runtime_void(&rt::TASK_RELEASE, vec![value]),
-            Type::Mixed(_) => self.runtime_void(&rt::MIXED_RELEASE, vec![value]),
+            Type::Mixed(_) | Type::Json => self.runtime_void(&rt::MIXED_RELEASE, vec![value]),
             _ => {}
         }
     }
@@ -1639,8 +1639,10 @@ impl<'a> Lowering<'a> {
     fn pass(&mut self, function: usize, passed: &[Passed], values: &[Reg], args: &[Expr], captures: &[Reg]) -> Vec<Reg> {
         let callee = &self.program.functions[function];
         let count = passed.iter().filter(|passed| !matches!(passed, Passed::Check(_))).count();
+        // What a method that is a value belongs to comes last, like captures.
+        let captured = callee.captures.max(captures.len());
         // The object of a new object is not among the arguments.
-        let first = callee.params - callee.captures - count;
+        let first = callee.params - captured - count;
         let mut out = Vec::new();
         let has_defaults = passed.iter().any(|passed| matches!(passed, Passed::Default(_)));
         let mut carried = Vec::new();
@@ -2480,7 +2482,7 @@ impl<'a> Lowering<'a> {
             }
             Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) => self.bool(true),
             Type::Complex => self.runtime(&rt::COMPLEX_TRUTHY, vec![value]),
-            Type::Mixed(_) => {
+            Type::Mixed(_) | Type::Json => {
                 let line = self.int(self.line as i64);
                 self.runtime(&rt::MIXED_TRUTHY, vec![value, line])
             }
@@ -3170,7 +3172,7 @@ impl<'a> Lowering<'a> {
             self.print(inside);
             return self.enter(end);
         }
-        if let Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Bytes | Type::Big | Type::Complex | Type::Frozen(_) | Type::Mixed(_) = ty {
+        if let Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Bytes | Type::Big | Type::Complex | Type::Frozen(_) | Type::Mixed(_) | Type::Json = ty {
             let text = self.builtin(Builtin::Str, (value, ty), Pos::default());
             self.runtime_void(&rt::PRINT_STR, vec![text]);
             return self.release((text, Type::Str));
@@ -3236,12 +3238,12 @@ impl<'a> Lowering<'a> {
                 let item = self.define(|dst| Instruction::ToItem { dst, src: value.0 });
                 self.runtime(&rt::HASH, vec![kind, item])
             }
-            (Builtin::Str, Type::Mixed(_)) => self.runtime(&rt::MIXED_TO_STR, vec![value.0]),
-            (Builtin::Repr, Type::Mixed(_)) => {
+            (Builtin::Str, Type::Mixed(_) | Type::Json) => self.runtime(&rt::MIXED_TO_STR, vec![value.0]),
+            (Builtin::Repr, Type::Mixed(_) | Type::Json) => {
                 let kind = self.int(kind(value.1));
                 self.runtime(&rt::VALUE_REPR, vec![value.0, kind])
             }
-            (Builtin::TypeName, Type::Mixed(_)) => self.runtime(&rt::MIXED_TYPE_NAME, vec![value.0]),
+            (Builtin::TypeName, Type::Mixed(_) | Type::Json) => self.runtime(&rt::MIXED_TYPE_NAME, vec![value.0]),
             (Builtin::TypeName, Type::Class(_)) => self.runtime(&rt::OBJECT_TYPE_NAME, vec![value.0]),
             (Builtin::TypeName, Type::Iterator(_)) => self.runtime(&rt::GENERATOR_TYPE_NAME, vec![value.0]),
             (Builtin::Len, Type::View(..)) => self.list_len(value.0),

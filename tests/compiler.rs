@@ -160,6 +160,13 @@ programs!(
     isinstance_values,
     iterators,
     itertools_module,
+    json_change,
+    json_combined,
+    json_deep,
+    json_dumps,
+    json_errors,
+    json_files,
+    json_loads,
     lazy_arguments,
     linked,
     lists,
@@ -921,4 +928,38 @@ fn functions_for_python() {
     assert!(error("def g(x): return x\n").contains("the parameter 'x' needs a type"));
     // The last definition counts.
     assert_eq!(exports("m", &format!("{known}def f(a: str): return a\n")).unwrap().count, 1);
+}
+
+#[test]
+fn json_limits() {
+    let load = "import json\ndata = json.loads('{}')\n";
+    let error = |rest: &str| error(&format!("{load}{rest}"));
+    assert_eq!(error("data['x'] = (1, 2)"), "3:1 cannot put tuple[int, int] into a dict[str, JSON value or None]");
+    assert_eq!(error("data['x'] = {1}"), "3:1 cannot put set[int] into a dict[str, JSON value or None]");
+    let message = "4:9 a dict from JSON has strings as keys, but this is used as dict[int or str, JSON value or None]; copy it with a loop";
+    assert_eq!(error("if isinstance(data, dict):\n    d = data\n    d[5] = 1"), message);
+    assert_eq!(error("json.loads('1', parse_float=str)"), "3:29 'loads' has no parameter 'parse_float'");
+    let (_, message, code) = run(&format!("{load}json.loads('[nothing]')"), true);
+    assert_eq!((message.as_str(), code), ("line 3: json.JSONDecodeError: Expecting value: line 1 column 2 (char 1)", 1));
+    let (_, message, code) = run(&format!("{load}data[5] = 1"), true);
+    assert_eq!((message.as_str(), code), ("line 3: TypeError: the keys of JSON values are strings, not int", 1));
+}
+
+/// A dict or list that can also be something else, where the runtime needs one.
+#[test]
+fn mixed_containers() {
+    let source = "import sys\nmany = len(sys.argv) > 5\ndata = [1] if many else {'p': 1}\n";
+    let program = "rest = {'h': 5}\nrest.update(data)\nprint(rest, {**data, 'z': 1}, dict(data))\nrest.update({'a': 1} if many else 5)";
+    let (out, message, _) = run(&format!("{source}{program}"), true);
+    assert_eq!(out, "{'h': 5, 'p': 1} {'p': 1, 'z': 1} {'p': 1}\n");
+    assert_eq!(message, "line 7: TypeError: 'int' object is not iterable");
+    let unreachable = "def f():\n    x = 5 if many else [1]\n    return x\n    x[0] = 2\nprint(f())";
+    assert_eq!(run(&format!("{source}{unreachable}"), true).0, "[1]\n");
+}
+
+/// The object of the method is passed after the arguments, whose types differ.
+#[test]
+fn methods_as_values_with_mixed_arguments() {
+    let source = "d = {'b': 1, 5: 2}\nprint(max(d, key=d.get), sorted(d, key=d.get))\nget = {'b': 1}.get\nprint([get(k) for k in ['b', 5, None]])\n";
+    assert_eq!(run(source, true).0, "5 ['b', 5]\n[1, None, None]\n");
 }

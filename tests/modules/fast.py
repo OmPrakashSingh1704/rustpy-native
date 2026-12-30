@@ -1,4 +1,5 @@
 """Functions of all kinds, which `tests/modules.py` calls compiled and from CPython."""
+import json
 import math
 import sys
 from dataclasses import dataclass
@@ -87,6 +88,10 @@ def move(p: Point) -> int:
 
 def area(sides: tuple[float, ...]) -> float:
     return shapes.area(*sides)
+
+
+def read(text: str):
+    return json.loads(text)
 
 
 def squares(n: int):

@@ -1691,6 +1691,7 @@ pub unsafe extern "C" fn py_list_equal(a: *const PyList, b: *const PyList) -> u8
 
 unsafe fn lists_equal(a: *const PyList, b: *const PyList) -> bool {
     let (x, y) = (items(a), items(b));
+    let _inside = if (*a).kind & 255 == KIND_MIXED { Inside::compare() } else { Inside::PLAIN };
     // The same items are equal in Python, even those that are NaN.
     a == b || x.len() == y.len() && x.iter().zip(y).all(|(x, y)| kinds_equal((*a).kind, *x, (*b).kind, *y))
 }
@@ -1791,6 +1792,8 @@ fn str_repr(text: &str, out: &mut String) {
 }
 
 unsafe fn list_repr(list: *const PyList, out: &mut String) {
+    let inside = if (*list).kind & 255 == KIND_MIXED { Inside::show(list as usize) } else { Some(Inside::PLAIN) };
+    let Some(_inside) = inside else { return out.push_str("[...]") };
     out.push('[');
     for (i, item) in items(list).iter().enumerate() {
         if i > 0 {
@@ -3130,9 +3133,21 @@ unsafe fn hash_key(kind: i64, key: u64) -> u64 {
         KIND_FLOAT if f64::from_bits(key).is_finite() => mix(1, hash_value(KIND_FLOAT, key) as u64),
         KIND_FROZENSET => mix(1, frozenset_hash(key as *const PySet) as u64),
         KIND_OBJECT => mix(1, hash_object(key as *mut PyObject) as u64),
+        KIND_LIST | KIND_DICT | KIND_SET => unhashable(kind),
         _ => mix(1, key),
     };
     hash | 1 << 63
+}
+
+/// Only values that say themselves what they are can turn out to be these.
+#[cold]
+fn unhashable(kind: i64) -> ! {
+    let name = match kind & 255 {
+        KIND_LIST => "list",
+        KIND_DICT => "dict",
+        _ => "set",
+    };
+    fail(0, &format!("TypeError: unhashable type: '{name}'"))
 }
 
 /// Runs something that looks for a key. Only objects need the guard.
@@ -3225,6 +3240,7 @@ unsafe fn hash_value(kind: i64, value: u64) -> i64 {
         }
         KIND_FROZENSET => frozenset_hash(value as *const PySet),
         KIND_OBJECT => hash_object(value as *mut PyObject),
+        KIND_LIST | KIND_DICT | KIND_SET => unhashable(kind & 255),
         KIND_STR | KIND_BYTES => (hash_key(kind, value) << 1 >> 2) as i64,
         // None
         _ => NONE_HASH,
@@ -3471,6 +3487,7 @@ pub unsafe extern "C" fn py_dict_equal(a: *const PyDict, b: *const PyDict) -> u8
 }
 
 unsafe fn dicts_equal(a: *const PyDict, b: *const PyDict) -> bool {
+    let _inside = if (*a).kind >> 8 & 255 == KIND_MIXED { Inside::compare() } else { Inside::PLAIN };
     let (a, b) = (dict(a), dict(b));
     let same = |entry: &Entry| match PyDict::find_kind::<false>(b, entry.hash, a.kind, entry.key) {
         Some(index) => kinds_equal(a.value_kind(), entry.value, b.value_kind(), b.entries[index].value),
@@ -3717,6 +3734,8 @@ pub unsafe extern "C" fn py_dict_values(this: *const PyDict) -> *mut PyList {
 }
 
 unsafe fn dict_repr(this: *const PyDict, out: &mut String) {
+    let inside = if (*this).kind >> 8 & 255 == KIND_MIXED { Inside::show(this as usize) } else { Some(Inside::PLAIN) };
+    let Some(_inside) = inside else { return out.push_str("{...}") };
     let this = dict(this);
     out.push('{');
     for (i, entry) in this.live().enumerate() {

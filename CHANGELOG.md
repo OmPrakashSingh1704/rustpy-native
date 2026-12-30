@@ -15,6 +15,7 @@ The first public version.
 - `namedtuple` and `typing.NamedTuple`
 - `dataclasses`, `enum`, `abc`, and most of `functools`
 - Regular expressions with `re`
+- `json`, with values whose types only show when the program runs
 - Text and binary files
 - Reference counting, and a search for objects that refer to each other in a circle
 - Modules that CPython can import, with `rustpy build --module`

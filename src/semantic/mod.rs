@@ -99,6 +99,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
             return err(stmt.pos, format!("function '{}' is defined twice", def.name));
         }
     }
+    typed::USES_JSON.set(functions.contains_key(&format!("loads{MODULE_MARK}json")));
     let (classes, fields) = classes::collect(module, &mut functions, &mut module_names, extra)?;
     let (module_cells, local_classes) = scopes::scan(module, &mut functions, extra)?;
     for (key, name) in extra.iter() {
@@ -157,6 +158,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         globals: Vec::new(),
         instances: vec![Instance { name: "<module>".into(), ..Instance::default() }],
         changed: true,
+        contradiction: None,
         settled: false,
         fills: false,
         strict: false,
@@ -182,9 +184,13 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
     }
     analyzer.find_live();
     analyzer.strict = true;
+    analyzer.contradiction = None;
     // Specializations that turned out not to be needed stay empty.
     analyzer.instances.iter_mut().for_each(|instance| instance.body = None);
     analyzer.round(module)?;
+    if let Some(error) = analyzer.contradiction.take() {
+        return Err(error);
+    }
 
     let mut warnings = Vec::new();
     for stmt in &module.body {
@@ -463,6 +469,8 @@ struct Analyzer<'a> {
     /// `instances[0]` is the module itself. Indexes are stable across rounds.
     instances: Vec<Instance>,
     changed: bool,
+    /// A use of a value from JSON that does not fit, see [`Analyzer::refine`].
+    contradiction: Option<CompileError>,
     /// Whether the types of all arguments that occur are known. What can then
     /// still be empty everywhere gets some type.
     settled: bool,
@@ -774,7 +782,13 @@ impl<'a> Analyzer<'a> {
                 }
             }
             ExprKind::Let { body, .. } => self.refine(cx, body, ty),
-            ExprKind::Unwrap { value, .. } | ExprKind::Cast { value, .. } => self.refine(cx, value, ty),
+            ExprKind::Unwrap { value, .. } | ExprKind::Cast { value, .. } => {
+                if value.ty.some() == Type::Json && matches!(ty, Type::Dict(key, _) if *key != Type::Str) {
+                    let message = format!("a dict from JSON has strings as keys, but this is used as {ty}; copy it with a loop");
+                    self.contradiction.get_or_insert(CompileError { pos: expr.pos, message });
+                }
+                self.refine(cx, value, ty)
+            }
             ExprKind::Next { .. }
             | ExprKind::Send { .. }
             | ExprKind::Throw { .. }
@@ -1741,6 +1755,15 @@ impl<'a> Analyzer<'a> {
         if dict.ty.key().is_tuple() {
             key = self.tuple_in(cx, key)?;
         }
+        if dict.ty.item().some() == Type::Json && dict.ty.key() == Type::Str {
+            // The dict can come from JSON, and then it cannot get other keys.
+            self.some(&mut key, "TypeError: the keys of JSON values are strings, not NoneType");
+            self.only(&mut key, |ty| ty == Type::Str, "TypeError: the keys of JSON values are strings, not {}");
+        }
+        let is_loaded = matches!(&dict.kind, ExprKind::Cast { value, .. } if value.ty.some() == Type::Json);
+        if is_loaded && key.ty.is_unlike(Type::Str) {
+            return err(key.pos, format!("the keys of JSON values are strings, not {}", key.ty));
+        }
         self.key_type(cx, dict, key.ty, key.pos)?;
         self.can_miss(dict.ty.key(), key.pos)?;
         Ok(key)
@@ -1793,9 +1816,17 @@ impl<'a> Analyzer<'a> {
             let items = std::mem::replace(value, Expr { kind: ExprKind::None, ty: Type::None, pos });
             *value = self.collect(cx, items)?;
         }
-        if let (Type::List(_), true) = (target.ty, value.ty.is_mixed()) {
+        if let (Type::List(_), true) = (target.ty, value.ty.is_mixed() || value.ty == Type::Str) {
             let items = std::mem::replace(value, Expr { kind: ExprKind::None, ty: Type::None, pos });
             *value = self.mixed_items(cx, items)?;
+        }
+        let value_ty = value.ty;
+        if value_ty.is_mixed() && !target.ty.is_like(value_ty) {
+            // The runtime does not look at what this says about its type.
+            self.only(value, |ty| ty.is_like(target.ty), "TypeError: '{}' object is not iterable");
+            if value.ty.is_mixed() {
+                return err(pos, format!("cannot extend {} with {value_ty}", target.ty));
+            }
         }
         let known = if target.ty.is_like(value.ty) { target.ty.mix(value.ty) } else { target.ty.merge(value.ty) };
         let Some(ty) = known else {
@@ -1830,6 +1861,9 @@ impl<'a> Analyzer<'a> {
     fn orderable(&self, list: &Expr, pos: Pos) -> Result<()> {
         match list.ty.item() {
             item if item.is_ordered() => Ok(()),
+            // `json.dumps` can sort the keys of any dict. Only the program knows
+            // whether it does.
+            _ if pos.in_library() => Ok(()),
             item => err(pos, format!("{item} items have no order")),
         }
     }
@@ -2040,10 +2074,9 @@ impl<'a> Analyzer<'a> {
                     true => ast::ExprKind::Call { function: "dict".into(), args: vec![other.clone()], keywords: Vec::new() },
                     false => other.kind.clone(),
                 };
-                let other = self.expr(cx, &ast::Expr { kind, pos: other.pos })?;
-                let mut other = self.dict_in(cx, other)?;
+                let mut other = self.expr(cx, &ast::Expr { kind, pos: other.pos })?;
                 self.some(&mut other, "TypeError: 'NoneType' object is not iterable");
-                self.only(&mut other, |ty| matches!(ty, Type::Dict(..)), "TypeError: cannot update a dict with a value of type '{}' here");
+                let mut other = self.dict_in(cx, other, "iterable")?;
                 self.extend(cx, &mut object, &mut other, pos)?;
                 (Method::DictUpdate, vec![other], Type::None)
             }
@@ -2795,17 +2828,19 @@ impl<'a> Analyzer<'a> {
 
     /// The dict in an object of a class such as `Counter`. Other values stay as
     /// they are.
-    pub(super) fn dict_in(&mut self, cx: &mut Context, value: Expr) -> Result<Expr> {
+    pub(super) fn dict_in(&mut self, cx: &mut Context, value: Expr, wrong: &str) -> Result<Expr> {
         let pos = value.pos;
-        if value.ty.is_dict_object() { self.attribute_of(cx, value, "_data", pos) } else { Ok(value) }
+        let mut value = if value.ty.is_dict_object() { self.attribute_of(cx, value, "_data", pos)? } else { value };
+        self.only(&mut value, |ty| matches!(ty, Type::Dict(..)), format!("TypeError: '{{}}' object is not {wrong}"));
+        Ok(value)
     }
 
     /// `dict(...)` of a dict, or of something that yields pairs.
     fn dict_from(&mut self, cx: &mut Context, arg: &ast::Expr, pos: Pos) -> Result<Expr> {
-        let is_dict = |ty: Type| matches!(ty.some(), Type::Dict(..)) || ty.is_dict_object();
+        let is_dict = |ty: Type| ty.members().iter().any(|ty| matches!(ty, Type::Dict(..))) || ty.is_dict_object();
         if matches!(arg.kind, ast::ExprKind::Name(_)) || self.type_of(cx, arg).is_ok_and(is_dict) {
             let object = self.expr(cx, arg)?;
-            let mut object = Box::new(self.dict_in(cx, object)?);
+            let mut object = Box::new(self.dict_in(cx, object, "iterable")?);
             self.some(&mut object, "TypeError: 'NoneType' object is not iterable");
             if let ty @ Type::Dict(..) = object.ty {
                 return Ok(Expr { kind: ExprKind::Method { method: Method::DictCopy, object, args: Vec::new() }, ty, pos });
@@ -3039,6 +3074,12 @@ impl<'a> Analyzer<'a> {
             ast::ExprKind::Binary { left: first, op, right: second } => {
                 let mut left = self.expr(cx, first)?;
                 let mut right = self.expr(cx, second)?;
+                let has_dict = |ty: Type| ty.members().iter().any(|ty| matches!(ty, Type::Dict(..)));
+                let one_is_dict = matches!(left.ty, Type::Dict(..)) || matches!(right.ty, Type::Dict(..));
+                if *op == BinaryOp::BitOr && one_is_dict && has_dict(left.ty) && has_dict(right.ty) {
+                    let args = [(**first).clone(), (**second).clone()];
+                    return self.call(cx, &format!("_merge{MODULE_MARK}_builtins"), &args, &[], pos);
+                }
                 if let BinaryOp::Add | BinaryOp::Mul | BinaryOp::Mod = op {
                     // Unless the class says what the operator does.
                     if left.ty.is_named_tuple() && self.has_operator(left.ty, *op) || right.ty.is_named_tuple() && self.has_operator(right.ty, *op) {
@@ -3149,6 +3190,9 @@ impl<'a> Analyzer<'a> {
             ast::ExprKind::Is { left, right, negated } => {
                 let (left, right) = (Box::new(self.expr(cx, left)?), Box::new(self.expr(cx, right)?));
                 self.meet(left.ty, right.ty);
+                if let (true, Type::Bool, _) | (_, Type::Bool, true) = (left.ty.is_mixed(), if left.ty.is_mixed() { right.ty } else { left.ty }, right.ty.is_mixed()) {
+                    return self.mixed_is_bool(cx, *left, *right, *negated, pos);
+                }
                 let has_identity = |ty: Type| {
                     ty.is_nullable()
                         || ty.some() == Type::None
@@ -3898,6 +3942,12 @@ impl<'a> Analyzer<'a> {
         }
         let unknown = |args| Ok(Expr { kind: ExprKind::Call { function: 0, args, passed: Vec::new() }, ty: Type::Unknown, pos });
         let Some(mut given) = self.given(cx, args, keywords)? else { return unknown(Vec::new()) };
+        if self.settled && matches!(name, "dumps¦json" | "dump¦json") {
+            // It does not matter what empty lists could hold.
+            for value in &mut given.values {
+                self.refine(cx, value, value.ty.filled_with_json());
+            }
+        }
         let mut passed = self.match_arguments(cx, name, &mut given, 0, pos)?;
         let types = self.passed_types(&passed, &given.values)?;
         // Not enough may be known to choose a specialization in this round.

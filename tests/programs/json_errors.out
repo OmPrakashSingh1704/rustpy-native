@@ -1,0 +1,50 @@
+"" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+" " - Expecting value: line 1 column 2 (char 1) | Expecting value 1 1 2 True
+"[" - Expecting value: line 1 column 2 (char 1) | Expecting value 1 1 2 True
+"[1" - Expecting ',' delimiter: line 1 column 3 (char 2) | Expecting ',' delimiter 2 1 3 True
+"[1," - Expecting value: line 1 column 4 (char 3) | Expecting value 3 1 4 True
+"[1,]" - Illegal trailing comma before end of array: line 1 column 3 (char 2) | Illegal trailing comma before end of array 2 1 3 True
+"[1 2]" - Expecting ',' delimiter: line 1 column 4 (char 3) | Expecting ',' delimiter 3 1 4 True
+"[,]" - Expecting value: line 1 column 2 (char 1) | Expecting value 1 1 2 True
+"]" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+"{" - Expecting property name enclosed in double quotes: line 1 column 2 (char 1) | Expecting property name enclosed in double quotes 1 1 2 True
+"{1" - Expecting property name enclosed in double quotes: line 1 column 2 (char 1) | Expecting property name enclosed in double quotes 1 1 2 True
+"{\"a\"" - Expecting ':' delimiter: line 1 column 5 (char 4) | Expecting ':' delimiter 4 1 5 True
+"{\"a\" 1}" - Expecting ':' delimiter: line 1 column 6 (char 5) | Expecting ':' delimiter 5 1 6 True
+"{\"a\":" - Expecting value: line 1 column 6 (char 5) | Expecting value 5 1 6 True
+"{\"a\":}" - Expecting value: line 1 column 6 (char 5) | Expecting value 5 1 6 True
+"{\"a\":1" - Expecting ',' delimiter: line 1 column 7 (char 6) | Expecting ',' delimiter 6 1 7 True
+"{\"a\":1," - Expecting property name enclosed in double quotes: line 1 column 8 (char 7) | Expecting property name enclosed in double quotes 7 1 8 True
+"{\"a\":1,}" - Illegal trailing comma before end of object: line 1 column 7 (char 6) | Illegal trailing comma before end of object 6 1 7 True
+"{\"a\":1 \"b\"" - Expecting ',' delimiter: line 1 column 8 (char 7) | Expecting ',' delimiter 7 1 8 True
+"{\"a\":1, x" - Expecting property name enclosed in double quotes: line 1 column 9 (char 8) | Expecting property name enclosed in double quotes 8 1 9 True
+"tru" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+"nul" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+"-" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+"+1" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+".5" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+"1." - Extra data: line 1 column 2 (char 1) | Extra data 1 1 2 True
+"1e" - Extra data: line 1 column 2 (char 1) | Extra data 1 1 2 True
+"01" - Extra data: line 1 column 2 (char 1) | Extra data 1 1 2 True
+"1 2" - Extra data: line 1 column 3 (char 2) | Extra data 2 1 3 True
+"NaN1" - Extra data: line 1 column 4 (char 3) | Extra data 3 1 4 True
+"-Inf" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+"'a'" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+"\"abc" - Unterminated string starting at: line 1 column 1 (char 0) | Unterminated string starting at 0 1 1 True
+"\"a\\" - Unterminated string starting at: line 1 column 1 (char 0) | Unterminated string starting at 0 1 1 True
+"\"a\\\"" - Unterminated string starting at: line 1 column 1 (char 0) | Unterminated string starting at 0 1 1 True
+"\"\\x\"" - Invalid \escape: line 1 column 2 (char 1) | Invalid \escape 1 1 2 True
+"\"\\u12\"" - Invalid \uXXXX escape: line 1 column 3 (char 2) | Invalid \uXXXX escape 2 1 3 True
+"\"\\u12g4\"" - Invalid \uXXXX escape: line 1 column 3 (char 2) | Invalid \uXXXX escape 2 1 3 True
+"\"\\ud83d\\u12\"" - Invalid \uXXXX escape: line 1 column 9 (char 8) | Invalid \uXXXX escape 8 1 9 True
+"\"a\tb\"" - Invalid control character at: line 1 column 3 (char 2) | Invalid control character at 2 1 3 True
+"\"\u00e9\n\"" - Invalid control character at: line 1 column 3 (char 2) | Invalid control character at 2 1 3 True
+"[1,\n 2,\n \u00e9]" - Expecting value: line 3 column 2 (char 9) | Expecting value 9 3 2 True
+"[\"\u00e9\ud83d\ude00\", x]" - Expecting value: line 1 column 8 (char 7) | Expecting value 7 1 8 True
+"/* */" - Expecting value: line 1 column 1 (char 0) | Expecting value 0 1 1 True
+"\ufeff1" - Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0) | Unexpected UTF-8 BOM (decode using utf-8-sig) 0 1 1 True
+JSONDecodeError True JSONDecodeError('Expecting value: line 3 column 2 (char 9)') ('Expecting value: line 3 column 2 (char 9)',)
+ValueError Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit
+the JSON object must be str, bytes or bytearray, not int
+the JSON object must be str, bytes or bytearray, not NoneType
+the JSON object must be str, bytes or bytearray, not list

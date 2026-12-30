@@ -1,0 +1,6 @@
+5802 5802 True True
+maximum recursion depth exceeded while getting the repr of an object
+maximum recursion depth exceeded in comparison
+maximum recursion depth exceeded while encoding a JSON object
+maximum recursion depth exceeded while decoding a JSON array from a unicode string
+maximum recursion depth exceeded while decoding a JSON object from a unicode string

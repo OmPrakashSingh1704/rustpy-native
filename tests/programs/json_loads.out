@@ -1,0 +1,42 @@
+{'name': 'Ann', 'tags': ['a', 'b'], 'n': 3, 'f': 1.5, 'ok': True, 'no': None, 'in': {'x': [1, [2]]}, 'ps': [{'id': 2, 'p': 1.5}, {'id': 1, 'p': 2}]}
+Ann b 4 2 True True
+6 0.75 1.5 -3 9 Ann! AnnAnn
+  Ann|1.50|003
+8 2 True False True False True
+Ann None 5 4 ['a', 'b']
+True True True True
+name str False Ann
+tags list False ['a', 'b']
+n int True 3
+f float True 1.5
+ok bool True True
+no NoneType False None
+in dict False {'x': [1, [2]]}
+ps list False [{'id': 2, 'p': 1.5}, {'id': 1, 'p': 2}]
+3.5 2 [1]
+[{'id': 1, 'p': 2}, {'id': 2, 'p': 1.5}] ['b', 'a'] a,b
+{2: 1.5, 1: 2} ['f', 'in', 'n', 'name', 'no', 'ok', 'ps', 'tags'] name
+a b ['a', 'b', 5] {'x': [1, [2]], 'z': 1} {'z': 1, 'x': [1, [2]]} {'x': [1, [2]]}
+13 {'NAME': 'ANN', 'TAGS': ['A', 'B'], 'N': 3, 'F': 1.5, 'OK': True, 'NO': None, 'IN': {'X': [1, [2]]}, 'PS': [{'ID': 2, 'P': 1.5}, {'ID': 1, 'P': 2}]}
+ann 4
+True {'a': 2}
+[0, 0, -0.0, 1.0, 1000.0, 0.01, 0.1, inf, -inf, 5e-324, 1e+16, nan, inf, -inf]
+[9223372036854775807, 9223372036854775808, -12345678901234567890123] 9223372036854775808 9223372036854775807 12345678901234567890123
+[1, 'é'] 5 5
+2 3
+KeyError 'zz'
+TypeError 'int' object is not subscriptable
+TypeError list indices must be integers or slices, not str
+TypeError 'NoneType' object is not subscriptable
+IndexError list index out of range
+TypeError can only concatenate str (not "int") to str
+TypeError '<' not supported between instances of 'str' and 'int'
+TypeError object of type 'int' has no len()
+AttributeError 'int' object has no attribute 'upper'
+TypeError sequence item 1: expected str instance, int found
+TypeError unhashable type: 'dict'
+TypeError unhashable type: 'list'
+TypeError unhashable type: 'list'
+TypeError '<' not supported between instances of 'str' and 'int'
+TypeError 'int' object is not iterable
+TypeError unsupported operand type(s) for +: 'int' and 'str'

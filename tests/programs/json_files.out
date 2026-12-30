@@ -1,0 +1,5 @@
+77
+True [1, 2.5, None, {'a': []}]
+True
+[{'id': 0, 'square': 0}, {'id': 1, 'square': 1}, {'id': 2, 'square': 4}] 5
+Extra data: line 2 column 1 (char 20)

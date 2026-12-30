@@ -116,6 +116,16 @@ from it. What `findall` and `split` return depends on the groups of the pattern,
 be known at compile time. So `src/patterns.rs` uses the same parser to look at patterns that are
 constants, and picks a variant such as `_findall_tuples`. At run time, that checks the pattern again.
 
+`json.loads` returns a `Type::Json`: a mixed value (see above) that is a bool, number or text, or
+a list or dict of such values, each of which can also be `None`. The type contains itself, so its
+members are made when they are asked for (`Type::members`), and everything that works for mixed
+types works for it. A list that a program puts into loaded data gets the item type `Json` from the
+start (`refine`), so it stays the same object and is not copied. A dict from JSON always has
+strings as keys; using it with others is an error. In programs that import `json`, a type
+that would contain itself without an end becomes `Json` as well (`Type::limited`), so functions that
+return a changed copy of any value work. The runtime reads JSON (`src/runtime/json.rs`), and
+`src/library/json.py` writes it, for the types that the program uses.
+
 Two rare things differ from CPython: a condition such as `(?(1)...)` inside group 1 is an error,
 because its result in CPython depends on what was tried before, and `match` with an `endpos`
 before `pos` always finds nothing.

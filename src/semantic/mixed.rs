@@ -481,9 +481,47 @@ impl<'a> Analyzer<'a> {
         keywords: &[(String, ast::Expr)],
         pos: Pos,
     ) -> Result<Expr> {
-        let failures = self.failures(object.ty, |s, ty| s.attribute_failure(ty, name));
+        let mut given = Vec::new();
+        if let "pop" | "index" | "count" = name {
+            for arg in args {
+                given.push(self.type_of(cx, arg)?);
+            }
+        }
+        let failures = self.failures(object.ty, |s, ty| s.attribute_failure(ty, name).or_else(|| Self::argument_failure(ty, name, &given)));
         let split = self.split(cx.instance, vec![object], pos, &|types, _| failures(types[0]), &mut |s, mut values| {
             s.method_on(cx, Box::new(values.remove(0)), name, args, keywords, pos)
+        })?;
+        self.unsplit(cx, split)
+    }
+
+    /// The error for a method that several types have, but with other parameters.
+    fn argument_failure(ty: Type, name: &str, given: &[Type]) -> Option<String> {
+        let first = given.first().map(|ty| ty.members());
+        let lacks = |test: fn(&Type) -> bool| first.as_ref().is_some_and(|all| !all.iter().any(test));
+        let shown = given.first().map(|ty| ty.python_name()).unwrap_or_default();
+        let message = match (ty, name) {
+            (Type::Dict(..), "pop") if given.is_empty() => "pop expected at least 1 argument, got 0".into(),
+            (Type::List(_), "pop") if given.len() > 1 => format!("pop expected at most 1 argument, got {}", given.len()),
+            (Type::List(_), "pop") if lacks(|ty| matches!(ty, Type::Int | Type::Big | Type::Bool)) => {
+                format!("'{shown}' object cannot be interpreted as an integer")
+            }
+            (Type::Str, "index" | "count") if lacks(|ty| *ty == Type::Str) => format!("{name}() argument 1 must be str, not {shown}"),
+            _ => return None,
+        };
+        Some(format!("TypeError: {message}"))
+    }
+
+    /// Types `value is True`, where only one of the two is known to be a bool.
+    pub(super) fn mixed_is_bool(&mut self, cx: &Context, left: Expr, right: Expr, negated: bool, pos: Pos) -> Result<Expr> {
+        let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
+        let split = self.split(cx.instance, vec![left, right], pos, &|_, _| None, &mut |_, mut values| {
+            let right = values.pop().expect("there are two");
+            let left = values.remove(0);
+            if left.ty != Type::Bool || right.ty != Type::Bool {
+                return Ok(boolean(ExprKind::Bool(negated)));
+            }
+            let op = if negated { ast::CompareOp::Ne } else { ast::CompareOp::Eq };
+            Ok(boolean(ExprKind::Compare { first: Box::new(left), rest: vec![(op, right)] }))
         })?;
         self.unsplit(cx, split)
     }
@@ -626,6 +664,9 @@ impl<'a> Analyzer<'a> {
     /// Types `item in container`.
     pub(super) fn mixed_contains(&mut self, cx: &Context, item: Expr, container: Expr, negated: bool, pos: Pos) -> Result<Expr> {
         let failure = |types: &[Type], _: &CompileError| match (types[0], types[1]) {
+            (item @ (Type::List(_) | Type::Dict(..) | Type::Set(_)), Type::Dict(..) | Type::Set(_) | Type::Frozen(_)) => {
+                Some(format!("TypeError: unhashable type: '{}'", item.python_name()))
+            }
             (_, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Tuple(_) | Type::Row(_) | Type::Class(_) | Type::Iterator(_)) => None,
             (item, Type::Str) => {
                 Some(format!("TypeError: 'in <string>' requires string as left operand, not {}", item.python_name()))
@@ -823,6 +864,11 @@ impl<'a> Analyzer<'a> {
         make: &dyn Fn(ast::Expr, Option<ast::Expr>) -> Vec<ast::StmtKind>,
         pos: Pos,
     ) -> Result<Stmt> {
+        if cx.flow.is_none() {
+            // It is never reached, and nothing is known about variables there.
+            let condition = Expr { kind: ExprKind::Bool(false), ty: Type::Bool, pos };
+            return Ok(Stmt::If { condition, body: Vec::new(), else_body: Vec::new() });
+        }
         let hidden = |what: &str| format!("{what}@{}:{}", pos.line, pos.col);
         let name = |what: &str| ast::Expr { kind: ast::ExprKind::Name(hidden(what)), pos };
         let assign = |what: &str, value: &ast::Expr| {
@@ -841,6 +887,11 @@ impl<'a> Analyzer<'a> {
         let mut after = None;
         let (mut arms, mut first, mut worked) = (Vec::new(), None, false);
         for ty in loaded.ty.members() {
+            // Typing it would give the dict other keys, see `refine`.
+            if let (Type::Json, Type::Dict(..), Some(message)) = (loaded.ty.some(), ty, failure(self, ty)) {
+                arms.push((ty, vec![Stmt::Expr(Expr { kind: ExprKind::Fail(message), ty: Type::None, pos })]));
+                continue;
+            }
             cx.flow = before.clone();
             self.note(cx, &hidden("changed"), ty);
             match self.block(cx, &statements) {
@@ -876,6 +927,9 @@ impl<'a> Analyzer<'a> {
     /// The error for `x[...] = value` and `del x[...]`.
     pub(super) fn item_change_failure(&self, ty: Type, what: &str, by: Type, index: &ast::Expr) -> Option<String> {
         match ty {
+            Type::Dict(key, value) if what == "assignment" && value.some() == Type::Json && key.is_unlike(by) => {
+                Some(format!("TypeError: the keys of JSON values are strings, not {}", by.python_name()))
+            }
             Type::List(_) | Type::Dict(..) => self.subscript_failure(ty, by, index),
             Type::Class(class) if self.has_method(class, if what == "deletion" { "__delitem__" } else { "__setitem__" }) => None,
             ty => Some(format!("TypeError: '{}' object does not support item {what}", ty.python_name())),

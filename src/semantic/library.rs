@@ -269,9 +269,13 @@ impl<'a> Analyzer<'a> {
                 (Method::StrPartition, vec![separator, from_right], Type::tuple(vec![Type::Str; 3]))
             }
             ("join", [Some(parts)]) => {
-                let mut parts = self.sequence(cx, parts)?;
+                let ast = parts;
+                let mut parts = self.sequence(cx, ast)?;
                 self.some(&mut parts, "TypeError: can only join an iterable");
                 let mut parts = self.enum_values(cx, parts, pos)?;
+                if of == Type::Str && !parts.ty.suits(of.list()) && parts.ty.item().is_mixed() && parts.ty.item().members().contains(&Type::Str) {
+                    parts = self.call(cx, &format!("_texts{MODULE_MARK}_builtins"), std::slice::from_ref(ast), &[], pos)?;
+                }
                 if !parts.ty.suits(of.list()) {
                     return err(parts.pos, format!("join() needs {}, not {}", if of == Type::Str { "strings" } else { "bytes" }, parts.ty));
                 }

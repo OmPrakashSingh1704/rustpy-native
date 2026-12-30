@@ -297,7 +297,7 @@ impl<'a> Analyzer<'a> {
                 }
                 let pos = value.pos;
                 let value = self.expr(cx, value)?;
-                let mut value = self.dict_in(cx, value)?;
+                let mut value = self.dict_in(cx, value, "a mapping")?;
                 match value.ty {
                     Type::Unknown => return Ok(None),
                     Type::Dict(key, _) if key.suits(Type::Str) => {}

@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("json.rs"), include_str!("system.rs"));
 
 /// The part that is only in modules for CPython.
 pub const PYTHON_SOURCE: &str = include_str!("python.rs");
@@ -439,6 +439,8 @@ pub enum Kind {
     Texts,
     Floats,
     Ints,
+    /// Any value that JSON can have, also None.
+    Json,
 }
 
 impl Kind {
@@ -454,6 +456,7 @@ impl Kind {
             Kind::Texts => Type::Str.list(),
             Kind::Floats => Type::Float.list(),
             Kind::Ints => Type::Int.list(),
+            Kind::Json => Type::Json.or_none(),
         }
     }
 }
@@ -577,6 +580,17 @@ natives! {
     "os_variable"(Text) -> Text;
     // Patterns and templates are numbers. -1 stands for an error.
     "re_compile"(Text, Int) -> Int;
+    "json_read"(Text) -> Json;
+    "json_problem"() -> Text;
+    "json_problem_place"() -> Int;
+    "json_begin"() -> Nothing;
+    "json_result"() -> Text;
+    "json_end"() -> Nothing;
+    "json_put"(Text) -> Nothing;
+    "json_put_int"(Int) -> Nothing;
+    "json_put_int_big"(Big) -> Nothing;
+    "json_put_float"(Float) -> Nothing;
+    "json_put_quoted"(Text, Truth) -> Nothing;
     "re_template"(Int, Text) -> Int;
     "re_error"() -> Text;
     "re_error_place"() -> Int;

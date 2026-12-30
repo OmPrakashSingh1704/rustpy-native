@@ -1,0 +1,10 @@
+{'name': None, 'tags': [{'k': 1}, 'b'], 'in': {'x': [1, [7]], 'y': {'q': [None, 1.5]}}, 'new': 5, 's': [1, 2]} 4 None c
+{'name': None, 'tags': [{'k': 1}, 'b'], 'in': {'x': [1, [7]], 'y': {'q': [None, 1.5]}}, 's': [1, 2], 'u': 2, 'v': [3]} {"name": null, "tags": [{"k": 1}, "b"], "in": {"x": [1, [7]], "y": {"q": [null, 1.5]}}, "s": [1, 2], "u": 2, "v": [3]}
+{'numbers': [1, 2, 3, 4]} [1, 2, 3, 4] 10
+['a', 'b', 9] {'numbers': [1, 2, 3, 4], 'box': [1, 2], 'items': ['a', 'b', 9]}
+{'host': 'x', 'port': 80, 'numbers': [1, 2, 3, 4], 'box': [1, 2], 'items': ['a', 'b', 9, 'c']}
+2 2 True 2
+no such key
+{'b': [1, 'b'], 'k': [[5, 'a'], 'k']} {'b': 1, 'k': [5, 'a'], 7: 1}
+{'b': [1, 'b'], 'k': [[...], 'k'], 'self': {...}}
+Circular reference detected

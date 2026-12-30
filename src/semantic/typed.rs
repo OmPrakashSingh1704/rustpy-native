@@ -41,6 +41,10 @@ pub enum Type {
     /// order, and values of any two of them can be told apart, see
     /// [`Type::is_like`]. None is not one of them.
     Mixed(&'static [Type]),
+    /// What `json.loads` returns: a bool, number or text, or a list or dict of such
+    /// values, each of which can also be None. It is like a [`Type::Mixed`] that
+    /// contains itself, see [`Type::members`].
+    Json,
     /// A generator, or what `iter`, `enumerate` and the like return.
     Iterator(&'static Steps),
     /// What calling an `async` function returns, with the type of its result.
@@ -222,6 +226,11 @@ pub struct Field {
 /// Bounds types like that of `x` in `x = [x]`, which would grow for ever.
 pub const MAX_DEPTH: u32 = 8;
 
+thread_local! {
+    /// Whether the program uses the module `json`.
+    pub static USES_JSON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Tuples with more lengths than this in one place have a [`Type::Row`].
 const MAX_LENGTHS: usize = 4;
 
@@ -233,7 +242,7 @@ impl Type {
     /// Whether values are pointers to reference-counted objects.
     pub fn is_heap(self) -> bool {
         matches!(self, Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Tuple(_) | Type::Row(_))
-            || matches!(self, Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Mixed(_))
+            || matches!(self, Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Mixed(_) | Type::Json)
             || self.is_nullable()
             || matches!(self, Type::Optional(inner) if inner.is_heap())
     }
@@ -275,6 +284,7 @@ impl Type {
             Type::Bytes => &Type::Bytes,
             Type::None => &Type::None,
             Type::Unknown => &Type::Unknown,
+            Type::Json => &Type::Json,
             _ => {
                 Box::leak(Box::new(self))
             }
@@ -454,6 +464,8 @@ impl Type {
     pub fn has_hooks(self) -> bool {
         match self {
             Type::Class(class) => class.0.has_hooks,
+            // It can be a list where a key is needed, or contain itself.
+            Type::Json => true,
             Type::List(item) | Type::Set(item) | Type::Frozen(item) | Type::Row(item) => item.has_hooks(),
             Type::Dict(key, value) => key.has_hooks() || value.has_hooks(),
             Type::Tuple(items) | Type::Mixed(items) => items.iter().any(|item| item.has_hooks()),
@@ -538,10 +550,10 @@ impl Type {
             (Type::None, ty) | (ty, Type::None) => ty.or_none(),
             (Type::Optional(a), Type::Optional(b)) => a.merge(*b)?.or_none(),
             (Type::Optional(a), b) | (b, Type::Optional(a)) => a.merge(b)?.or_none(),
-            (Type::Mixed(_), _) | (_, Type::Mixed(_)) => self.mix(other)?,
+            (Type::Mixed(_) | Type::Json, _) | (_, Type::Mixed(_) | Type::Json) => self.mix(other)?,
             (a, b) => a.join_parts(b, Type::merge)?,
         };
-        (merged.depth() <= MAX_DEPTH).then_some(merged)
+        merged.limited()
     }
 
     /// Whether this is an object of a class that `namedtuple` makes.
@@ -572,6 +584,8 @@ impl Type {
             (Type::Unknown, known) | (known, Type::Unknown) => known,
             (Type::None, ty) | (ty, Type::None) => ty.or_none(),
             (Type::Optional(a), b) | (b, Type::Optional(a)) => a.mix(b.some())?.or_none(),
+            (Type::Json, ty) | (ty, Type::Json) if ty.is_json() => Type::Json,
+            (Type::Json, _) | (_, Type::Json) => return None,
             (a, b) if a.is_like(b) && !matches!(a, Type::Mixed(_)) => match a.join_parts(b, Type::mix) {
                 Some(ty) => ty,
                 None => a.merge(b)?,
@@ -607,7 +621,7 @@ impl Type {
                 Type::one_of(all)
             }
         };
-        (mixed.depth() <= MAX_DEPTH).then_some(mixed)
+        mixed.limited()
     }
 
     /// The type of values that have one of these types.
@@ -616,6 +630,9 @@ impl Type {
             return all[0];
         }
         all.sort_by_key(|ty| ty.form());
+        if all == Type::Json.members() {
+            return Type::Json;
+        }
         let can_be_none = all.iter().any(|ty| ty.is_nullable());
         let mixed = Type::Mixed(all.leak());
         if can_be_none { mixed.or_none() } else { mixed }
@@ -625,19 +642,58 @@ impl Type {
     pub fn members(self) -> Vec<Type> {
         match self.some() {
             Type::Mixed(all) => all.to_vec(),
+            Type::Json => {
+                const VALUE: Type = Type::Optional(&Type::Json);
+                vec![Type::Big, Type::Bool, Type::Float, Type::Str, Type::List(&VALUE), Type::Dict(&Type::Str, &VALUE)]
+            }
             Type::None | Type::Unknown => Vec::new(),
             ty => vec![ty],
         }
     }
 
     pub fn is_mixed(self) -> bool {
-        matches!(self.some(), Type::Mixed(_))
+        matches!(self.some(), Type::Mixed(_) | Type::Json)
+    }
+
+    /// Fails if a type contains others without an end, as with a list in itself.
+    /// In programs that use JSON, it can be a [`Type::Json`].
+    fn limited(self) -> Option<Type> {
+        if self.depth() <= MAX_DEPTH {
+            return Some(self);
+        }
+        (USES_JSON.get() && self.is_json()).then(|| Type::Json.or_none())
+    }
+
+    /// The type with JSON values in containers of which nothing is known.
+    pub fn filled_with_json(self) -> Type {
+        let item = |ty: Type| if ty == Type::Unknown { Type::Json.or_none() } else { ty.filled_with_json() };
+        match self {
+            Type::List(ty) => item(*ty).list(),
+            Type::Dict(key, value) => Type::dict(if *key == Type::Unknown { Type::Str } else { *key }, item(*value)),
+            Type::Tuple(all) => Type::tuple(all.iter().map(|ty| item(*ty)).collect()),
+            Type::Row(ty) => item(*ty).row(),
+            Type::Optional(ty) => ty.filled_with_json().or_none(),
+            Type::Mixed(all) => Type::one_of(all.iter().map(|ty| ty.filled_with_json()).collect()),
+            ty => ty,
+        }
+    }
+
+    /// Whether every value can be part of a [`Type::Json`]. Containers then get
+    /// items that say which type they have.
+    pub fn is_json(self) -> bool {
+        match self {
+            Type::Bool | Type::Int | Type::Big | Type::Float | Type::Str | Type::None | Type::Unknown | Type::Json => true,
+            Type::List(item) | Type::Optional(item) => item.is_json(),
+            Type::Dict(key, value) => matches!(key, Type::Str | Type::Unknown) && value.is_json(),
+            Type::Mixed(all) => all.iter().all(|ty| ty.is_json()),
+            _ => false,
+        }
     }
 
     /// Whether the type of a value itself, or that of something in it, is mixed.
     pub fn has_mixed(self) -> bool {
         match self {
-            Type::Mixed(_) => true,
+            Type::Mixed(_) | Type::Json => true,
             Type::List(item) | Type::Set(item) | Type::Frozen(item) | Type::Row(item) | Type::Optional(item) => item.has_mixed(),
             Type::Dict(key, value) => key.has_mixed() || value.has_mixed(),
             Type::Tuple(items) => items.iter().any(|item| item.has_mixed()),
@@ -667,7 +723,7 @@ impl Type {
             Type::Coroutine(_) => (13, 0),
             Type::Task(_) => (14, 0),
             Type::View(view, ..) => (15, view as usize),
-            Type::None | Type::Unknown | Type::Optional(_) | Type::Mixed(_) => (16, 0),
+            Type::None | Type::Unknown | Type::Optional(_) | Type::Mixed(_) | Type::Json => (16, 0),
         }
     }
 
@@ -689,6 +745,8 @@ impl Type {
                 let shape = |ty: &Type| if whole.is_mixed() || ty.is_like(whole) { ty.shaped(whole) } else { *ty };
                 Type::one_of(all.iter().map(shape).collect())
             }
+            (Type::Json, _) => Type::Json,
+            (ty, Type::Json) => Type::Json.members().into_iter().find(|other| ty.is_like(*other)).map_or(ty, |other| ty.shaped(other)),
             (ty, Type::Mixed(all)) => all.iter().find(|other| ty.is_like(**other)).map_or(ty, |other| ty.shaped(*other)),
             (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() && whole.has_mixed() => {
                 let items = a.iter().zip(b).map(|(a, b)| if *a == Type::Unknown { *b } else { a.shaped(*b) });
@@ -841,6 +899,7 @@ impl fmt::Display for Type {
             Type::Bytes => "bytes",
             Type::None => "None",
             Type::Unknown => "unknown",
+            Type::Json => "JSON value",
         })
     }
 }

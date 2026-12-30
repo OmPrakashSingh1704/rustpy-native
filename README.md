@@ -201,6 +201,9 @@ with FastAPI.
 - regular expressions: most of `re`, except for patterns of bytes, `\N{...}`, `Pattern.groupindex`
   and `Match.regs`. If a pattern has several groups, `findall` needs one that is a constant.
   Patterns that keep CPython busy for years end soon
+- `json`: `loads`, `load`, `dumps`, `dump` and `JSONDecodeError`, but not `cls`, `object_hook`
+  and the other hooks of `loads`. Loaded data can be changed, but only hold what JSON can have:
+  no tuples, sets or objects, and only strings as keys
 - text and binary files: `open`, `with`, `for line in f`, `next(f)`, `read`, `readline`, `write`, `seek`,
   `truncate`, `buffer`, `detach` and others; `io.UnsupportedOperation`; the encodings UTF-8, UTF-16, UTF-32,
   ASCII, and those with one byte for a character such as `latin-1` and `cp1252`

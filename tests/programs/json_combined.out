@@ -1,0 +1,27 @@
+[{"name": "a", "tags": ["x"], "age": 3}, {"name": "b", "tags": [], "age": 0}]
+load
+10 ['name', 'a', 'tags', 'x', 'age', '3', 'name', 'b', 'tags', 'age', '0']
+[
+ {
+  "age": 4,
+  "name": "a",
+  "tags": [
+   "x",
+   "y"
+  ]
+ },
+ {
+  "age": 0,
+  "name": "b",
+  "tags": []
+ }
+]
+[User(name='a', tags=['x', 'y'], age=0), User(name='b', tags=[], age=0)]
+{"a": 1, "b": 2, "c": 3} {"l": [2], "c": "red"}
+[] {} {"x": []}
+[1,"\u00e9",null,true,1.5] [1, 2]
+load
+Expecting value: line 1 column 4 (char 3) 3 True
+{'a': {'b': [1, 2.5]}, 'z': 0}
+{'z': 0, 'q': None} True
+a-b red-red

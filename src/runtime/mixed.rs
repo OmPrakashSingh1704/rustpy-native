@@ -52,7 +52,32 @@ pub unsafe extern "C" fn py_mixed_release(mixed: *mut PyMixed) {
     if (*mixed).refs > 0 {
         return;
     }
-    release_values((*mixed).kind as i64, [&(*mixed).value]);
+    // Freeing a list can free others in it, and those yet others. If there are
+    // many, they have to wait their turn.
+    struct Waiting {
+        depth: usize,
+        values: Vec<(i64, u64)>,
+    }
+    static WAITING: Single<Waiting> = Single(std::cell::UnsafeCell::new(Waiting { depth: 0, values: Vec::new() }));
+    let (kind, value) = ((*mixed).kind as i64, (*mixed).value);
+    if let KIND_INT | KIND_FLOAT | KIND_BOOL | KIND_STR = kind {
+        release_values(kind, [&value]);
+    } else {
+        let waiting = WAITING.0.get();
+        if (*waiting).depth > 1000 {
+            (*waiting).values.push((kind, value));
+        } else {
+            (*waiting).depth += 1;
+            release_values(kind, [&value]);
+            (*waiting).depth -= 1;
+            while (*waiting).depth == 0 {
+                let Some((kind, value)) = (*waiting).values.pop() else { break };
+                (*waiting).depth += 1;
+                release_values(kind, [&value]);
+                (*waiting).depth -= 1;
+            }
+        }
+    }
     #[cfg(not(rustpy_check))]
     heap::free_block(mixed as *mut u8, size_of::<PyMixed>());
     #[cfg(rustpy_check)]

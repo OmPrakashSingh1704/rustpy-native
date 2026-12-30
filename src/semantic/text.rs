@@ -201,6 +201,7 @@ impl<'a> Analyzer<'a> {
         match ty {
             Type::Class(class) => self.has_method(class, "__format__"),
             Type::List(item) | Type::Row(item) | Type::Dict(_, item) | Type::Optional(item) => self.has_format(*item),
+            Type::Json => false,
             Type::Tuple(all) | Type::Mixed(all) => all.iter().any(|ty| self.has_format(*ty)),
             _ => false,
         }
