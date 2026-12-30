@@ -118,6 +118,8 @@ unsafe fn special(object: *const PyObject) -> Special {
 /// name of the class starts with `@`.
 unsafe fn find_class(name: &str) -> usize {
     let classes = &*CLASSES.0.get();
+    // Such as `io.UnsupportedOperation`.
+    let name = name.replace('.', "¦");
     classes.iter().position(|class| class.name.trim_start_matches('@') == name).expect("the class exists")
 }
 
@@ -566,12 +568,12 @@ unsafe fn report(exception: *mut PyObject) -> i32 {
     flush();
     if is_subclass((*exception).class, find_class("SystemExit")) {
         return exit_code(exception).unwrap_or_else(|| {
-            system::print_error(&format!("{message}\n"));
+            system::print_error(format!("{message}\n").as_bytes());
             1
         });
     }
     let separator = if message.is_empty() { "" } else { ": " };
     let line = *attributes(exception).add(LINE) as i64;
-    system::print_error(&format!("{}\n", located(line, &format!("{}{separator}{message}", qualified_name(exception)))));
+    system::print_error(format!("{}\n", located(line, &format!("{}{separator}{message}", qualified_name(exception)))).as_bytes());
     1
 }

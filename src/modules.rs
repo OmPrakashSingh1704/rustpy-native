@@ -11,7 +11,7 @@
 
 use crate::copies::{is_copied, original, Copies};
 use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, RANGE, SLICE};
-use crate::lexer::{self, token::TokenKind};
+use crate::lexer::{self, token::{Token, TokenKind}};
 use crate::made_classes::{self, Registry};
 use crate::named_tuples;
 use crate::parser::{self, ast::*};
@@ -152,6 +152,9 @@ struct Loader<'a> {
     wanted: Vec<String>,
     /// What dataclasses, enums and abstract classes derive from.
     registry: Registry,
+    /// Whether the program has a text that can be the mode of a binary file, and is
+    /// not written in a call of `open`.
+    binary_modes: bool,
 }
 
 /// Parses a program and everything it imports, and joins it all.
@@ -168,6 +171,7 @@ pub fn load(sources: &mut Sources, copies: &Copies) -> Result<Module> {
         registry: Registry::default(),
         copies,
         wanted: Vec::new(),
+        binary_modes: false,
     };
     let main = loader.parse(String::new(), 0, &text, false, false)?;
     // The main file is last, when it is known which builtins others use.
@@ -207,6 +211,32 @@ fn exit_arguments(expr: &Expr) -> Option<Vec<Expr>> {
     }
 }
 
+/// Whether a text is outside of the calls of `open` and could be a mode such as
+/// "rb".
+fn has_binary_mode(tokens: &[Token]) -> bool {
+    let is_mode = |text: &String| {
+        let count = |wanted: &str| text.matches(|c| wanted.contains(c)).count();
+        text.len() == count("rwaxb+") && count("b") == 1 && count("rwax") == 1 && count("+") < 2
+    };
+    // For each bracket around, whether it belongs to such a call.
+    let mut around = Vec::new();
+    let mut before: Option<&TokenKind> = None;
+    for token in tokens {
+        match &token.kind {
+            TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                around.push(matches!(before, Some(TokenKind::Identifier(name)) if name == "open"));
+            }
+            TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                around.pop();
+            }
+            TokenKind::Str(text) if is_mode(text) && around.last() != Some(&true) => return true,
+            _ => {}
+        }
+        before = Some(&token.kind);
+    }
+    false
+}
+
 /// Whether a condition is `__name__ == "__main__"`.
 fn asks_for_main(condition: &Expr) -> bool {
     let is_name = |e: &Expr| matches!(&e.kind, ExprKind::Name(name) if name == "__name__");
@@ -227,6 +257,7 @@ impl Loader<'_> {
             return err(Pos { line: file << LINE_BITS | 1, col: 1 }, "the file has too many lines");
         }
         let tokens = lexer::tokenize_file(text, file)?;
+        self.binary_modes |= !library && has_binary_mode(&tokens);
         let mut body = parser::parse(&tokens)?.body;
         // Decides which code there is, so it cannot wait for the analysis.
         let is_main = name.is_empty();
@@ -814,6 +845,37 @@ impl<'l, 'a> Resolver<'l, 'a> {
         }
     }
 
+    /// Whether a mode for `open` can be one for text, and one for bytes.
+    fn possible_modes(&self, mode: &Expr) -> (bool, bool) {
+        let join = |a: (bool, bool), b: (bool, bool)| (a.0 && b.0, a.1 || b.1);
+        match &mode.kind {
+            ExprKind::Str(text) => (!text.contains('b'), text.contains('b')),
+            ExprKind::Conditional { then_value, else_value, .. } => {
+                let (a, b) = (self.possible_modes(then_value), self.possible_modes(else_value));
+                (a.0 || b.0, a.1 || b.1)
+            }
+            ExprKind::Binary { op: BinaryOp::Add, left, right } => join(self.possible_modes(left), self.possible_modes(right)),
+            ExprKind::FString(parts) => parts.iter().fold((true, false), |known, part| match part {
+                FStringPart::Text(text) => join(known, (!text.contains('b'), text.contains('b'))),
+                FStringPart::Value { value, .. } => join(known, self.possible_modes(value)),
+            }),
+            _ => (true, self.loader.binary_modes),
+        }
+    }
+
+    /// Chooses the variant of `open` that fits its mode.
+    fn choose_open(&self, function: &mut String, args: &[Expr], keywords: &[(String, Expr)]) {
+        if function != "open¦_io" {
+            return;
+        }
+        let mode = args.get(1).or(keywords.iter().find(|(name, _)| name == "mode").map(|(_, mode)| mode));
+        match mode.map(|mode| self.possible_modes(mode)) {
+            Some((true, true)) => *function = "_open_any¦_io".into(),
+            Some((false, _)) => *function = "_open_binary¦_io".into(),
+            _ => {}
+        }
+    }
+
     /// The text of a variable that seems to be a constant.
     fn constant(&mut self, expr: &Expr, depth: usize) -> Option<String> {
         if depth > 20 {
@@ -1322,14 +1384,8 @@ impl<'l, 'a> Resolver<'l, 'a> {
                     args.push(Expr { kind: ExprKind::Dict(items.map(|(name, value)| (text(name), value)).collect()), pos });
                 }
                 self.choose_variant(function, args, keywords);
+                self.choose_open(function, args, keywords);
                 self.exprs(args)?;
-                let mode = args.get(1).or(keywords.iter().find(|(name, _)| name == "mode").map(|(_, mode)| mode));
-                match mode {
-                    Some(Expr { kind: ExprKind::Str(mode), .. }) if function == "open¦_io" && mode.contains('b') => {
-                        *function = "_open_binary¦_io".into();
-                    }
-                    _ => {}
-                }
                 keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
                 if made_classes::is_method(function, args) {
                     expr.kind = made_classes::method_call(function, std::mem::take(args), std::mem::take(keywords));
@@ -1339,6 +1395,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 let mut member = self.member(object, method, pos)?;
                 if let Some(function) = &mut member {
                     self.choose_variant(function, args, keywords);
+                    self.choose_open(function, args, keywords);
                 }
                 self.exprs(args)?;
                 keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;

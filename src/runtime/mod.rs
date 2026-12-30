@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("system.rs"));
 
 #[derive(Debug, PartialEq)]
 pub struct RuntimeFn {
@@ -554,8 +554,12 @@ natives! {
     "file_write"(Int, Text) -> Int;
     "file_flush"(Int) -> Nothing;
     "file_close"(Int) -> Nothing;
-    "file_seek"(Int, Int, Int) -> Int;
-    "file_tell"(Int) -> Int;
+    "file_closed"(Int) -> Truth;
+    "file_share"(Int) -> Int;
+    "file_leave"(Int) -> Nothing;
+    "file_seek"(Int, Int, Int, Truth) -> Int;
+    "file_truncate"(Int, Int, Truth, Truth) -> Int;
+    "file_tell"(Int, Truth) -> Int;
     // Prints to the standard output. (text, whether to flush)
     "file_print"(Text, Truth) -> Nothing;
     // (path, which question)

@@ -133,69 +133,15 @@ pub unsafe extern "C" fn py_bytes_repr(s: *const PyStr) -> *const PyStr {
     new_str(&out)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Encoding {
-    Utf8,
-    Ascii,
-    Latin1,
-}
-
-fn encoding(name: &str, line: i64) -> Encoding {
-    match name.to_lowercase().replace(['_', ' '], "-").as_str() {
-        "utf-8" | "utf8" | "u8" | "utf" | "cp65001" => Encoding::Utf8,
-        "ascii" | "us-ascii" | "646" => Encoding::Ascii,
-        "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "latin" | "8859" | "cp819" => Encoding::Latin1,
-        _ => fail(line, &format!("LookupError: unknown encoding: {name}")),
-    }
-}
-
-/// Why the bytes at the start of an invalid part are not UTF-8.
-fn utf8_problem(error: &std::str::Utf8Error, data: &[u8]) -> &'static str {
-    match error.error_len() {
-        None => "unexpected end of data",
-        Some(_) if !(0xC2..0xF5).contains(&data[error.valid_up_to()]) => "invalid start byte",
-        Some(_) => "invalid continuation byte",
-    }
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn py_bytes_decode(
     s: *const PyStr, name: *const PyStr, errors: *const PyStr, line: i64,
 ) -> *const PyStr {
     guard(|| {
-        let (data, errors) = (raw(s), text(errors));
-        let encoding = encoding(text(name), line);
-        if encoding == Encoding::Latin1 {
-            return new_str(&data.iter().map(|byte| *byte as char).collect::<String>());
-        }
-        let limit = if encoding == Encoding::Ascii { data.iter().position(|b| *b >= 0x80) } else { None };
-        let valid = if limit.is_some() { None } else { Some(std::str::from_utf8(data)) };
-        match (valid, errors) {
-            (Some(Ok(text)), _) => new_str(text),
-            (Some(_), "ignore") => new_str(&data.utf8_chunks().map(|chunk| chunk.valid()).collect::<String>()),
-            (Some(_), "replace") => new_str(&String::from_utf8_lossy(data)),
-            (None, "ignore") => new_str(&data.iter().filter(|b| b.is_ascii()).map(|b| *b as char).collect::<String>()),
-            (None, "replace") => {
-                new_str(&data.iter().map(|b| if b.is_ascii() { *b as char } else { '\u{fffd}' }).collect::<String>())
-            }
-            (Some(Err(error)), "strict") => {
-                let at = error.valid_up_to();
-                let reason = utf8_problem(&error, data);
-                let what = match error.error_len().unwrap_or(data.len() - at) {
-                    1 => format!("byte 0x{:02x} in position {at}", data[at]),
-                    count => format!("bytes in position {at}-{}", at + count - 1),
-                };
-                fail(line, &format!("UnicodeDecodeError: 'utf-8' codec can't decode {what}: {reason}"))
-            }
-            (None, "strict") => {
-                let at = limit.unwrap_or(0);
-                let byte = data[at];
-                fail(line, &format!(
-                    "UnicodeDecodeError: 'ascii' codec can't decode byte 0x{byte:02x} in position {at}: ordinal not in range(128)"
-                ))
-            }
-            (_, other) => fail(line, &format!("LookupError: unknown error handler name '{other}'")),
-        }
+        let data = raw(s);
+        let codec = find_codec(text(name), line);
+        let (used, codec) = codec.start(data);
+        new_str(&decode(codec, &data[used..], text(errors), if codec.unit() > 1 { used } else { 0 }, line))
     })
 }
 
@@ -203,38 +149,7 @@ pub unsafe extern "C" fn py_bytes_decode(
 pub unsafe extern "C" fn py_str_encode(
     s: *const PyStr, name: *const PyStr, errors: *const PyStr, line: i64,
 ) -> *const PyStr {
-    guard(|| {
-        let encoding = encoding(text(name), line);
-        let (limit, name) = match encoding {
-            Encoding::Utf8 => return new_bytes(text(s).as_bytes()),
-            Encoding::Ascii => (0x80, "ascii"),
-            Encoding::Latin1 => (0x100, "latin-1"),
-        };
-        let mut out = Vec::new();
-        for (at, c) in text(s).chars().enumerate() {
-            match text(errors) {
-                _ if (c as u32) < limit => out.push(c as u32 as u8),
-                "ignore" => {}
-                "replace" => out.push(b'?'),
-                "strict" => {
-                    let count = text(s).chars().skip(at).take_while(|c| *c as u32 >= limit).count();
-                    let what = if count > 1 {
-                        format!("characters in position {at}-{}", at + count - 1)
-                    } else {
-                        let code = match c as u32 {
-                            code @ ..=0xFF => format!("\\x{code:02x}"),
-                            code @ ..=0xFFFF => format!("\\u{code:04x}"),
-                            code => format!("\\U{code:08x}"),
-                        };
-                        format!("character '{code}' in position {at}")
-                    };
-                    fail(line, &format!("UnicodeEncodeError: '{name}' codec can't encode {what}: ordinal not in range({limit})"))
-                }
-                other => fail(line, &format!("LookupError: unknown error handler name '{other}'")),
-            }
-        }
-        new_bytes(&out)
-    })
+    guard(|| new_bytes(&encode(find_codec(text(name), line), text(s), text(errors), true, line)))
 }
 
 #[no_mangle]

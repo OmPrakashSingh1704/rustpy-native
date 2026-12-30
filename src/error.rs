@@ -79,6 +79,8 @@ pub fn with_module(name: &str) -> String {
     let (module, inner) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
     match crate::copies::without_place(module) {
         "__main__" => format!("{outer}{inner}"),
+        // Python defines this one in Python, in contrast to the files.
+        "_io" if outer == "UnsupportedOperation" => format!("io{MODULE_MARK}{outer}"),
         module => format!("{}{MODULE_MARK}{outer}{inner}", module.replace('/', ".")),
     }
 }

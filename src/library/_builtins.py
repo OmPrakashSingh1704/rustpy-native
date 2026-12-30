@@ -246,3 +246,30 @@ def _part(items, part):
             return items[:0]
         return items[start::step]
     return items[start:stop:step]
+
+
+# print(*texts, sep=sep, end=end, file=file) for an object that is not a file
+def _print(file, end, sep, texts):
+    is_first = True
+    for text in texts:
+        if not is_first:
+            file.write(sep)
+        is_first = False
+        file.write(text)
+    file.write(end)
+
+
+def _print_flush(file, end, sep, texts, flush):
+    _print(file, end, sep, texts)
+    if flush:
+        file.flush()
+
+
+def _print_end(file, end):
+    file.write(end)
+
+
+def _print_end_flush(file, end, flush):
+    file.write(end)
+    if flush:
+        file.flush()

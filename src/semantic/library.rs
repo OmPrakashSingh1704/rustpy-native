@@ -16,6 +16,8 @@ const CASES: &[&str] = &["title", "capitalize", "swapcase"];
 pub(crate) const FILE: &str = "TextIOWrapper¦_io";
 /// The same for binary mode.
 pub(crate) const BINARY_FILE: &str = "BinaryFile¦_io";
+/// The same if only the running program knows the mode.
+pub(crate) const ANY_FILE: &str = "AnyFile¦_io";
 
 impl<'a> Analyzer<'a> {
     /// The runtime function that a library function consists of, if its body is
@@ -110,13 +112,61 @@ impl<'a> Analyzer<'a> {
             return self.native(cx, "file_print", vec![text, flush], pos);
         };
         let typed = self.expr(cx, file)?;
+        // Without one, `None` stands for the standard output. The check only helps
+        // for variables that nothing else can change.
+        let can_be_none = match &typed.kind {
+            ExprKind::Load { var: VarRef::Local(index), name, .. } => {
+                !self.instances[cx.instance].locals[*index].cell && !self.is_some(cx, VarRef::Local(*index), name)
+            }
+            _ => false,
+        };
         match typed.ty {
+            Type::None | Type::Class(_) if can_be_none => {
+                let rest = keywords.iter().filter(|(name, _)| name != "file").cloned().collect();
+                let print = |keywords| new(ast::ExprKind::Call { function: "print".into(), args: args.to_vec(), keywords });
+                if typed.ty == Type::None {
+                    return self.expr(cx, &print(rest));
+                }
+                let none = Box::new(new(ast::ExprKind::None));
+                let condition = Box::new(new(ast::ExprKind::Is { left: Box::new(file.clone()), right: none, negated: true }));
+                let (then_value, else_value) = (Box::new(print(keywords.to_vec())), Box::new(print(rest)));
+                return self.expr(cx, &new(ast::ExprKind::Conditional { condition, then_value, else_value }));
+            }
             Type::Class(class) if class.0.name == FILE => {}
             Type::Unknown => return Ok(Expr { kind: ExprKind::None, ty: Type::None, pos }),
-            ty => return err(file.pos, format!("print() needs a file from open() or sys.stderr here, not {ty}")),
+            Type::Class(_) => return self.print_to_object(cx, args, keywords, pos),
+            ty => return err(file.pos, format!("print() needs an object with a method 'write' here, not {ty}")),
         }
         let flush = option("flush").cloned().unwrap_or(new(ast::ExprKind::Bool(false)));
         let kind = ast::ExprKind::MethodCall { object: Box::new(file.clone()), method: "_print".into(), args: vec![text, flush], keywords: Vec::new() };
+        self.expr(cx, &new(kind))
+    }
+
+    /// Types `print` with an object of any class as the file. As in Python, its
+    /// method `write` gets one value after the other.
+    fn print_to_object(&mut self, cx: &mut Context, args: &[ast::Expr], keywords: &[(String, ast::Expr)], pos: Pos) -> Result<Expr> {
+        let new = |kind| ast::Expr { kind, pos };
+        let option = |wanted: &str| keywords.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.clone());
+        let text = |name, default: &str| match option(name) {
+            Some(value) if value.kind != ast::ExprKind::None => value,
+            _ => new(ast::ExprKind::Str(default.into())),
+        };
+        let file = option("file").expect("the caller found it");
+        let part = |arg: &ast::Expr| ast::Expr {
+            kind: ast::ExprKind::FString(vec![ast::FStringPart::Value { value: arg.clone(), conversion: None, spec: Vec::new() }]),
+            pos: arg.pos,
+        };
+        let mut given = vec![file, text("end", "\n")];
+        let mut name = "_print_end".to_string();
+        if !args.is_empty() {
+            name = "_print".into();
+            given.extend([text("sep", " "), new(ast::ExprKind::List(args.iter().map(part).collect()))]);
+        }
+        if let Some(flush) = option("flush").filter(|flush| flush.kind != ast::ExprKind::Bool(false)) {
+            name += "_flush";
+            given.push(flush);
+        }
+        let kind = ast::ExprKind::Call { function: format!("{name}¦_builtins"), args: given, keywords: Vec::new() };
         self.expr(cx, &new(kind))
     }
 

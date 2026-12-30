@@ -162,7 +162,9 @@ number that needs more than 63 bits switches to a larger form by itself.
 - regular expressions: most of `re`, except for patterns of bytes, `\N{...}`, `Pattern.groupindex`
   and `Match.regs`. If a pattern has several groups, `findall` needs one that is a constant.
   Patterns that keep CPython busy for years end soon
-- text and binary files: `open`, `with`, `for line in f`, `read`, `readline`, `write`, `seek` and others
+- text and binary files: `open`, `with`, `for line in f`, `next(f)`, `read`, `readline`, `write`, `seek`,
+  `truncate`, `buffer`, `detach` and others; `io.UnsupportedOperation`; the encodings UTF-8, UTF-16, UTF-32,
+  ASCII, and those with one byte for a character such as `latin-1` and `cp1252`
 - `print` (with `sep`, `end`, `file`, `flush`), `int`, `float`, `str`, `bool`, `abs`, `len`, `list`,
   `sorted`, `sum`, `min`, `max`, `any`, `all`, `round`, `divmod`, `pow`, `ord`, `chr`,
   `tuple`, `input`, `bytes`, `complex`, `hex`, `oct`, `bin`

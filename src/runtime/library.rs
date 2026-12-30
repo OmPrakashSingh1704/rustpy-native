@@ -484,14 +484,17 @@ enum Raw {
     Input,
     Output,
     Errors,
+    Closed,
 }
 
-/// What to do with bytes that are not UTF-8.
+/// What ends a line.
 #[derive(Clone, Copy, PartialEq)]
-enum Invalid {
-    Fail,
-    Replace,
-    Ignore,
+enum Ends {
+    /// "\n", "\r" and "\r\n"
+    Any,
+    Newline,
+    /// "\r\n"
+    Both,
 }
 
 struct OpenFile {
@@ -504,14 +507,25 @@ struct OpenFile {
     at_end: bool,
     /// Bytes that must still be written.
     waiting: Vec<u8>,
-    /// Whether every kind of line end becomes "\n", and whether other kinds
-    /// than "\n" end a line at all.
+    /// Whether every kind of line end becomes "\n".
     translate: bool,
-    any_end: bool,
+    ends: Ends,
     /// What "\n" is written as.
     line_end: &'static str,
-    invalid: Invalid,
-    binary: bool,
+    codec: Codec,
+    /// What to do with text that is not valid.
+    errors: String,
+    /// Whether reading or writing text begins at the start, where a mark can be.
+    fresh: bool,
+    unmarked: bool,
+    /// What the file is read with, after the mark was seen.
+    found: Codec,
+    /// The length of a mark that belongs to the next text that is read.
+    skipped: usize,
+    /// Whether everything is written at the end.
+    append: bool,
+    /// How many objects use the file: `f` and `f.buffer`.
+    owners: usize,
 }
 
 static OPEN_FILES: Single<Vec<Option<OpenFile>>> = Single(std::cell::UnsafeCell::new(Vec::new()));
@@ -532,21 +546,48 @@ fn open_files() -> &'static mut Vec<Option<OpenFile>> {
                 at_end: false,
                 waiting: Vec::new(),
                 translate: true,
-                any_end: true,
+                ends: Ends::Any,
                 line_end: "\n",
-                invalid: Invalid::Replace,
-                binary: false,
+                codec: Codec::Utf8,
+                errors: "replace".into(),
+                fresh: false,
+                unmarked: false,
+                found: Codec::Utf8,
+                skipped: 0,
+                append: false,
+                owners: 1,
             }));
         }
     }
     files
 }
 
-fn open_file(number: i64, line: i64) -> &'static mut OpenFile {
+/// The file with a number, which can be closed.
+fn known_file(number: i64, line: i64) -> &'static mut OpenFile {
     match open_files().get_mut(number as usize) {
         Some(Some(file)) => file,
-        _ => fail(line, "ValueError: I/O operation on closed file."),
+        _ => fail(line, "ValueError: underlying buffer has been detached"),
     }
+}
+
+/// The file with a number, for an action on text.
+fn open_file(number: i64, line: i64) -> &'static mut OpenFile {
+    match known_file(number, line) {
+        file if file.is_closed() => fail(line, "ValueError: I/O operation on closed file."),
+        file => file,
+    }
+}
+
+/// The file with a number, for an action on bytes, such as `read of`.
+fn open_data(number: i64, action: &str, line: i64) -> &'static mut OpenFile {
+    match known_file(number, line) {
+        file if file.is_closed() => fail(line, &format!("ValueError: {action} closed file")),
+        file => file,
+    }
+}
+
+fn unsupported(action: &str, line: i64) -> ! {
+    fail(line, &format!("io.UnsupportedOperation: {action}"))
 }
 
 /// Writes out everything at the end of the program.
@@ -602,6 +643,10 @@ fn char_len(byte: u8) -> usize {
 }
 
 impl OpenFile {
+    fn is_closed(&self) -> bool {
+        matches!(self.raw, Raw::Closed)
+    }
+
     /// Reads more into the buffer. For a terminal, this is at most a line.
     fn fill(&mut self) -> std::io::Result<()> {
         use std::io::Read;
@@ -624,28 +669,38 @@ impl OpenFile {
             Raw::Input => {
                 system::read_line(&mut self.buffer)?;
             }
-            Raw::Output | Raw::Errors => {}
+            Raw::Output | Raw::Errors | Raw::Closed => {}
         }
         self.at_end = self.buffer.len() == before;
         Ok(())
     }
 
     fn write_waiting(&mut self) -> std::io::Result<()> {
+        use std::io::Seek;
         if self.waiting.is_empty() {
             return Ok(());
         }
         let waiting = std::mem::take(&mut self.waiting);
         match &mut self.raw {
-            Raw::File(file) => file.write_all(&waiting),
+            Raw::File(file) => {
+                if self.append {
+                    file.seek(std::io::SeekFrom::End(0))?;
+                }
+                file.write_all(&waiting)
+            }
             _ => Ok(()),
         }
     }
 
+    /// Writes what is left, and closes the file also if that fails.
+    fn close(&mut self) -> std::io::Result<()> {
+        let result = self.write_waiting();
+        (self.raw, self.buffer, self.used) = (Raw::Closed, Vec::new(), 0);
+        result
+    }
+
     /// Prepares for reading.
     fn start_reading(&mut self, line: i64) {
-        if !self.readable {
-            fail(line, "OSError: not readable");
-        }
         self.check(line, |file| file.write_waiting());
         if let Raw::Input = self.raw {
             flush();
@@ -673,20 +728,77 @@ impl OpenFile {
         }
     }
 
+    /// Prepares for reading text.
+    fn start_text(&mut self, line: i64) {
+        if !self.readable {
+            unsupported("not readable", line);
+        }
+        self.start_reading(line);
+        if !std::mem::take(&mut self.fresh) {
+            return;
+        }
+        let wanted = self.codec.mark().len();
+        self.need(wanted, line);
+        let rest = &self.buffer[self.used..];
+        let (mut len, found) = self.codec.start(rest);
+        if self.codec == Codec::Utf8Sig && rest.len() < wanted && self.codec.mark().starts_with(rest) {
+            // Python ignores a part of a mark if nothing follows.
+            len = rest.len();
+        }
+        if len == 0 && rest.len() >= 2 && self.codec == Codec::Utf16(Order::Marked) {
+            let problem = Problem { codec: "utf-16", start: 0, end: 2, reason: "Stream does not start with BOM" };
+            cannot_decode(&rest[..2], &problem, line);
+        }
+        // Something can be written here before the next time.
+        self.fresh = rest.is_empty();
+        (self.used, self.found) = (self.used + len, found);
+        self.skipped = if found.unit() > 1 { len } else { 0 };
+    }
+
+    /// Takes the next line of a text whose characters have several bytes. Returns
+    /// where it is in the buffer.
+    fn take_wide_line(&mut self, line: i64) -> std::ops::Range<usize> {
+        let (unit, mut len) = (self.found.unit(), 0);
+        loop {
+            self.need(len + unit, line);
+            let rest = &self.buffer[self.used..];
+            if rest.len() < len + unit {
+                return self.take_rest();
+            }
+            let value = self.found.value(&rest[len..]);
+            let before = if len > 0 { self.found.value(&rest[len - unit..]) } else { 0 };
+            len += unit;
+            if value == '\r' as u32 && self.ends == Ends::Any {
+                self.need(len + unit, line);
+                let rest = &self.buffer[self.used + len..];
+                if rest.len() >= unit && self.found.value(rest) == '\n' as u32 {
+                    len += unit;
+                }
+            } else if value != '\n' as u32 || self.ends == Ends::Both && before != '\r' as u32 {
+                continue;
+            }
+            self.used += len;
+            return self.used - len..self.used;
+        }
+    }
+
     /// Takes the next line with its line end, as it is in the file.
-    fn take_line(&mut self, line: i64) -> Vec<u8> {
+    fn take_line(&mut self, ends: Ends, line: i64) -> std::ops::Range<usize> {
         let mut searched = 0;
         loop {
             let rest = &self.buffer[self.used..];
-            let any_end = self.any_end;
-            if let Some(at) = rest[searched..].iter().position(|b| *b == b'\n' || any_end && *b == b'\r') {
+            if let Some(at) = rest[searched..].iter().position(|b| *b == b'\n' || ends == Ends::Any && *b == b'\r') {
                 let mut end = searched + at + 1;
+                if ends == Ends::Both && !rest[..end].ends_with(b"\r\n") {
+                    searched = end;
+                    continue;
+                }
                 if rest[end - 1] == b'\r' {
                     self.need(end + 1, line);
                     end += (self.buffer.get(self.used + end) == Some(&b'\n')) as usize;
                 }
                 self.used += end;
-                return self.buffer[self.used - end..self.used].to_vec();
+                return self.used - end..self.used;
             }
             searched = rest.len();
             self.need(searched + 1, line);
@@ -696,29 +808,56 @@ impl OpenFile {
         }
     }
 
-    fn take_rest(&mut self) -> Vec<u8> {
-        let rest = self.buffer.split_off(self.used);
-        self.buffer.clear();
-        self.used = 0;
-        rest
+    /// Takes all that is in the buffer.
+    fn take_rest(&mut self) -> std::ops::Range<usize> {
+        std::mem::replace(&mut self.used, self.buffer.len())..self.buffer.len()
     }
 
-    fn decode(&self, bytes: &[u8], line: i64) -> *const PyStr {
-        let mut text = match (std::str::from_utf8(bytes), self.invalid) {
-            (Ok(text), _) => std::borrow::Cow::Borrowed(text),
-            (Err(_), Invalid::Replace) => String::from_utf8_lossy(bytes),
-            (Err(_), Invalid::Ignore) => bytes.utf8_chunks().map(|chunk| chunk.valid()).collect::<String>().into(),
-            (Err(error), Invalid::Fail) => {
-                let at = error.valid_up_to();
-                let reason = utf8_problem(&error, bytes);
-                let byte = bytes[at];
-                fail(line, &format!("UnicodeDecodeError: 'utf-8' codec can't decode byte 0x{byte:02x} in position {at}: {reason}"))
-            }
-        };
+    /// Decodes a part of the buffer.
+    fn decode(&mut self, part: std::ops::Range<usize>, line: i64) -> *const PyStr {
+        let skipped = std::mem::take(&mut self.skipped);
+        let mut text = decode(self.found, &self.buffer[part], &self.errors, skipped, line);
         if self.translate && text.contains('\r') {
             text = text.replace("\r\n", "\n").replace('\r', "\n").into();
         }
         new_str(&text)
+    }
+
+    /// The number of bytes of the character that starts `at` bytes after the
+    /// current position, or 0 at the end.
+    fn char_len(&mut self, at: usize, line: i64) -> usize {
+        let (codec, unit) = (self.found, self.found.unit());
+        let mut rest = self.ahead(at, unit, line);
+        if rest.len() < unit {
+            return rest.len();
+        }
+        match codec {
+            Codec::Utf8 if rest[0].is_ascii() => 1,
+            Codec::Utf8 => {
+                let len = char_len(rest[0]);
+                rest = self.ahead(at, len, line);
+                match std::str::from_utf8(&rest[..len.min(rest.len())]) {
+                    Ok(_) => len,
+                    Err(error) => error.error_len().unwrap_or(len).min(rest.len()),
+                }
+            }
+            Codec::Utf16(_) if (0xD800..0xDC00).contains(&codec.value(rest)) => {
+                rest = self.ahead(at, 4, line);
+                match rest.get(2..4).map(|next| codec.value(next)) {
+                    Some(0xDC00..0xE000) => 4,
+                    Some(_) => 2,
+                    None => rest.len(),
+                }
+            }
+            _ => unit,
+        }
+    }
+
+    /// What is in the buffer from `at` bytes after the current position on: at
+    /// least `count` bytes, unless the file ends.
+    fn ahead(&mut self, at: usize, count: usize, line: i64) -> &[u8] {
+        self.need(at + count, line);
+        &self.buffer[self.used + at..]
     }
 
     fn write_data(&mut self, data: &[u8], line: i64) {
@@ -737,10 +876,13 @@ impl OpenFile {
     fn position(&mut self, line: i64) -> u64 {
         use std::io::Seek;
         self.check(line, |file| file.write_waiting());
+        if !matches!(self.raw, Raw::File(_)) {
+            unsupported("underlying stream is not seekable", line);
+        }
         let unused = (self.buffer.len() - self.used) as u64;
         self.check(line, |file| match &mut file.raw {
             Raw::File(file) => Ok(file.stream_position()?.saturating_sub(unused)),
-            _ => Err(std::io::Error::other("underlying stream is not seekable")),
+            _ => unreachable!("just checked"),
         })
     }
 
@@ -749,18 +891,22 @@ impl OpenFile {
         self.check(line, |file| file.write_waiting());
         self.buffer.clear();
         (self.used, self.at_end) = (0, false);
+        if !matches!(self.raw, Raw::File(_)) {
+            unsupported("underlying stream is not seekable", line);
+        }
         self.check(line, |file| match &mut file.raw {
             Raw::File(file) => file.seek(place),
-            _ => Err(std::io::Error::other("underlying stream is not seekable")),
+            _ => unreachable!("just checked"),
         })
     }
 }
 
-/// Reads a line for `input` and `readline`, with its end.
-fn file_line(number: i64, line: i64) -> Vec<u8> {
+/// Reads a line of text for `input` and `readline`, with its end.
+fn file_line(number: i64, line: i64) -> (&'static mut OpenFile, std::ops::Range<usize>) {
     let file = open_file(number, line);
-    file.start_reading(line);
-    file.take_line(line)
+    file.start_text(line);
+    let part = if file.found.unit() > 1 { file.take_wide_line(line) } else { file.take_line(file.ends, line) };
+    (file, part)
 }
 
 #[no_mangle]
@@ -780,22 +926,17 @@ pub unsafe extern "C" fn py_file_open(
         // `open` passes this encoding if it knows that the mode is binary.
         let binary = text(encoding) == "@binary";
         if mode.contains('b') != binary {
-            fail(line, "ValueError: the mode of a binary file must be written in the call of open(), as in open(path, 'rb')");
+            fail(line, "ValueError: a mode for bytes must be somewhere in the program as a text, as in open(path, 'rb')");
         }
-        let name = text(encoding).to_lowercase().replace('_', "-");
-        if !binary && !["utf-8", "utf8", "utf-8-sig", "ascii", "us-ascii"].contains(&name.as_str()) {
-            fail(line, &format!("LookupError: only the encoding utf-8 is supported, not {}", text(encoding)));
+        let codec = if binary { Codec::Utf8 } else { find_codec(text(encoding), line) };
+        if !["strict", "ignore", "replace", "backslashreplace", "xmlcharrefreplace"].contains(&text(errors)) {
+            check_handler(text(errors), line);
         }
-        let invalid = match text(errors) {
-            "strict" => Invalid::Fail,
-            "replace" => Invalid::Replace,
-            "ignore" => Invalid::Ignore,
-            other => fail(line, &format!("LookupError: unknown error handler name '{other}'")),
-        };
         let (update, write) = (mode.contains('+'), !mode.contains('r'));
         let mut options = std::fs::OpenOptions::new();
         options.read(!write || update).write(write || update);
-        options.append(mode.contains('a')).truncate(mode.contains('w'));
+        // Windows does not let such files get shorter, so they do it themselves.
+        options.append(mode.contains('a') && !cfg!(windows)).truncate(mode.contains('w'));
         options.create(mode.contains(['w', 'a'])).create_new(mode.contains('x'));
         let raw = options.open(path).and_then(|file| {
             // Some systems only complain about a directory later.
@@ -817,19 +958,26 @@ pub unsafe extern "C" fn py_file_open(
             at_end: false,
             waiting: Vec::new(),
             translate: ends == 0 && !binary,
-            any_end: ends < 2 && !binary,
+            ends: match ends {
+                2 => Ends::Newline,
+                3 => Ends::Both,
+                _ => Ends::Any,
+            },
             line_end: if !binary && ((cfg!(windows) && ends == 0) || ends == 3) { "\r\n" } else { "\n" },
-            invalid,
-            binary,
+            codec,
+            errors: text(errors).into(),
+            fresh: true,
+            unmarked: true,
+            found: codec,
+            skipped: 0,
+            append: mode.contains('a'),
+            owners: 1,
         };
-        if name == "utf-8-sig" {
-            const MARK: &[u8] = "\u{feff}".as_bytes();
-            if mode.contains(['w', 'x']) {
-                file.waiting.extend(MARK);
-            } else if file.readable && !mode.contains('a') {
-                file.need(MARK.len(), line);
-                file.used = if file.buffer.starts_with(MARK) { MARK.len() } else { 0 };
-            }
+        if file.append {
+            file.unmarked = file.move_to(std::io::SeekFrom::End(0), line) == 0;
+            file.fresh = file.unmarked;
+            // Reading cannot start at a mark there.
+            file.found = if file.fresh { codec } else { codec.start(&[]).1 };
         }
         let files = open_files();
         let place = files.iter().skip(3).position(|file| file.is_none()).map_or(files.len(), |place| place + 3);
@@ -845,7 +993,7 @@ pub unsafe extern "C" fn py_file_open(
 pub extern "C" fn py_file_read(number: i64, count: i64, line: i64) -> *const PyStr {
     guard(|| {
         let file = open_file(number, line);
-        file.start_reading(line);
+        file.start_text(line);
         if count < 0 {
             loop {
                 let before = file.buffer.len() - file.used;
@@ -855,34 +1003,37 @@ pub extern "C" fn py_file_read(number: i64, count: i64, line: i64) -> *const PyS
                 }
             }
             let rest = file.take_rest();
-            return file.decode(&rest, line);
-        }
-        let mut bytes = Vec::new();
-        for _ in 0..count {
-            file.need(1, line);
-            let Some(first) = file.buffer.get(file.used) else { break };
-            let mut len = char_len(*first);
-            file.need(len, line);
-            let rest = &file.buffer[file.used..];
-            len = match std::str::from_utf8(&rest[..len.min(rest.len())]) {
-                Ok(_) => len,
-                Err(error) => error.error_len().unwrap_or(len).min(rest.len()),
-            };
-            if rest[0] == b'\r' && file.translate {
-                file.need(2, line);
-                len += (file.buffer.get(file.used + 1) == Some(&b'\n')) as usize;
+            let result = file.decode(rest, line);
+            if file.buffer.len() > 1 << 20 {
+                // It is not needed any more.
+                (file.buffer, file.used) = (Vec::new(), 0);
             }
-            bytes.extend_from_slice(&file.buffer[file.used..file.used + len]);
-            file.used += len;
+            return result;
         }
-        file.decode(&bytes, line)
+        let (mut len, unit) = (0, file.found.unit());
+        for _ in 0..count {
+            let codec = file.found;
+            let is = |data: &[u8], wanted: char| data.len() >= unit && codec.value(data) == wanted as u32;
+            if file.translate && is(file.ahead(len, unit, line), '\r') && is(file.ahead(len + unit, unit, line), '\n') {
+                len += unit;
+            }
+            match file.char_len(len, line) {
+                0 => break,
+                more => len += more,
+            }
+        }
+        file.used += len;
+        file.decode(file.used - len..file.used, line)
     })
 }
 
 #[no_mangle]
 pub extern "C" fn py_file_read_data(number: i64, count: i64, line: i64) -> *const PyStr {
     guard(|| {
-        let file = open_file(number, line);
+        if !known_file(number, line).readable {
+            unsupported("read", line);
+        }
+        let file = open_data(number, "read of", line);
         file.start_reading(line);
         let wanted = usize::try_from(count).unwrap_or(usize::MAX - file.used);
         file.need(wanted, line);
@@ -895,17 +1046,32 @@ pub extern "C" fn py_file_read_data(number: i64, count: i64, line: i64) -> *cons
 
 #[no_mangle]
 pub extern "C" fn py_file_line_data(number: i64, line: i64) -> *const PyStr {
-    guard(|| new_bytes(&file_line(number, line)))
+    guard(|| {
+        if !known_file(number, line).readable {
+            unsupported("read", line);
+        }
+        let file = open_data(number, "readline of", line);
+        file.start_reading(line);
+        let part = file.take_line(Ends::Newline, line);
+        new_bytes(&file.buffer[part])
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn py_file_write_data(number: i64, new: *const PyStr, line: i64) -> i64 {
     guard(|| {
-        let file = open_file(number, line);
-        if !file.writable {
-            fail(line, "OSError: write");
+        if !known_file(number, line).writable {
+            unsupported("write", line);
         }
-        file.write_data(raw(new), line);
+        let file = open_data(number, "write to", line);
+        match file.raw {
+            Raw::Errors => {
+                flush();
+                system::print_error(raw(new));
+            }
+            Raw::Output => write_bytes(raw(new)),
+            _ => file.write_data(raw(new), line),
+        }
         raw(new).len() as i64
     })
 }
@@ -913,8 +1079,8 @@ pub unsafe extern "C" fn py_file_write_data(number: i64, new: *const PyStr, line
 #[no_mangle]
 pub extern "C" fn py_file_line(number: i64, line: i64) -> *const PyStr {
     guard(|| {
-        let bytes = file_line(number, line);
-        open_file(number, line).decode(&bytes, line)
+        let (file, part) = file_line(number, line);
+        file.decode(part, line)
     })
 }
 
@@ -931,19 +1097,22 @@ pub unsafe extern "C" fn py_file_write(number: i64, new: *const PyStr, line: i64
         let (new, count) = (text(new), (*new).chars as i64);
         let file = open_file(number, line);
         if !file.writable {
-            fail(line, "OSError: not writable");
+            unsupported("not writable", line);
         }
         match file.raw {
             Raw::Errors => {
                 flush();
-                system::print_error(new);
+                system::print_error(new.as_bytes());
             }
             Raw::Output => write(new),
             _ => {
-                if file.line_end == "\n" {
+                let new = if file.line_end == "\n" { new.into() } else { std::borrow::Cow::Owned(new.replace('\n', file.line_end)) };
+                if file.codec == Codec::Utf8 {
                     file.write_data(new.as_bytes(), line);
                 } else {
-                    file.write_data(new.replace('\n', file.line_end).as_bytes(), line);
+                    let data = encode(file.codec, &new, &file.errors, file.unmarked, line);
+                    file.unmarked = false;
+                    file.write_data(&data, line);
                 }
             }
         }
@@ -965,39 +1134,102 @@ pub extern "C" fn py_file_flush(number: i64, line: i64) {
 #[no_mangle]
 pub extern "C" fn py_file_close(number: i64, line: i64) {
     guard(|| {
-        let Some(place) = open_files().get_mut(number as usize) else { return };
-        let Some(mut file) = place.take() else { return };
-        file.check(line, |file| file.write_waiting());
+        let file = known_file(number, line);
+        if let Raw::Output = file.raw {
+            flush();
+        }
+        file.check(line, |file| file.close());
     })
 }
 
 #[no_mangle]
-pub extern "C" fn py_file_seek(number: i64, offset: i64, from: i64, line: i64) -> i64 {
+pub extern "C" fn py_file_closed(number: i64, line: i64) -> u8 {
+    guard(|| known_file(number, line).is_closed() as u8)
+}
+
+/// Notes that another object uses the file too.
+#[no_mangle]
+pub extern "C" fn py_file_share(number: i64, line: i64) -> i64 {
     guard(|| {
-        let file = open_file(number, line);
+        known_file(number, line).owners += 1;
+        number
+    })
+}
+
+/// Notes that an object does not use the file any more.
+#[no_mangle]
+pub extern "C" fn py_file_leave(number: i64, _line: i64) {
+    let Some(place) = open_files().get_mut(number as usize) else { return };
+    let Some(file) = place.as_mut().filter(|_| number > 2) else { return };
+    file.owners -= 1;
+    if file.owners == 0 {
+        let _ = file.write_waiting();
+        *place = None;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_seek(number: i64, offset: i64, from: i64, binary: u8, line: i64) -> i64 {
+    guard(|| {
+        let binary = binary != 0;
+        let file = if binary { open_data(number, "seek of", line) } else { open_file(number, line) };
         let place = match (from, offset) {
             (0, 0..) => std::io::SeekFrom::Start(offset as u64),
+            (0, _) if binary => INVALID_ARGUMENT.fail(line),
             (0, _) => fail(line, &format!("ValueError: negative seek position {offset}")),
             (1, 0) => std::io::SeekFrom::Start(file.position(line)),
             (2, 0) => std::io::SeekFrom::End(0),
-            (1 | 2, _) if file.binary => {
+            (1 | 2, _) if binary => {
                 let base = if from == 1 { file.position(line) } else { file.move_to(std::io::SeekFrom::End(0), line) };
                 match base.checked_add_signed(offset) {
                     Some(place) => std::io::SeekFrom::Start(place),
                     None => INVALID_ARGUMENT.fail(line),
                 }
             }
-            (1, _) => fail(line, "OSError: can't do nonzero cur-relative seeks"),
-            (2, _) => fail(line, "OSError: can't do nonzero end-relative seeks"),
+            (1, _) => unsupported("can't do nonzero cur-relative seeks", line),
+            (2, _) => unsupported("can't do nonzero end-relative seeks", line),
+            _ if binary => fail(line, &format!("ValueError: whence value {from} unsupported")),
             _ => fail(line, &format!("ValueError: invalid whence ({from}, should be 0, 1 or 2)")),
         };
-        file.move_to(place, line) as i64
+        let position = file.move_to(place, line);
+        (file.fresh, file.unmarked) = (position == 0, position == 0);
+        position as i64
     })
 }
 
 #[no_mangle]
-pub extern "C" fn py_file_tell(number: i64, line: i64) -> i64 {
-    guard(|| open_file(number, line).position(line) as i64)
+pub extern "C" fn py_file_tell(number: i64, binary: u8, line: i64) -> i64 {
+    guard(|| {
+        let file = if binary != 0 { known_file(number, line) } else { open_file(number, line) };
+        if file.is_closed() {
+            fail(line, "ValueError: I/O operation on closed file");
+        }
+        file.position(line) as i64
+    })
+}
+
+/// Makes the file `size` bytes long, or if `here` is set, ends it at the current
+/// position.
+#[no_mangle]
+pub extern "C" fn py_file_truncate(number: i64, size: i64, here: u8, binary: u8, line: i64) -> i64 {
+    guard(|| {
+        let file = if binary != 0 { open_data(number, "truncate of", line) } else { open_file(number, line) };
+        if !file.writable {
+            unsupported("truncate", line);
+        }
+        let position = file.position(line);
+        let size = if here != 0 { position } else { size as u64 };
+        if size > i64::MAX as u64 {
+            INVALID_ARGUMENT.fail(line);
+        }
+        // What was read ahead can be gone.
+        file.move_to(std::io::SeekFrom::Start(position), line);
+        file.check(line, |file| match &mut file.raw {
+            Raw::File(file) => file.set_len(size),
+            _ => unreachable!("only files have a position"),
+        });
+        size as i64
+    })
 }
 
 #[no_mangle]
@@ -1020,11 +1252,7 @@ unsafe fn close_with(object: *mut PyObject) {
     let classes = &*FILE_CLASSES.0.get();
     if let Some((_, place)) = classes.iter().find(|(class, _)| *class == (*object).class) {
         let number = *attributes(object).add(*place) as i64;
-        if number > 2 {
-            if let Some(mut file) = open_files()[number as usize].take() {
-                let _ = file.write_waiting();
-            }
-        }
+        py_file_leave(number, 0);
     }
 }
 

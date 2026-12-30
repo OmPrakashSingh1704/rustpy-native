@@ -123,6 +123,7 @@ programs!(
     deques_mixed,
     dict_ends,
     dicts,
+    encodings,
     enum_values,
     enums,
     everything,
@@ -134,6 +135,8 @@ programs!(
     failing_functions,
     failing_methods,
     failure_points,
+    file_encodings,
+    file_objects,
     files,
     filled_containers,
     frozensets,
@@ -192,6 +195,7 @@ programs!(
     outside_attributes,
     ownership,
     primes,
+    print_objects,
     property_targets,
     random_module,
     range_values,
@@ -376,6 +380,7 @@ runtime_errors! {
     raised_outside: "def f():\n  raise\nf()" => "line 3: RuntimeError: No active exception to reraise";
     raised_with_list: "xs = ['a', 'b']\nraise ValueError(*xs)" => "line 3: ValueError: ('a', 'b')";
     raised_system_error: "raise OSError(2, 'gone', 'a.txt')" => "line 2: FileNotFoundError: [Errno 2] gone: 'a.txt'";
+    unsupported_file: "import sys\nsys.stdout.read()" => "line 3: io.UnsupportedOperation: not readable";
     raised_without_text: "raise ValueError" => "line 2: ValueError";
     raised_custom: "class E(Exception):\n  def __str__(self): return 'text'\nraise E(1)" => "line 4: E: text";
     failed_assert: "assert 1 > 2, 'math'" => "line 2: AssertionError: math";
@@ -774,7 +779,7 @@ fn import_errors() {
     assert_eq!(error("from math import foo\n"), "1:18 'math.foo' is not supported yet, or does not exist");
     assert_eq!(error("import math\nx = math\n"), "2:5 'math' is a module, which can only be used as in 'math.something'");
     assert_eq!(error("import math\nmath.sqrt('a')\n"), "2:11 this must be float, not str");
-    assert_eq!(error("print(1, file=5)\n"), "1:15 print() needs a file from open() or sys.stderr here, not int");
+    assert_eq!(error("print(1, file=5)\n"), "1:15 print() needs an object with a method 'write' here, not int");
     assert_eq!(error("def f(math):\n  return math.pi\nimport math\nf(1)\n"), "2:14 int has no attribute 'pi'");
     let (_dir, mut sources) = folder(&[("main.py", "def f():\n  import other\nf()\n"), ("other.py", "")]);
     let error = compile_files(&mut sources).err().unwrap();
