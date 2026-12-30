@@ -1,6 +1,7 @@
 //! String methods, and builtins that are one call to the runtime.
 
 use super::*;
+use crate::runtime::NATIVES;
 
 /// The codes of `py_str_is` in the runtime.
 const QUESTIONS: &[&str] = &[
@@ -10,7 +11,109 @@ const QUESTIONS: &[&str] = &[
 /// The codes of `py_str_case` in the runtime.
 const CASES: &[&str] = &["title", "capitalize", "swapcase"];
 
+/// The class of what `open` returns.
+pub(crate) const FILE: &str = "TextIOWrapper¦_io";
+/// The same for binary mode.
+pub(crate) const BINARY_FILE: &str = "BinaryFile¦_io";
+
 impl<'a> Analyzer<'a> {
+    /// The runtime function that a library function consists of, if its body is
+    /// just the call, with the arguments as they are.
+    pub(super) fn forwards_to(&self, name: &str, args: &[ast::Expr], keywords: &[(String, ast::Expr)]) -> Option<&'a str> {
+        let source = &self.functions[name];
+        let plain = !args.iter().any(|arg| matches!(arg.kind, ast::ExprKind::Starred(_)));
+        if !source.pos.in_library() || !keywords.is_empty() || args.len() != source.def.params.len() || !plain {
+            return None;
+        }
+        let [ast::Stmt { kind: ast::StmtKind::Return(Some(value)), .. }] = &source.def.body[..] else { return None };
+        let ast::ExprKind::Call { function, args: passed, .. } = &value.kind else { return None };
+        let same = |(param, arg): (&ast::Param, &ast::Expr)| matches!(&arg.kind, ast::ExprKind::Name(name) if *name == param.name);
+        let forwards = passed.len() == args.len() && source.def.params.iter().zip(passed).all(same);
+        function.strip_prefix("__").filter(|_| forwards)
+    }
+
+    /// Types the call of a runtime function by a library module.
+    pub(super) fn native(&mut self, name: &str, mut args: Vec<Expr>, pos: Pos) -> Result<Expr> {
+        let big = args.iter().any(|arg| arg.ty == Type::Big);
+        // Some functions have a variant for big integers.
+        let special = format!("{name}_big");
+        let special = NATIVES.iter().find(|native| big && native.name == special);
+        let native = special.or_else(|| NATIVES.iter().find(|native| native.name == name)).unwrap_or_else(|| panic!("no native function {name}"));
+        assert_eq!(native.params.len(), args.len(), "arguments of {name}");
+        for (arg, kind) in args.iter_mut().zip(native.params) {
+            self.soften(arg);
+            let wanted = kind.to_type();
+            if wanted == Type::Int {
+                self.whole(arg);
+            }
+            match (wanted, arg.ty) {
+                (_, Type::Unknown) => return Ok(Expr { kind: ExprKind::None, ty: native.ret.to_type(), pos }),
+                (Type::Float, Type::Int | Type::Big | Type::Bool) | (Type::Int, Type::Bool) => {
+                    let builtin = if wanted == Type::Float { Builtin::Float } else { Builtin::Int };
+                    let value = std::mem::replace(arg, Expr { kind: ExprKind::None, ty: Type::None, pos });
+                    *arg = Expr { pos: value.pos, kind: ExprKind::Builtin { builtin, arg: Box::new(value) }, ty: wanted };
+                }
+                (wanted, ty) if wanted.merge(ty) == Some(wanted) => {}
+                (wanted, ty) => return err(arg.pos, format!("this must be {wanted}, not {ty}")),
+            }
+        }
+        Ok(Expr { kind: ExprKind::Native { native, args }, ty: native.ret.to_type(), pos })
+    }
+
+    /// Types `print` with the option `file` or `flush`, by printing one string.
+    pub(super) fn print_to(
+        &mut self,
+        cx: &mut Context,
+        args: &[ast::Expr],
+        keywords: &[(String, ast::Expr)],
+        pos: Pos,
+    ) -> Result<Expr> {
+        let new = |kind| ast::Expr { kind, pos };
+        let option = |wanted: &str| keywords.iter().find(|(name, _)| name == wanted).map(|(_, value)| value);
+        let is_none = |value: &ast::Expr| value.kind == ast::ExprKind::None;
+        if let Some((name, value)) = keywords.iter().find(|(name, _)| !["sep", "end", "file", "flush"].contains(&name.as_str())) {
+            return err(value.pos, format!("print() option '{name}' is not supported"));
+        }
+        let separator = |name, default: &str| match option(name).filter(|value| !is_none(value)) {
+            Some(value) => ast::FStringPart::Value { value: value.clone(), conversion: None, spec: Vec::new() },
+            None => ast::FStringPart::Text(default.into()),
+        };
+        for name in ["sep", "end"] {
+            if let Some(value) = option(name).filter(|value| !is_none(value)) {
+                let typed = self.expr(cx, value)?;
+                if !matches!(typed.ty, Type::Str | Type::Unknown) {
+                    return err(value.pos, format!("'{name}' must be a string"));
+                }
+            }
+        }
+        let mut parts = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            if i > 0 {
+                parts.push(separator("sep", " "));
+            }
+            parts.push(ast::FStringPart::Value { value: arg.clone(), conversion: None, spec: Vec::new() });
+        }
+        parts.push(separator("end", "\n"));
+        let text = new(ast::ExprKind::FString(parts));
+        let flush = match option("flush") {
+            Some(flush) => self.condition(cx, flush)?,
+            None => Expr { kind: ExprKind::Bool(false), ty: Type::Bool, pos },
+        };
+        let Some(file) = option("file").filter(|value| !is_none(value)) else {
+            let text = self.expr(cx, &text)?;
+            return self.native("file_print", vec![text, flush], pos);
+        };
+        let typed = self.expr(cx, file)?;
+        match typed.ty {
+            Type::Class(class) if class.0.name == FILE => {}
+            Type::Unknown => return Ok(Expr { kind: ExprKind::None, ty: Type::None, pos }),
+            ty => return err(file.pos, format!("print() needs a file from open() or sys.stderr here, not {ty}")),
+        }
+        let flush = option("flush").cloned().unwrap_or(new(ast::ExprKind::Bool(false)));
+        let kind = ast::ExprKind::MethodCall { object: Box::new(file.clone()), method: "_print".into(), args: vec![text, flush], keywords: Vec::new() };
+        self.expr(cx, &new(kind))
+    }
+
     pub(super) fn string_method(
         &mut self,
         cx: &mut Context,
@@ -18,6 +121,25 @@ impl<'a> Analyzer<'a> {
         name: &str,
         args: &[ast::Expr],
         keywords: &[(String, ast::Expr)],
+        pos: Pos,
+    ) -> Result<Expr> {
+        if name == "encode" {
+            return self.recode(cx, *object, name, args, keywords);
+        }
+        self.text_method(cx, object, name, args, keywords, Type::Str, pos)
+    }
+
+    /// Types a method of text. It can stand for bytes, as type `of` says; then
+    /// the arguments are bytes too.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn text_method(
+        &mut self,
+        cx: &mut Context,
+        object: Box<Expr>,
+        name: &str,
+        args: &[ast::Expr],
+        keywords: &[(String, ast::Expr)],
+        of: Type,
         pos: Pos,
     ) -> Result<Expr> {
         // The parameters that can be given by name.
@@ -53,11 +175,11 @@ impl<'a> Analyzer<'a> {
             ("lower", []) => (Method::StrLower, vec![], Type::Str),
             ("strip" | "lstrip" | "rstrip", []) => (Method::StrStrip, vec![int(sides)], Type::Str),
             ("strip" | "lstrip" | "rstrip", [Some(chars)]) => {
-                (Method::StrStripOf, vec![self.argument(cx, chars, Type::Str)?, int(sides)], Type::Str)
+                (Method::StrStripOf, vec![self.part(cx, chars, of, false)?, int(sides)], Type::Str)
             }
             ("split" | "rsplit", [] | [_] | [_, _]) => {
                 let separator = given.first().copied().flatten().filter(|arg| !is_none(arg));
-                let separator = separator.map(|arg| self.argument(cx, arg, Type::Str)).transpose()?;
+                let separator = separator.map(|arg| self.part(cx, arg, of, false)).transpose()?;
                 let most = given.get(1).copied().flatten().map_or(Ok(int(-1)), |arg| self.index(cx, arg))?;
                 match separator {
                     Some(separator) => (Method::StrSplitOn, vec![separator, most, from_right], Type::Str.list()),
@@ -67,32 +189,39 @@ impl<'a> Analyzer<'a> {
             ("splitlines", []) => (Method::StrLines, vec![bool(false)], Type::Str.list()),
             ("splitlines", [Some(keep)]) => (Method::StrLines, vec![self.condition(cx, keep)?], Type::Str.list()),
             ("partition" | "rpartition", [Some(separator)]) => {
-                let separator = self.argument(cx, separator, Type::Str)?;
+                let separator = self.part(cx, separator, of, false)?;
                 (Method::StrPartition, vec![separator, from_right], Type::tuple(vec![Type::Str; 3]))
             }
             ("join", [Some(parts)]) => {
                 let mut parts = self.sequence(cx, parts)?;
-                if parts.ty.merge(Type::Str.list()).is_none() {
-                    return err(parts.pos, format!("join() needs strings, not {}", parts.ty));
+                self.some(&mut parts, "TypeError: can only join an iterable");
+                if parts.ty.merge(of.list()).is_none() {
+                    return err(parts.pos, format!("join() needs {}, not {}", if of == Type::Str { "strings" } else { "bytes" }, parts.ty));
                 }
-                self.refine(cx, &mut parts, Type::Str.list());
+                self.refine(cx, &mut parts, of.list());
+                if of == Type::Bytes {
+                    if let Type::List(Type::Optional(_)) = parts.ty {
+                        return err(parts.pos, "join() of bytes that can be None is not supported yet");
+                    }
+                    parts = Self::as_bytes(Expr { ty: Type::Bytes.list(), ..parts });
+                }
                 (Method::StrJoin, vec![parts], Type::Str)
             }
             ("replace", [Some(old), Some(new)] | [Some(old), Some(new), Some(_)]) => {
-                let (old, new) = (self.argument(cx, old, Type::Str)?, self.argument(cx, new, Type::Str)?);
+                let (old, new) = (self.part(cx, old, of, false)?, self.part(cx, new, of, false)?);
                 let most = given.get(2).copied().flatten().map_or(Ok(int(-1)), |arg| self.index(cx, arg))?;
                 (Method::StrReplace, vec![old, new, most], Type::Str)
             }
             ("startswith", [Some(part)]) => {
-                (Method::StrStartsWith, vec![self.argument(cx, part, Type::Str)?], Type::Bool)
+                (Method::StrStartsWith, vec![self.part(cx, part, of, false)?], Type::Bool)
             }
-            ("endswith", [Some(part)]) => (Method::StrEndsWith, vec![self.argument(cx, part, Type::Str)?], Type::Bool),
+            ("endswith", [Some(part)]) => (Method::StrEndsWith, vec![self.part(cx, part, of, false)?], Type::Bool),
             ("removeprefix" | "removesuffix", [Some(part)]) => {
-                let part = self.argument(cx, part, Type::Str)?;
+                let part = self.part(cx, part, of, false)?;
                 (Method::StrRemove, vec![part, bool(name == "removesuffix")], Type::Str)
             }
             ("find" | "rfind" | "index" | "rindex" | "count", [Some(part), bounds @ ..]) if bounds.len() <= 2 => {
-                let mut args = vec![self.argument(cx, part, Type::Str)?];
+                let mut args = vec![self.part(cx, part, of, true)?];
                 for (i, default) in [0, i64::MAX].into_iter().enumerate() {
                     let bound = bounds.get(i).copied().flatten().filter(|arg| !is_none(arg));
                     args.push(bound.map_or(Ok(int(default)), |arg| self.index(cx, arg))?);
@@ -100,14 +229,14 @@ impl<'a> Analyzer<'a> {
                 if name == "count" {
                     (Method::StrCount, args, Type::Int)
                 } else {
-                    args.push(int(name.starts_with('r') as i64 + 2 * name.ends_with("index") as i64));
+                    args.push(int(name.starts_with('r') as i64 + 2 * name.ends_with("index") as i64 + 4 * (of == Type::Bytes) as i64));
                     (Method::StrFind, args, Type::Int)
                 }
             }
             ("center" | "ljust" | "rjust", [Some(width)] | [Some(width), Some(_)]) => {
                 let width = self.index(cx, width)?;
                 let fill = match given.get(1).copied().flatten() {
-                    Some(fill) => self.argument(cx, fill, Type::Str)?,
+                    Some(fill) => self.part(cx, fill, of, false)?,
                     None => Expr { kind: ExprKind::Str(" ".into()), ty: Type::Str, pos },
                 };
                 (Method::StrPad, vec![width, fill, int(sides)], Type::Str)
@@ -123,7 +252,7 @@ impl<'a> Analyzer<'a> {
             }
             _ => {
                 let count = given.len();
-                return err(pos, format!("method '{name}' of str with {count} argument(s) is not supported yet"));
+                return err(pos, format!("method '{name}' of {of} with {count} argument(s) is not supported yet"));
             }
         };
         Ok(Expr { kind: ExprKind::Method { method, object, args }, ty, pos })
@@ -150,16 +279,35 @@ impl<'a> Analyzer<'a> {
             args.push(self.expr(cx, value)?);
         }
         if name != "input" {
-            args.iter_mut().for_each(|arg| self.soften(arg));
+            let message = match name {
+                "int" => "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'",
+                "float" => "float() argument must be a string or a real number, not 'NoneType'",
+                "ord" => "ord() expected string of length 1, but NoneType found",
+                "chr" => "'NoneType' object cannot be interpreted as an integer",
+                "round" => "type NoneType doesn't define __round__ method",
+                _ => "unsupported operand type(s): 'NoneType'",
+            };
+            args.iter_mut().for_each(|arg| self.some(arg, format!("TypeError: {message}")));
         }
+        // Only these can do something with the size.
+        let first = match name {
+            "divmod" => 2,
+            "pow" => 3,
+            "int" | "float" | "round" => 1,
+            _ => 0,
+        };
+        args.iter_mut().skip(first).for_each(|arg| if name == "chr" { self.clamp(arg) } else { self.whole(arg) });
         let types: Vec<Type> = args.iter().map(|arg| arg.ty).collect();
-        let whole = |ty: &Type| matches!(ty, Type::Int | Type::Bool);
+        let whole = |ty: &Type| matches!(ty, Type::Int | Type::Big | Type::Bool);
+        let big = types.contains(&Type::Big) || self.wide(pos);
         let (method, ty) = match (name, &types[..]) {
             ("int" | "float", [ty]) if *ty != Type::Str => return Ok(Err(args)),
             ("int", [Type::Str]) => {
                 args.push(Expr { kind: ExprKind::Int(10), ty: Type::Int, pos });
-                (Method::StrToInt, Type::Int)
+                let is_long = matches!(&args[0].kind, ExprKind::Str(text) if text.len() > 18);
+                if big || is_long { (Method::StrToBig, Type::Big) } else { (Method::StrToInt, Type::Int) }
             }
+            ("int", [Type::Str, base]) if whole(base) && big => (Method::StrToBig, Type::Big),
             ("int", [Type::Str, base]) if whole(base) => (Method::StrToInt, Type::Int),
             ("float", [Type::Str]) => (Method::StrToFloat, Type::Float),
             ("input", [] | [_]) => {
@@ -178,16 +326,27 @@ impl<'a> Analyzer<'a> {
             ("chr", [code]) if whole(code) => (Method::Chr, Type::Str),
             ("round", [Type::Float]) => (Method::RoundFloat, Type::Int),
             ("round", [Type::Float, digits]) if whole(digits) => (Method::RoundFloatTo, Type::Float),
+            ("round", [Type::Big]) => return Ok(Ok(args.remove(0))),
+            ("round", [Type::Big, _]) => {
+                self.whole(&mut args[0]);
+                (Method::RoundInt, Type::Int)
+            }
             ("round", [number]) if whole(number) => {
                 let arg = Box::new(args.remove(0));
                 return Ok(Ok(Expr { kind: ExprKind::Builtin { builtin: Builtin::Int, arg }, ty: Type::Int, pos }));
             }
             ("round", [number, digits]) if whole(number) && whole(digits) => (Method::RoundInt, Type::Int),
+            ("pow", [a, b, c]) if whole(a) && whole(b) && whole(c) && big => {
+                args = args.into_iter().map(bigint::widen).collect();
+                (Method::BigPowMod, Type::Big)
+            }
             ("pow", [a, b, c]) if whole(a) && whole(b) && whole(c) => (Method::PowMod, Type::Int),
             ("divmod", [a, b]) if a.is_numeric() && b.is_numeric() => {
-                let part = if types.contains(&Type::Float) { Type::Float } else { Type::Int };
+                let has_big = types.contains(&Type::Big) || (self.wide(pos) && self.may_overflow(&args[1]));
+                let part = if types.contains(&Type::Float) { Type::Float } else if has_big { Type::Big } else { Type::Int };
+                let rest = if part == Type::Big && types[1] != Type::Big { Type::Int } else { part };
                 let (right, left) = (Box::new(args.remove(1)), Box::new(args.remove(0)));
-                let ty = Type::tuple(vec![part, part]);
+                let ty = Type::tuple(vec![part, rest]);
                 return Ok(Ok(Expr { kind: ExprKind::DivMod { left, right }, ty, pos }));
             }
             _ if types.contains(&Type::Unknown) => {

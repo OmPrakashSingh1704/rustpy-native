@@ -1,0 +1,46 @@
+b"hello \x00\xff\n\t'\\" 12 104 92 b'ell' b"\\'\t\n\xff\x00 olleh" b"hlo\x00\n'"
+b"it's" b'say "hi"' b'both \' and "' b'' b'ab' b'\\d+\\n' b'\\x41' b'multi\nline'
+b'abc' b'abc' b'x' b'y' [b'a', None] {b'k': b'v'} (b't',)
+97 98 99 
+[97, 98, 99] 294 99 [97, 98, 99] [2, 3]
+True True False True True
+b'abbb' b'xyxy' True True True True True
+b'start\xfe\x00\xfe\x01\xfe\x02' 11
+b'' b'\x00\x00\x00\x00' b'\x01\x02\xff' b'copy' b'\x00\x01\x02\x03\x04' b'AB' b'\x00\x02\x04'
+b'h\xc3\xa9llo' b'abc' b'h\xc3\xa9llo w\xc3\xb6rld \xe2\x82\xac' b'\xe9' b'ab' b'a?b'
+hé é abc a�b ab ab
+616263 b'ab\xff' b''
+[b'a', b'b\xa0', b'c', b'\x1c'] b'x' b'\xa0x\xa0' b'a' b'axx' [b'a', b'b', b'', b'c'] [b'a,b', b'c']
+[b'a', b'b', b'c\x0bd\x0ce\x1cf\x85g'] [b'a\n', b'b\n']
+b'HELLO WORLD \xe9' b'hello \xc9' b'Hello World' b'Hello' b'AbC'
+True False True True True False False True True True True False
+b'a,\xff,c' b'x' b'a\xff\xfeb\xff\xfec' b'bba'
+(b'a', b'=', b'b=c') (b'a=b', b'=', b'c') (b'abc', b'', b'')
+2 5 2 2 -1 2 2 5
+True True b'x' b'x'
+b'  ab  ' b'ab\xff\xff\xff' b'000ab' b'-0005'
+[b'', b'ab', b'b', b'\xff'] {b'a'} True False True
+1 None True
+True False bytes
+122 None
+b'Q' [b'M', b'N']
+IndexError index out of range
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+UnicodeEncodeError 'ascii' codec can't encode character '\u20ac' in position 0: ordinal not in range(128)
+ValueError bytes must be in range(0, 256)
+ValueError subsection not found
+ValueError non-hexadecimal number found in fromhex() arg at position 1
+ValueError byte must be in range(0, 256)
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 1-2: unexpected end of data
+LookupError unknown encoding: nonsense
+ValueError empty separator
+16 16 bytes_test.tmp wb
+<_io.BufferedReader name='bytes_test.tmp'> b'lin' b'e1\r\n' 7
+16 b'x\ny' b'' 0 2
+b'ne1\r\n'
+b'line2\n'
+b'\xff\xfe\x00x\n'
+b'y'
+[b'1\r\n', b'line2\n', b'\xff\xfe\x00x\n', b'y!'] rb+
+b'LINE1\r\nline2\n\xff\xfe\x00x\ny!' 20 3
+missing

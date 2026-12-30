@@ -101,7 +101,5 @@ fn errors() {
     assert_eq!(error("x = 12abc\n"), "1:5 invalid number");
     assert_eq!(error("x = 1__0\n"), "1:5 invalid number");
     assert_eq!(error("x = 010\n"), "1:5 leading zeros in decimal integers are not permitted");
-    assert_eq!(error("x = 9223372036854775808\n"),
-        "1:5 integer does not fit in 64 bits (big integers are not supported yet)");
     assert_eq!(error("x = $\n"), "1:5 unexpected character '$'");
 }

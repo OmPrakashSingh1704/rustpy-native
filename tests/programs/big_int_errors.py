@@ -1,0 +1,40 @@
+import sys
+def attempt(f):
+    try:
+        print(f())
+    except Exception as e:
+        print(type(e).__name__, e)
+b = 2**70
+z = b - b
+attempt(lambda: b // z)
+attempt(lambda: b % z)
+attempt(lambda: b / z)
+attempt(lambda: divmod(b, z))
+attempt(lambda: b << -b)
+attempt(lambda: b >> (0 - b))
+attempt(lambda: [1][b - 5 * b // 5])
+attempt(lambda: str(10**5000)[:3])
+attempt(lambda: float(10**400))
+attempt(lambda: 10**400 / 3)
+attempt(lambda: 10**400 / 10**398)
+attempt(lambda: 1.5 + 10**400)
+attempt(lambda: 10**400 > 1.5)
+attempt(lambda: pow(b, 3, z))
+attempt(lambda: pow(b, -1, 2**10))
+attempt(lambda: b.to_bytes(3, "big"))
+attempt(lambda: (-b).to_bytes(30, "big"))
+attempt(lambda: "%c" % b)
+attempt(lambda: chr(b))
+attempt(lambda: f"{b:c}")
+attempt(lambda: f"{b:.3d}")
+attempt(lambda: int("12345678901234567890123x"))
+attempt(lambda: int(float("inf")) + b)
+sys.set_int_max_str_digits(0)
+print(len(str(3**20000)), sys.get_int_max_str_digits())
+sys.set_int_max_str_digits(4300)
+attempt(lambda: sum([b, 1, -b]))
+xs = [b, None, 3]
+print(xs, xs[1] is None, [x for x in xs if x is not None])
+attempt(lambda: xs[1] + 1)
+attempt(lambda: xs[0] + 1)
+attempt(lambda: xs[2] + 1)

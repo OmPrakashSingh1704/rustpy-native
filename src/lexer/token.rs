@@ -14,8 +14,14 @@ macro_rules! tokens {
         pub enum TokenKind {
             Identifier(String),
             Integer(i64),
+            /// One that does not fit in 64 bits, as hexadecimal digits.
+            BigInteger(String),
             Float(f64),
+            /// `2j`
+            Imaginary(f64),
             Str(String),
+            /// See `lexer::byte_char`.
+            Bytes(String),
             /// An f-string is a start token, then text and expressions, then an
             /// end token. The tokens of an expression are followed by the
             /// optional debug, conversion and spec parts; the spec consists of
@@ -52,8 +58,11 @@ macro_rules! tokens {
                 match self {
                     TokenKind::Identifier(s) => format!("'{s}'"),
                     TokenKind::Integer(n) => format!("'{n}'"),
+                    TokenKind::BigInteger(_) => "a number".into(),
                     TokenKind::Float(n) => format!("'{n:?}'"),
+                    TokenKind::Imaginary(n) => format!("'{n:?}j'"),
                     TokenKind::Str(_) | TokenKind::FStringStart => "a string".into(),
+                    TokenKind::Bytes(_) => "bytes".into(),
                     TokenKind::FStringText(_) | TokenKind::FStringExprStart => "f-string text".into(),
                     TokenKind::FStringDebug(_) => "'='".into(),
                     TokenKind::FStringConversion(c) => format!("'!{c}'"),
@@ -75,8 +84,11 @@ macro_rules! tokens {
                 match self {
                     TokenKind::Identifier(s) => write!(f, "IDENTIFIER({s:?})"),
                     TokenKind::Integer(n) => write!(f, "INTEGER({n})"),
+                    TokenKind::BigInteger(s) => write!(f, "INTEGER(0x{s})"),
                     TokenKind::Float(n) => write!(f, "FLOAT({n:?})"),
+                    TokenKind::Imaginary(n) => write!(f, "IMAGINARY({n:?})"),
                     TokenKind::Str(s) => write!(f, "STRING({s:?})"),
+                    TokenKind::Bytes(s) => write!(f, "BYTES({s:?})"),
                     TokenKind::FStringStart => f.write_str("FSTRING_START"),
                     TokenKind::FStringText(s) => write!(f, "FSTRING_TEXT({s:?})"),
                     TokenKind::FStringExprStart => f.write_str("FSTRING_EXPR_START"),
@@ -101,6 +113,8 @@ tokens! {
     And "AND" "and",
     As "AS" "as",
     Assert "ASSERT" "assert",
+    Async "ASYNC" "async",
+    Await "AWAIT" "await",
     Break "BREAK" "break",
     Class "CLASS" "class",
     Continue "CONTINUE" "continue",
@@ -115,6 +129,7 @@ tokens! {
     From "FROM" "from",
     Global "GLOBAL" "global",
     If "IF" "if",
+    Import "IMPORT" "import",
     In "IN" "in",
     Is "IS" "is",
     Lambda "LAMBDA" "lambda",
@@ -129,6 +144,7 @@ tokens! {
     Try "TRY" "try",
     While "WHILE" "while",
     With "WITH" "with",
+    Yield "YIELD" "yield",
     Plus "PLUS" "+",
     Minus "MINUS" "-",
     Star "STAR" "*",
@@ -148,6 +164,7 @@ tokens! {
     MinusEqual "MINUS_EQUAL" "-=",
     StarEqual "STAR_EQUAL" "*=",
     DoubleStarEqual "DOUBLE_STAR_EQUAL" "**=",
+    AtEqual "AT_EQUAL" "@=",
     SlashEqual "SLASH_EQUAL" "/=",
     DoubleSlashEqual "DOUBLE_SLASH_EQUAL" "//=",
     PercentEqual "PERCENT_EQUAL" "%=",

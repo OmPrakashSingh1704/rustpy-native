@@ -1,0 +1,1048 @@
+
+// Functions for library modules, see `src/library`. This is the second part of
+// the runtime library; the driver puts it after `rt.rs`. The functions must
+// match the table `NATIVES` in `mod.rs`.
+
+// ---- math ----
+
+/// The mathematical functions of the GNU toolchain for Windows can be off in
+/// the last digits, so take those of the system's C runtime, as for `pow`.
+#[cfg(all(windows, target_env = "gnu"))]
+unsafe fn system_function(name: &std::ffi::CStr) -> *mut std::ffi::c_void {
+    use std::ffi::{c_char, c_void};
+    extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    let library = LoadLibraryA(c"ucrtbase.dll".as_ptr());
+    if library.is_null() { library } else { GetProcAddress(library, name.as_ptr()) }
+}
+
+#[cfg(not(all(windows, target_env = "gnu")))]
+unsafe fn system_function(_name: &std::ffi::CStr) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+
+/// Checks the result as CPython does.
+fn math_result(result: f64, finite: bool, any_nan: bool, can_overflow: bool, line: i64) -> f64 {
+    if result.is_nan() && !any_nan || result.is_infinite() && finite && !can_overflow {
+        return raise(line, "ValueError: math domain error");
+    }
+    if result.is_infinite() && finite {
+        return raise(line, "OverflowError: math range error");
+    }
+    result
+}
+
+macro_rules! math_functions {
+    ($($name:ident $system:literal $function:expr, $can_overflow:literal;)*) => {$(
+        #[no_mangle]
+        pub extern "C" fn $name(x: f64, line: i64) -> f64 {
+            type Function = extern "C" fn(f64) -> f64;
+            static FOUND: std::sync::OnceLock<Option<Function>> = std::sync::OnceLock::new();
+            // A null address becomes `None`.
+            let found = FOUND.get_or_init(|| unsafe {
+                std::mem::transmute::<*mut std::ffi::c_void, Option<Function>>(system_function($system))
+            });
+            let function: fn(f64) -> f64 = $function;
+            let result = found.map_or_else(|| function(x), |found| found(x));
+            math_result(result, x.is_finite(), x.is_nan(), $can_overflow, line)
+        }
+    )*};
+}
+
+math_functions! {
+    py_math_acos c"acos" f64::acos, false;
+    py_math_acosh c"acosh" f64::acosh, false;
+    py_math_asin c"asin" f64::asin, false;
+    py_math_asinh c"asinh" f64::asinh, false;
+    py_math_atan c"atan" f64::atan, false;
+    py_math_atanh c"atanh" f64::atanh, false;
+    py_math_cbrt c"cbrt" f64::cbrt, false;
+    py_math_cos c"cos" f64::cos, false;
+    py_math_cosh c"cosh" f64::cosh, true;
+    py_math_exp c"exp" f64::exp, true;
+    py_math_exp2 c"exp2" f64::exp2, true;
+    py_math_expm1 c"expm1" f64::exp_m1, true;
+    py_math_log c"log" f64::ln, false;
+    py_math_log10 c"log10" f64::log10, false;
+    py_math_log1p c"log1p" f64::ln_1p, false;
+    py_math_log2 c"log2" f64::log2, false;
+    py_math_sin c"sin" f64::sin, false;
+    py_math_sinh c"sinh" f64::sinh, true;
+    py_math_tan c"tan" f64::tan, false;
+    py_math_tanh c"tanh" f64::tanh, false;
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_sqrt(x: f64, line: i64) -> f64 {
+    math_result(x.sqrt(), x.is_finite(), x.is_nan(), false, line)
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_fabs(x: f64, _line: i64) -> f64 {
+    x.abs()
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_atan2(y: f64, x: f64, _line: i64) -> f64 {
+    type Function = extern "C" fn(f64, f64) -> f64;
+    static FOUND: std::sync::OnceLock<Option<Function>> = std::sync::OnceLock::new();
+    let found = FOUND.get_or_init(|| unsafe {
+        std::mem::transmute::<*mut std::ffi::c_void, Option<Function>>(system_function(c"atan2"))
+    });
+    found.map_or_else(|| y.atan2(x), |found| found(y, x))
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_copysign(x: f64, y: f64, _line: i64) -> f64 {
+    x.copysign(y)
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_fmod(x: f64, y: f64, line: i64) -> f64 {
+    math_result(x % y, x.is_finite(), x.is_nan() || y.is_nan(), false, line)
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_pow(x: f64, y: f64, line: i64) -> f64 {
+    let finite = x.is_finite() && y.is_finite();
+    math_result(pow(x, y), finite, x.is_nan() || y.is_nan(), x != 0.0, line)
+}
+
+unsafe fn floats(list: *const PyList) -> Vec<f64> {
+    std::slice::from_raw_parts((*list).items, (*list).len).iter().map(|item| f64::from_bits(*item)).collect()
+}
+
+/// The exact sum of two numbers, as a rounded sum and an error.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let sum = a + b;
+    let other = sum - a;
+    (sum, (a - (sum - other)) + (b - other))
+}
+
+/// Adds numbers exactly, and rounds only once.
+fn exact_sum(values: impl Iterator<Item = f64>) -> f64 {
+    // Parts that do not overlap, from small to large; their sum is exact.
+    let mut parts: Vec<f64> = Vec::new();
+    for mut x in values {
+        let mut kept = 0;
+        for i in 0..parts.len() {
+            let (sum, error) = two_sum(x, parts[i]);
+            if error != 0.0 {
+                parts[kept] = error;
+                kept += 1;
+            }
+            x = sum;
+        }
+        parts.truncate(kept);
+        parts.push(x);
+    }
+    let Some(mut high) = parts.pop() else { return 0.0 };
+    let mut low = 0.0;
+    while let Some(part) = parts.pop() {
+        (high, low) = two_sum(high, part);
+        if low != 0.0 {
+            break;
+        }
+    }
+    // Half a unit in the last place rounds to even only if nothing follows.
+    if let Some(next) = parts.last() {
+        if (low < 0.0 && *next < 0.0) || (low > 0.0 && *next > 0.0) {
+            let twice = low * 2.0;
+            let rounded = high + twice;
+            if twice == rounded - high {
+                high = rounded;
+            }
+        }
+    }
+    high
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_math_fsum(list: *const PyList, line: i64) -> f64 {
+    let values = floats(list);
+    if values.iter().any(|x| !x.is_finite()) {
+        let sum: f64 = values.iter().filter(|x| !x.is_finite()).sum();
+        if sum.is_nan() && !values.iter().any(|x| x.is_nan()) {
+            return raise(line, "ValueError: -inf + inf in fsum");
+        }
+        return sum;
+    }
+    let sum = exact_sum(values.into_iter());
+    if sum.is_finite() { sum } else { raise(line, "OverflowError: intermediate overflow in fsum") }
+}
+
+/// The length of a vector.
+#[no_mangle]
+pub unsafe extern "C" fn py_math_norm(list: *const PyList, _line: i64) -> f64 {
+    let values = floats(list);
+    if values.iter().any(|x| x.is_infinite()) {
+        return f64::INFINITY;
+    }
+    let max = values.iter().fold(0.0, |max: f64, x| if x.is_nan() || *x == 0.0 { max } else { max.max(x.abs()) });
+    if values.iter().any(|x| x.is_nan()) || max == 0.0 {
+        return if max == 0.0 && !values.iter().any(|x| x.is_nan()) { 0.0 } else { f64::NAN };
+    }
+    // Scaling by a power of two is exact, and avoids overflow. Two steps, as
+    // the inverse of a tiny number would be infinite.
+    let exponent = max.log2().floor().clamp(-1000.0, 1000.0) as i32;
+    let (scale, back) = (2f64.powi(-exponent), 2f64.powi(exponent));
+    let square = |x: f64| {
+        // `mul_add` gives the error of the product exactly.
+        let product = x * x;
+        [product, x.mul_add(x, -product)]
+    };
+    let scaled: Vec<f64> = values.iter().map(|x| x * scale).collect();
+    let root = exact_sum(scaled.iter().flat_map(|x| square(*x))).sqrt();
+    // One step of Newton's method with the exact remainder.
+    let [product, error] = square(root);
+    let rest = exact_sum(scaled.iter().flat_map(|x| square(*x)).chain([-product, -error]));
+    (root + rest / (2.0 * root)) * back
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_floor(x: f64, line: i64) -> i64 {
+    py_float_to_int(x.floor(), line)
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_ceil(x: f64, line: i64) -> i64 {
+    py_float_to_int(x.ceil(), line)
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_trunc(x: f64, line: i64) -> i64 {
+    py_float_to_int(x, line)
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_isqrt(n: i64, line: i64) -> i64 {
+    if n < 0 {
+        return raise(line, "ValueError: isqrt() argument must be nonnegative");
+    }
+    let mut root = (n as f64).sqrt() as i64;
+    while root as i128 * root as i128 > n as i128 {
+        root -= 1;
+    }
+    while (root as i128 + 1) * (root as i128 + 1) <= n as i128 {
+        root += 1;
+    }
+    root
+}
+
+// ---- random ----
+
+/// The Mersenne Twister, so that a seed gives the same numbers as in CPython.
+struct Twister {
+    state: [u32; 624],
+    /// The next number to use; 624 if new ones are needed. 625 before the first
+    /// seed.
+    next: usize,
+}
+
+static TWISTER: Single<Twister> = Single(std::cell::UnsafeCell::new(Twister { state: [0; 624], next: 625 }));
+
+impl Twister {
+    fn start(&mut self, seed: u32) {
+        self.state[0] = seed;
+        for i in 1..624 {
+            let last = self.state[i - 1];
+            self.state[i] = 1812433253u32.wrapping_mul(last ^ last >> 30).wrapping_add(i as u32);
+        }
+        self.next = 624;
+    }
+
+    fn seed(&mut self, key: &[u32]) {
+        self.start(19650218);
+        let (mut i, mut j) = (1, 0);
+        let mix = |state: &[u32; 624], i: usize, by: u32| state[i] ^ (state[i - 1] ^ state[i - 1] >> 30).wrapping_mul(by);
+        for _ in 0..key.len().max(624) {
+            self.state[i] = mix(&self.state, i, 1664525).wrapping_add(key[j]).wrapping_add(j as u32);
+            i += 1;
+            j = (j + 1) % key.len();
+            if i == 624 {
+                self.state[0] = self.state[623];
+                i = 1;
+            }
+        }
+        for _ in 0..623 {
+            self.state[i] = mix(&self.state, i, 1566083941).wrapping_sub(i as u32);
+            i += 1;
+            if i == 624 {
+                self.state[0] = self.state[623];
+                i = 1;
+            }
+        }
+        self.state[0] = 1 << 31;
+    }
+
+    fn entropy(&mut self) {
+        use std::hash::{BuildHasher, Hasher};
+        // The standard library seeds its hashers from the system.
+        let mut key = Vec::new();
+        for i in 0..4 {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u128(std::time::UNIX_EPOCH.elapsed().map_or(i, |time| time.as_nanos() + i));
+            let bits = hasher.finish();
+            key.extend([bits as u32, (bits >> 32) as u32]);
+        }
+        self.seed(&key);
+    }
+
+    fn number(&mut self) -> u32 {
+        if self.next > 624 {
+            self.entropy();
+        }
+        if self.next == 624 {
+            for i in 0..624 {
+                let bits = self.state[i] & 1 << 31 | self.state[(i + 1) % 624] & !(1 << 31);
+                self.state[i] = self.state[(i + 397) % 624] ^ bits >> 1 ^ if bits & 1 != 0 { 0x9908b0df } else { 0 };
+            }
+            self.next = 0;
+        }
+        let mut y = self.state[self.next];
+        self.next += 1;
+        y ^= y >> 11;
+        y ^= y << 7 & 0x9d2c5680;
+        y ^= y << 15 & 0xefc60000;
+        y ^ y >> 18
+    }
+
+    /// Up to 64 random bits.
+    fn bits(&mut self, mut count: u32) -> u64 {
+        let (mut result, mut place) = (0, 0);
+        while count > 0 {
+            let used = count.min(32);
+            result |= (self.number() as u64 >> (32 - used)) << place;
+            place += 32;
+            count -= used;
+        }
+        result
+    }
+}
+
+fn twister() -> &'static mut Twister {
+    unsafe { &mut *TWISTER.0.get() }
+}
+
+#[no_mangle]
+pub extern "C" fn py_random_seed(seed: i64, _line: i64) {
+    let seed = seed.unsigned_abs();
+    let key = [seed as u32, (seed >> 32) as u32];
+    twister().seed(if key[1] == 0 { &key[..1] } else { &key });
+}
+
+#[no_mangle]
+pub extern "C" fn py_random_entropy(_line: i64) {
+    twister().entropy();
+}
+
+#[no_mangle]
+pub extern "C" fn py_random_random(_line: i64) -> f64 {
+    let (a, b) = (twister().number() >> 5, twister().number() >> 6);
+    (a as f64 * 67108864.0 + b as f64) * (1.0 / 9007199254740992.0)
+}
+
+#[no_mangle]
+pub extern "C" fn py_random_bits(count: i64, line: i64) -> i64 {
+    match count {
+        ..=-1 => raise(line, "ValueError: number of bits must be non-negative"),
+        0..=63 => twister().bits(count as u32) as i64,
+        _ => overflow(line),
+    }
+}
+
+/// A number from 0 up to but not including `limit`, which must be positive.
+#[no_mangle]
+pub extern "C" fn py_random_below(limit: i64, _line: i64) -> i64 {
+    let count = 64 - limit.leading_zeros();
+    loop {
+        let number = twister().bits(count) as i64;
+        if number < limit {
+            return number;
+        }
+    }
+}
+
+// ---- time and sys ----
+
+#[no_mangle]
+pub extern "C" fn py_time_time_ns(_line: i64) -> i64 {
+    std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_nanos() as i64)
+}
+
+#[no_mangle]
+pub extern "C" fn py_time_time(line: i64) -> f64 {
+    py_time_time_ns(line) as f64 / 1e9
+}
+
+#[no_mangle]
+pub extern "C" fn py_time_counter_ns(_line: i64) -> i64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as i64
+}
+
+#[no_mangle]
+pub extern "C" fn py_time_counter(line: i64) -> f64 {
+    py_time_counter_ns(line) as f64 / 1e9
+}
+
+#[no_mangle]
+pub extern "C" fn py_time_sleep(seconds: f64, line: i64) {
+    if seconds.is_nan() {
+        return raise(line, "ValueError: Invalid value NaN (not a number)");
+    }
+    if seconds < 0.0 {
+        return raise(line, "ValueError: sleep length must be non-negative");
+    }
+    match std::time::Duration::try_from_secs_f64(seconds) {
+        Ok(time) => std::thread::sleep(time),
+        Err(_) => raise(line, "OverflowError: timestamp out of range for platform time_t"),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn py_sys_argv(_line: i64) -> *mut PyList {
+    let all: Vec<String> = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    str_list(all.iter().map(String::as_str))
+}
+
+#[no_mangle]
+pub extern "C" fn py_sys_platform(_line: i64) -> *const PyStr {
+    new_str(match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        other => other,
+    })
+}
+
+// ---- Files ----
+
+enum Raw {
+    File(std::fs::File),
+    Input,
+    Output,
+    Errors,
+}
+
+/// What to do with bytes that are not UTF-8.
+#[derive(Clone, Copy, PartialEq)]
+enum Invalid {
+    Fail,
+    Replace,
+    Ignore,
+}
+
+struct OpenFile {
+    raw: Raw,
+    readable: bool,
+    writable: bool,
+    /// The bytes read but not used yet start at `used`.
+    buffer: Vec<u8>,
+    used: usize,
+    at_end: bool,
+    /// Bytes that must still be written.
+    waiting: Vec<u8>,
+    /// Whether every kind of line end becomes "\n", and whether other kinds
+    /// than "\n" end a line at all.
+    translate: bool,
+    any_end: bool,
+    /// What "\n" is written as.
+    line_end: &'static str,
+    invalid: Invalid,
+    binary: bool,
+}
+
+static OPEN_FILES: Single<Vec<Option<OpenFile>>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+/// The classes of file objects, and the attribute that holds the number. The
+/// first one is for text.
+static FILE_CLASSES: Single<Vec<(usize, usize)>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+
+fn open_files() -> &'static mut Vec<Option<OpenFile>> {
+    let files = unsafe { &mut *OPEN_FILES.0.get() };
+    if files.is_empty() {
+        for (raw, readable) in [(Raw::Input, true), (Raw::Output, false), (Raw::Errors, false)] {
+            files.push(Some(OpenFile {
+                raw,
+                readable,
+                writable: !readable,
+                buffer: Vec::new(),
+                used: 0,
+                at_end: false,
+                waiting: Vec::new(),
+                translate: true,
+                any_end: true,
+                line_end: "\n",
+                invalid: Invalid::Replace,
+                binary: false,
+            }));
+        }
+    }
+    files
+}
+
+fn open_file(number: i64, line: i64) -> &'static mut OpenFile {
+    match open_files().get_mut(number as usize) {
+        Some(Some(file)) => file,
+        _ => fail(line, "ValueError: I/O operation on closed file."),
+    }
+}
+
+/// Writes out everything at the end of the program.
+fn close_files() {
+    for file in unsafe { &mut *OPEN_FILES.0.get() }.iter_mut().flatten() {
+        let _ = file.write_waiting();
+    }
+}
+
+/// Which of Python's exceptions an error of the system is.
+fn error_class(error: &std::io::Error) -> (&'static str, i32, &'static str) {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound => ("FileNotFoundError", 2, "No such file or directory"),
+        ErrorKind::PermissionDenied => ("PermissionError", 13, "Permission denied"),
+        ErrorKind::AlreadyExists => ("FileExistsError", 17, "File exists"),
+        ErrorKind::NotADirectory => ("NotADirectoryError", 20, "Not a directory"),
+        ErrorKind::IsADirectory => ("IsADirectoryError", 21, "Is a directory"),
+        ErrorKind::InvalidInput | ErrorKind::InvalidFilename => ("OSError", 22, "Invalid argument"),
+        _ => ("OSError", 0, ""),
+    }
+}
+
+/// Fails with an error of the system, for functions of `os`.
+fn fail_system(error: std::io::Error, path: &str, line: i64) -> ! {
+    let (class, _, _) = error_class(&error);
+    let text = error.to_string();
+    let text = text.split(" (os error").next().unwrap_or_default().trim_end_matches('.');
+    let kind = if cfg!(windows) { "WinError" } else { "Errno" };
+    match error.raw_os_error() {
+        Some(code) => fail(line, &format!("{class}: [{kind} {code}] {text}: {path}")),
+        None => fail(line, &format!("{class}: {text}: {path}")),
+    }
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    str_repr(text, &mut out);
+    out
+}
+
+/// How long the character starting with `byte` is.
+fn char_len(byte: u8) -> usize {
+    match byte {
+        0xF0.. => 4,
+        0xE0.. => 3,
+        0xC0.. => 2,
+        _ => 1,
+    }
+}
+
+impl OpenFile {
+    /// Reads more into the buffer. For a terminal, this is at most a line.
+    fn fill(&mut self) -> std::io::Result<()> {
+        use std::io::{BufRead, Read};
+        self.buffer.drain(..self.used);
+        self.used = 0;
+        let before = self.buffer.len();
+        match &mut self.raw {
+            Raw::File(file) => {
+                let size = 1 << 16;
+                self.buffer.resize(before + size, 0);
+                let count = loop {
+                    match file.read(&mut self.buffer[before..]) {
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        other => break other,
+                    }
+                };
+                self.buffer.truncate(before + *count.as_ref().unwrap_or(&0));
+                count?;
+            }
+            Raw::Input => {
+                std::io::stdin().lock().read_until(b'\n', &mut self.buffer)?;
+            }
+            Raw::Output | Raw::Errors => {}
+        }
+        self.at_end = self.buffer.len() == before;
+        Ok(())
+    }
+
+    fn write_waiting(&mut self) -> std::io::Result<()> {
+        if self.waiting.is_empty() {
+            return Ok(());
+        }
+        let waiting = std::mem::take(&mut self.waiting);
+        match &mut self.raw {
+            Raw::File(file) => file.write_all(&waiting),
+            _ => Ok(()),
+        }
+    }
+
+    /// Prepares for reading.
+    fn start_reading(&mut self, line: i64) {
+        if !self.readable {
+            fail(line, "OSError: not readable");
+        }
+        self.check(line, |file| file.write_waiting());
+        if let Raw::Input = self.raw {
+            flush();
+        }
+    }
+
+    fn check<T>(&mut self, line: i64, action: impl FnOnce(&mut Self) -> std::io::Result<T>) -> T {
+        action(self).unwrap_or_else(|error| {
+            let (class, code, text) = error_class(&error);
+            match code {
+                0 => fail(line, &format!("OSError: {error}")),
+                _ => fail(line, &format!("{class}: [Errno {code}] {text}")),
+            }
+        })
+    }
+
+    /// Makes at least `count` unused bytes available, unless the file ends.
+    fn need(&mut self, count: usize, line: i64) {
+        while self.buffer.len() - self.used < count && !self.at_end {
+            self.check(line, |file| file.fill());
+        }
+        // Input from a terminal can go on after an end.
+        if let Raw::Input = self.raw {
+            self.at_end = false;
+        }
+    }
+
+    /// Takes the next line with its line end, as it is in the file.
+    fn take_line(&mut self, line: i64) -> Vec<u8> {
+        let mut searched = 0;
+        loop {
+            let rest = &self.buffer[self.used..];
+            let any_end = self.any_end;
+            if let Some(at) = rest[searched..].iter().position(|b| *b == b'\n' || any_end && *b == b'\r') {
+                let mut end = searched + at + 1;
+                if rest[end - 1] == b'\r' {
+                    self.need(end + 1, line);
+                    end += (self.buffer.get(self.used + end) == Some(&b'\n')) as usize;
+                }
+                self.used += end;
+                return self.buffer[self.used - end..self.used].to_vec();
+            }
+            searched = rest.len();
+            self.need(searched + 1, line);
+            if self.buffer.len() - self.used == searched {
+                return self.take_rest();
+            }
+        }
+    }
+
+    fn take_rest(&mut self) -> Vec<u8> {
+        let rest = self.buffer.split_off(self.used);
+        self.buffer.clear();
+        self.used = 0;
+        rest
+    }
+
+    fn decode(&self, bytes: &[u8], line: i64) -> *const PyStr {
+        let mut text = match (std::str::from_utf8(bytes), self.invalid) {
+            (Ok(text), _) => std::borrow::Cow::Borrowed(text),
+            (Err(_), Invalid::Replace) => String::from_utf8_lossy(bytes),
+            (Err(_), Invalid::Ignore) => bytes.utf8_chunks().map(|chunk| chunk.valid()).collect::<String>().into(),
+            (Err(error), Invalid::Fail) => {
+                let at = error.valid_up_to();
+                let reason = utf8_problem(&error, bytes);
+                let byte = bytes[at];
+                fail(line, &format!("UnicodeDecodeError: 'utf-8' codec can't decode byte 0x{byte:02x} in position {at}: {reason}"))
+            }
+        };
+        if self.translate && text.contains('\r') {
+            text = text.replace("\r\n", "\n").replace('\r', "\n").into();
+        }
+        new_str(&text)
+    }
+
+    fn write_data(&mut self, data: &[u8], line: i64) {
+        if self.used < self.buffer.len() || self.at_end {
+            // Writing goes on where reading stopped.
+            let position = self.position(line);
+            self.move_to(std::io::SeekFrom::Start(position), line);
+        }
+        self.waiting.extend_from_slice(data);
+        if self.waiting.len() >= 1 << 16 {
+            self.check(line, |file| file.write_waiting());
+        }
+    }
+
+    /// Where the next read or write happens, in bytes.
+    fn position(&mut self, line: i64) -> u64 {
+        use std::io::Seek;
+        self.check(line, |file| file.write_waiting());
+        let unused = (self.buffer.len() - self.used) as u64;
+        self.check(line, |file| match &mut file.raw {
+            Raw::File(file) => Ok(file.stream_position()?.saturating_sub(unused)),
+            _ => Err(std::io::Error::other("underlying stream is not seekable")),
+        })
+    }
+
+    fn move_to(&mut self, place: std::io::SeekFrom, line: i64) -> u64 {
+        use std::io::Seek;
+        self.check(line, |file| file.write_waiting());
+        self.buffer.clear();
+        (self.used, self.at_end) = (0, false);
+        self.check(line, |file| match &mut file.raw {
+            Raw::File(file) => file.seek(place),
+            _ => Err(std::io::Error::other("underlying stream is not seekable")),
+        })
+    }
+}
+
+/// Reads a line for `input` and `readline`, with its end.
+fn file_line(number: i64, line: i64) -> Vec<u8> {
+    let file = open_file(number, line);
+    file.start_reading(line);
+    file.take_line(line)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_file_open(
+    path: *const PyStr, mode: *const PyStr, encoding: *const PyStr, errors: *const PyStr, ends: i64, line: i64,
+) -> i64 {
+    guard(|| {
+        let (path, mode) = (text(path), text(mode));
+        let count = |wanted: &str| mode.matches(|c| wanted.contains(c)).count();
+        let known = count("+") < 2 && count("tb") < 2 && mode.chars().count() == count("rwax+tb");
+        if !known {
+            fail(line, &format!("ValueError: invalid mode: {}", quoted(mode)));
+        }
+        if count("rwax") != 1 {
+            fail(line, "ValueError: must have exactly one of create/read/write/append mode");
+        }
+        // `open` passes this encoding if it knows that the mode is binary.
+        let binary = text(encoding) == "@binary";
+        if mode.contains('b') != binary {
+            fail(line, "ValueError: the mode of a binary file must be written in the call of open(), as in open(path, 'rb')");
+        }
+        let name = text(encoding).to_lowercase().replace('_', "-");
+        if !binary && !["utf-8", "utf8", "utf-8-sig", "ascii", "us-ascii"].contains(&name.as_str()) {
+            fail(line, &format!("LookupError: only the encoding utf-8 is supported, not {}", text(encoding)));
+        }
+        let invalid = match text(errors) {
+            "strict" => Invalid::Fail,
+            "replace" => Invalid::Replace,
+            "ignore" => Invalid::Ignore,
+            other => fail(line, &format!("LookupError: unknown error handler name '{other}'")),
+        };
+        let (update, write) = (mode.contains('+'), !mode.contains('r'));
+        let mut options = std::fs::OpenOptions::new();
+        options.read(!write || update).write(write || update);
+        options.append(mode.contains('a')).truncate(mode.contains('w'));
+        options.create(mode.contains(['w', 'a'])).create_new(mode.contains('x'));
+        let raw = options.open(path).and_then(|file| {
+            // Some systems only complain about a directory later.
+            if file.metadata()?.is_dir() { Err(std::io::ErrorKind::IsADirectory.into()) } else { Ok(file) }
+        });
+        let raw = raw.unwrap_or_else(|error| {
+            let (class, code, reason) = error_class(&error);
+            match code {
+                0 => fail_system(error, &quoted(path), line),
+                _ => fail(line, &format!("{class}: [Errno {code}] {reason}: {}", quoted(path))),
+            }
+        });
+        let mut file = OpenFile {
+            raw: Raw::File(raw),
+            readable: !write || update,
+            writable: write || update,
+            buffer: Vec::new(),
+            used: 0,
+            at_end: false,
+            waiting: Vec::new(),
+            translate: ends == 0 && !binary,
+            any_end: ends < 2 && !binary,
+            line_end: if !binary && ((cfg!(windows) && ends == 0) || ends == 3) { "\r\n" } else { "\n" },
+            invalid,
+            binary,
+        };
+        if name == "utf-8-sig" {
+            const MARK: &[u8] = "\u{feff}".as_bytes();
+            if mode.contains(['w', 'x']) {
+                file.waiting.extend(MARK);
+            } else if file.readable && !mode.contains('a') {
+                file.need(MARK.len(), line);
+                file.used = if file.buffer.starts_with(MARK) { MARK.len() } else { 0 };
+            }
+        }
+        let files = open_files();
+        let place = files.iter().skip(3).position(|file| file.is_none()).map_or(files.len(), |place| place + 3);
+        if place == files.len() {
+            files.push(None);
+        }
+        files[place] = Some(file);
+        place as i64
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_read(number: i64, count: i64, line: i64) -> *const PyStr {
+    guard(|| {
+        let file = open_file(number, line);
+        file.start_reading(line);
+        if count < 0 {
+            loop {
+                let before = file.buffer.len() - file.used;
+                file.need(before + 1, line);
+                if file.buffer.len() - file.used == before {
+                    break;
+                }
+            }
+            let rest = file.take_rest();
+            return file.decode(&rest, line);
+        }
+        let mut bytes = Vec::new();
+        for _ in 0..count {
+            file.need(1, line);
+            let Some(first) = file.buffer.get(file.used) else { break };
+            let mut len = char_len(*first);
+            file.need(len, line);
+            let rest = &file.buffer[file.used..];
+            len = match std::str::from_utf8(&rest[..len.min(rest.len())]) {
+                Ok(_) => len,
+                Err(error) => error.error_len().unwrap_or(len).min(rest.len()),
+            };
+            if rest[0] == b'\r' && file.translate {
+                file.need(2, line);
+                len += (file.buffer.get(file.used + 1) == Some(&b'\n')) as usize;
+            }
+            bytes.extend_from_slice(&file.buffer[file.used..file.used + len]);
+            file.used += len;
+        }
+        file.decode(&bytes, line)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_read_data(number: i64, count: i64, line: i64) -> *const PyStr {
+    guard(|| {
+        let file = open_file(number, line);
+        file.start_reading(line);
+        let wanted = usize::try_from(count).unwrap_or(usize::MAX - file.used);
+        file.need(wanted, line);
+        let end = file.used + wanted.min(file.buffer.len() - file.used);
+        let result = new_bytes(&file.buffer[file.used..end]);
+        file.used = end;
+        result
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_line_data(number: i64, line: i64) -> *const PyStr {
+    guard(|| new_bytes(&file_line(number, line)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_file_write_data(number: i64, new: *const PyStr, line: i64) -> i64 {
+    guard(|| {
+        let file = open_file(number, line);
+        if !file.writable {
+            fail(line, "OSError: write");
+        }
+        file.write_data(raw(new), line);
+        raw(new).len() as i64
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_line(number: i64, line: i64) -> *const PyStr {
+    guard(|| {
+        let bytes = file_line(number, line);
+        open_file(number, line).decode(&bytes, line)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_file_next(object: *mut PyObject, line: i64) -> *const PyStr {
+    let classes = &*FILE_CLASSES.0.get();
+    let (_, place) = classes.iter().find(|(class, _)| *class == (*object).class).expect("the object is a file");
+    py_file_line(*attributes(object).add(*place) as i64, line)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_file_write(number: i64, new: *const PyStr, line: i64) -> i64 {
+    guard(|| {
+        let (new, count) = (text(new), (*new).chars as i64);
+        let file = open_file(number, line);
+        if !file.writable {
+            fail(line, "OSError: not writable");
+        }
+        match file.raw {
+            Raw::Errors => {
+                flush();
+                let _ = std::io::stderr().write_all(new.as_bytes());
+            }
+            Raw::Output => write(new),
+            _ => {
+                if file.line_end == "\n" {
+                    file.write_data(new.as_bytes(), line);
+                } else {
+                    file.write_data(new.replace('\n', file.line_end).as_bytes(), line);
+                }
+            }
+        }
+        count
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_flush(number: i64, line: i64) {
+    guard(|| {
+        let file = open_file(number, line);
+        match file.raw {
+            Raw::Output => flush(),
+            _ => file.check(line, |file| file.write_waiting()),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_close(number: i64, line: i64) {
+    guard(|| {
+        let Some(place) = open_files().get_mut(number as usize) else { return };
+        let Some(mut file) = place.take() else { return };
+        file.check(line, |file| file.write_waiting());
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_seek(number: i64, offset: i64, from: i64, line: i64) -> i64 {
+    guard(|| {
+        let file = open_file(number, line);
+        let place = match (from, offset) {
+            (0, 0..) => std::io::SeekFrom::Start(offset as u64),
+            (0, _) => fail(line, &format!("ValueError: negative seek position {offset}")),
+            (1, 0) => std::io::SeekFrom::Start(file.position(line)),
+            (2, 0) => std::io::SeekFrom::End(0),
+            (1 | 2, _) if file.binary => {
+                let base = if from == 1 { file.position(line) } else { file.move_to(std::io::SeekFrom::End(0), line) };
+                match base.checked_add_signed(offset) {
+                    Some(place) => std::io::SeekFrom::Start(place),
+                    None => fail(line, "OSError: [Errno 22] Invalid argument"),
+                }
+            }
+            (1, _) => fail(line, "OSError: can't do nonzero cur-relative seeks"),
+            (2, _) => fail(line, "OSError: can't do nonzero end-relative seeks"),
+            _ => fail(line, &format!("ValueError: invalid whence ({from}, should be 0, 1 or 2)")),
+        };
+        file.move_to(place, line) as i64
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_file_tell(number: i64, line: i64) -> i64 {
+    guard(|| open_file(number, line).position(line) as i64)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_file_print(new: *const PyStr, now: u8, _line: i64) {
+    write(text(new));
+    if now != 0 {
+        flush();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_class_file(class: i64, place: i64) {
+    if let Ok(place) = usize::try_from(place) {
+        (*FILE_CLASSES.0.get()).push((class as usize, place));
+    }
+}
+
+/// Closes the file of an object that is about to be freed.
+unsafe fn close_with(object: *mut PyObject) {
+    let classes = &*FILE_CLASSES.0.get();
+    if let Some((_, place)) = classes.iter().find(|(class, _)| *class == (*object).class) {
+        let number = *attributes(object).add(*place) as i64;
+        if number > 2 {
+            if let Some(mut file) = open_files()[number as usize].take() {
+                let _ = file.write_waiting();
+            }
+        }
+    }
+}
+
+// ---- os ----
+
+#[no_mangle]
+pub unsafe extern "C" fn py_os_is(path: *const PyStr, question: i64, _line: i64) -> u8 {
+    let found = std::fs::metadata(text(path));
+    found.is_ok_and(|found| match question {
+        0 => true,
+        1 => found.is_file(),
+        _ => found.is_dir(),
+    }) as u8
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_os_size(path: *const PyStr, line: i64) -> i64 {
+    guard(|| match std::fs::metadata(text(path)) {
+        Ok(found) => found.len() as i64,
+        Err(error) => fail_system(error, &quoted(text(path)), line),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_os_change(path: *const PyStr, action: i64, line: i64) {
+    guard(|| {
+        let path = text(path);
+        let done = match action {
+            0 => std::fs::remove_file(path),
+            1 => std::fs::create_dir(path),
+            _ => std::fs::remove_dir(path),
+        };
+        done.unwrap_or_else(|error| fail_system(error, &quoted(path), line))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_os_rename(from: *const PyStr, to: *const PyStr, replace: u8, line: i64) {
+    guard(|| {
+        let (from, to) = (text(from), text(to));
+        let paths = format!("{} -> {}", quoted(from), quoted(to));
+        if cfg!(windows) && replace == 0 && std::fs::symlink_metadata(to).is_ok() && std::fs::symlink_metadata(from).is_ok() {
+            // ERROR_ALREADY_EXISTS
+            fail_system(std::io::Error::from_raw_os_error(183), &paths, line);
+        }
+        std::fs::rename(from, to).unwrap_or_else(|error| fail_system(error, &paths, line))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_os_list(path: *const PyStr, line: i64) -> *mut PyList {
+    guard(|| {
+        let path = text(path);
+        let names: std::io::Result<Vec<String>> = std::fs::read_dir(path)
+            .and_then(|all| all.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned())).collect());
+        match names {
+            Ok(names) => str_list(names.iter().map(String::as_str)),
+            Err(error) => fail_system(error, &quoted(path), line),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn py_os_folder(line: i64) -> *const PyStr {
+    guard(|| match std::env::current_dir() {
+        Ok(path) => new_str(&path.to_string_lossy()),
+        Err(error) => fail_system(error, "'.'", line),
+    })
+}
+
+/// The value of an environment variable. Some names are not allowed.
+fn variable(name: &str) -> Option<std::ffi::OsString> {
+    if name.is_empty() || name.contains(['=', '\0']) { None } else { std::env::var_os(name) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_os_has_variable(name: *const PyStr, _line: i64) -> u8 {
+    variable(text(name)).is_some() as u8
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_os_variable(name: *const PyStr, _line: i64) -> *const PyStr {
+    new_str(&variable(text(name)).unwrap_or_default().to_string_lossy())
+}

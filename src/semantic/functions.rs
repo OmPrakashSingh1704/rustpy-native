@@ -21,6 +21,8 @@ pub(super) enum CallableKey {
     Class(String),
     /// `Class.method`, also of builtin types.
     Method { class: String, name: String },
+    /// Reading `Class.name`, as a function without parameters.
+    Variable { class: String, name: String },
     /// `object.method`, by where it is in the program.
     Bound { name: String, instance: usize, pos: Pos },
 }
@@ -40,13 +42,18 @@ const MAX_NESTING: usize = 4;
 const MAX_INSTANCES: usize = 20_000;
 
 /// Builtins that only work when they are called by name.
-const NOT_VALUES: &[&str] = &["range", "enumerate", "zip", "map", "filter", "reversed", "isinstance", "super"];
+const NOT_VALUES: &[&str] = &["range", "enumerate", "zip", "map", "filter", "reversed", "isinstance", "super", "iter", "next", "type", "issubclass"];
 
-const BUILTIN_TYPES: &[&str] = &["str", "list", "dict", "tuple", "int", "float", "bool"];
+const BUILTIN_TYPES: &[&str] = &["str", "list", "dict", "set", "tuple", "int", "float", "bool", "bytes", "complex"];
 
 const LIST_METHODS: &[&str] =
     &["append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse", "sort"];
 const DICT_METHODS: &[&str] = &["clear", "copy", "get", "pop", "setdefault", "update"];
+const SET_METHODS: &[&str] = &[
+    "add", "clear", "copy", "difference", "difference_update", "discard", "intersection", "intersection_update",
+    "isdisjoint", "issubset", "issuperset", "pop", "remove", "symmetric_difference", "symmetric_difference_update",
+    "union", "update",
+];
 const STR_METHODS: &[&str] = &[
     "capitalize", "casefold", "center", "count", "endswith", "find", "index", "isalnum", "isalpha", "isascii", "isdecimal",
     "isdigit", "islower", "isnumeric", "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip",
@@ -233,7 +240,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// The name with those of the functions around it, as Python prints it.
-    fn qualified(&self, key: &str) -> String {
+    pub(super) fn qualified(&self, key: &str) -> String {
         match self.functions.get(key).map(|source| source.parent.as_str()) {
             None | Some("") => label(key).to_string(),
             Some(parent) => format!("{}.<locals>.{}", self.qualified(parent), label(key)),
@@ -273,17 +280,23 @@ impl<'a> Analyzer<'a> {
         Ok(self.value(id, values, pos))
     }
 
-    /// Types a nested or decorated `def`, or one whose name is a variable.
-    pub(super) fn definition(&mut self, cx: &mut Context, def: &ast::FunctionDef, pos: Pos) -> Result<Stmt> {
+    /// What decorators return for a function.
+    pub(super) fn decorated(&mut self, cx: &mut Context, all: &[ast::Expr], key: &str, pos: Pos) -> Result<Expr> {
         let mut decorators = Vec::new();
-        for decorator in &def.decorators {
+        for decorator in all {
             decorators.push(self.expr(cx, decorator)?);
         }
-        let mut value = self.function_value(cx, &scopes::nested_key(&def.name, pos), pos)?;
+        let mut value = self.function_value(cx, key, pos)?;
         for decorator in decorators.into_iter().rev() {
             let at = decorator.pos;
             value = self.call_value(cx, decorator, Given::plain(vec![value]), at)?;
         }
+        Ok(value)
+    }
+
+    /// Types a nested or decorated `def`, or one whose name is a variable.
+    pub(super) fn definition(&mut self, cx: &mut Context, def: &ast::FunctionDef, pos: Pos) -> Result<Stmt> {
+        let mut value = self.decorated(cx, &def.decorators, &scopes::nested_key(&def.name, pos), pos)?;
         Ok(Stmt::Assign { var: self.assign_value(cx, &def.name, &mut value, pos)?, value })
     }
 
@@ -300,21 +313,39 @@ impl<'a> Analyzer<'a> {
             false => err(pos, format!("'{name}' is used before it is defined")),
         };
         if let Some(class) = self.class_named(cx, name) {
-            early(cx.defined.contains(name))?;
-            let module = if self.classes[class.0.id].pos.line == 0 { "" } else { "__main__." };
-            let id = self.callable(CallableKey::Class(name.into()), name, format!("class '{module}{name}'"));
-            return Ok(Some(self.value(id, Vec::new(), pos)));
+            early(cx.defined.contains(&class.0.name) || self.classes[class.0.id].pos.line == 0)?;
+            return Ok(Some(self.class_value(class, pos)));
         }
+        // In the body of a class, a method can have another name.
+        let name = &cx.scoped(name).to_string();
         if self.functions.contains_key(name) {
             early(cx.defined.contains(name))?;
             return self.function_value(cx, name, pos).map(Some);
         }
-        if (BUILTINS.contains(&name) || SEQUENCE_BUILTINS.contains(&name)) && !NOT_VALUES.contains(&name) {
-            let kind = if BUILTIN_TYPES.contains(&name) { format!("class '{name}'") } else { format!("built-in function {name}") };
+        if (BUILTINS.contains(&name.as_str()) || SEQUENCE_BUILTINS.contains(&name.as_str())) && !NOT_VALUES.contains(&name.as_str()) {
+            let kind = if BUILTIN_TYPES.contains(&name.as_str()) { format!("class '{name}'") } else { format!("built-in function {name}") };
             let id = self.callable(CallableKey::Builtin(name.into()), name, kind);
             return Ok(Some(self.value(id, Vec::new(), pos)));
         }
         Ok(None)
+    }
+
+    /// A class as a function that creates objects.
+    pub(super) fn class_value(&mut self, class: Class, pos: Pos) -> Expr {
+        let data = &self.classes[class.0.id];
+        let (name, lookup) = (&class.0.name, data.lookup.clone());
+        let imported = with_module(name).contains(MODULE_MARK);
+        let module = if data.pos.line == 0 || imported { "" } else { "__main__." };
+        let id = self.callable(CallableKey::Class(lookup), classes::last_part(name), format!("class '{module}{}'", qualified(name)));
+        self.value(id, Vec::new(), pos)
+    }
+
+    /// A method of a class as a function whose first argument is the object.
+    pub(super) fn method_value(&mut self, class: Class, owner: Class, name: &str, pos: Pos) -> Expr {
+        let description = format!("function {}.{name} at", owner.0.name);
+        let class = self.classes[class.0.id].lookup.clone();
+        let id = self.callable(CallableKey::Method { class, name: name.into() }, name, description);
+        self.value(id, Vec::new(), pos)
     }
 
     /// Whether an expression names a builtin type such as `str`.
@@ -324,15 +355,10 @@ impl<'a> Analyzer<'a> {
         (!hidden && !self.functions.contains_key(name) && BUILTIN_TYPES.contains(&name.as_str())).then_some(name)
     }
 
-    /// Types `Class.method`. `None` if `object` is not a class.
-    pub(super) fn class_method(&mut self, cx: &Context, object: &ast::Expr, name: &str, pos: Pos) -> Option<Expr> {
-        let (class, description) = if let Some(class) = self.builtin_type(cx, object) {
-            (class.to_string(), format!("method '{name}' of '{class}' objects"))
-        } else {
-            let ast::ExprKind::Name(class) = &object.kind else { return None };
-            let owner = self.find_method(self.class_named(cx, class)?, name)?;
-            (class.clone(), format!("function {}.{name} at", owner.0.name))
-        };
+    /// Types a method of a builtin type, such as `str.upper`, as a value.
+    pub(super) fn builtin_method(&mut self, cx: &Context, object: &ast::Expr, name: &str, pos: Pos) -> Option<Expr> {
+        let class = self.builtin_type(cx, object)?.to_string();
+        let description = format!("method '{name}' of '{class}' objects");
         let id = self.callable(CallableKey::Method { class, name: name.into() }, name, description);
         Some(self.value(id, Vec::new(), pos))
     }
@@ -343,6 +369,7 @@ impl<'a> Analyzer<'a> {
             Type::Class(_) => &[],
             Type::List(_) => LIST_METHODS,
             Type::Dict(..) => DICT_METHODS,
+            Type::Set(_) => SET_METHODS,
             Type::Str => STR_METHODS,
             _ => return err(pos, format!("{} has no attribute '{name}'", object.ty)),
         };
@@ -353,6 +380,7 @@ impl<'a> Analyzer<'a> {
             _ if !methods.contains(&name) => return err(pos, format!("{} has no attribute '{name}'", object.ty)),
             Type::List(_) => format!("built-in method {name} of list object at"),
             Type::Dict(..) => format!("built-in method {name} of dict object at"),
+            Type::Set(_) => format!("built-in method {name} of set object at"),
             _ => format!("built-in method {name} of str object at"),
         };
         let key = CallableKey::Bound { name: name.into(), instance: cx.instance, pos };
@@ -380,8 +408,10 @@ impl<'a> Analyzer<'a> {
             CallableKey::Builtin(name) => (name, "builtin"),
             CallableKey::Class(name) => (name, "class"),
             CallableKey::Method { class, name } => (name, class.as_str()),
+            CallableKey::Variable { name, .. } => (name, "variable"),
             CallableKey::Bound { name, .. } => (name, "bound"),
         };
+        let kind = if let CallableKey::Variable { class, .. } = key { format!("{kind} of {class}") } else { kind.into() };
         let wrapper = format!("{name}@{kind}@{}:{}/{count}/{}", pos.line, pos.col, named.join(","));
         if self.functions.contains_key(&wrapper) {
             return wrapper;
@@ -406,6 +436,9 @@ impl<'a> Analyzer<'a> {
             CallableKey::Method { class, .. } => {
                 ast::ExprKind::MethodCall { object: Box::new(variable(class)), method: name.clone(), args, keywords }
             }
+            CallableKey::Variable { class, .. } => {
+                ast::ExprKind::Attribute { object: Box::new(variable(class)), name: name.clone() }
+            }
             _ => ast::ExprKind::Call { function: name.clone(), args, keywords },
         };
         let param = |name| ast::Param { name, kind: ParamKind::Plain, annotation: None, default: None };
@@ -413,6 +446,7 @@ impl<'a> Analyzer<'a> {
             name: name.clone(),
             params: params.into_iter().map(param).collect(),
             body: vec![ast::Stmt { kind: ast::StmtKind::Return(Some(new(call))), pos }],
+            is_async: false,
             decorators: Vec::new(),
         };
         let source = Source::new(Box::leak(Box::new(def)), pos).expect("there is nothing wrong with it");
@@ -438,8 +472,31 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Types a call of the value of an expression.
-    pub(super) fn call_value(&mut self, cx: &Context, mut callee: Expr, mut given: Given, pos: Pos) -> Result<Expr> {
+    pub(super) fn call_value(&mut self, cx: &Context, mut callee: Expr, given: Given, pos: Pos) -> Result<Expr> {
         self.soften(&mut callee);
+        if let Type::Class(_) = callee.ty {
+            return self.invoke(cx, callee, "__call__", given, 0, pos);
+        }
+        self.call_functions(cx, callee, None, given, pos)
+    }
+
+    /// Types `class.name(...)`, or without arguments `class.name`, for a value
+    /// that is one of several classes.
+    pub(super) fn call_member(&mut self, cx: &Context, class: Expr, name: &str, given: Option<Given>, pos: Pos) -> Result<Expr> {
+        let is_call = given.is_some();
+        self.call_functions(cx, class, Some((name, is_call)), given.unwrap_or(Given::plain(Vec::new())), pos)
+    }
+
+    /// Calls each function that `callee` can be. With `member`, these are
+    /// classes, of which something is called or read.
+    fn call_functions(
+        &mut self,
+        cx: &Context,
+        callee: Expr,
+        member: Option<(&str, bool)>,
+        mut given: Given,
+        pos: Pos,
+    ) -> Result<Expr> {
         let functions = match callee.ty {
             Type::Function(functions) => functions.0,
             Type::Unknown => return Ok(unknown(pos)),
@@ -452,7 +509,12 @@ impl<'a> Analyzer<'a> {
             if self.strict && !self.is_live(info.id) {
                 continue;
             }
-            let target = match self.callables[info.id].key.clone() {
+            let key = match (self.callables[info.id].key.clone(), member) {
+                (CallableKey::Class(class), Some((name, true))) => CallableKey::Method { class, name: name.into() },
+                (CallableKey::Class(class), Some((name, false))) => CallableKey::Variable { class, name: name.into() },
+                (key, _) => key,
+            };
+            let target = match key {
                 CallableKey::Source { key, parent } => {
                     let mut passed = self.match_arguments(cx, &key, &mut given, 0, pos)?;
                     let captures = self.functions[&key].captures.clone();
@@ -523,8 +585,11 @@ impl<'a> Analyzer<'a> {
                 if instance.never_returns {
                     continue;
                 }
-                self.changed |= instance.ret != ty;
-                instance.ret = ty;
+                let ty = if let Type::Optional(_) = instance.ret { ty } else { ty.some() };
+                if instance.ret != Type::None {
+                    self.changed |= instance.ret != ty;
+                    instance.ret = ty;
+                }
             }
         }
         Ok(Expr { kind: ExprKind::CallValue { callee: Box::new(callee), targets, args: given.values }, ty, pos })
@@ -585,7 +650,7 @@ impl<'a> Analyzer<'a> {
                     functions(*value, out);
                 }
                 Type::Tuple(items) => items.iter().for_each(|item| functions(*item, out)),
-                _ => {}
+                _ => ty.parts().into_iter().flatten().for_each(|(ty, _)| functions(ty, out)),
             }
         }
         if self.instances.len() > MAX_INSTANCES {
@@ -690,7 +755,8 @@ impl<'a> Analyzer<'a> {
             if name == "get" && self.builtin_type(cx, object).is_none() {
                 // `max(d, key=d.get)` is common, but get() without a default
                 // may return None. All keys should be there, so index instead.
-                let object = self.expr(cx, object)?;
+                let mut object = self.expr(cx, object)?;
+                self.some_object(&mut object, name);
                 if let Type::Dict(..) = object.ty {
                     return self.bound_method(cx, object, "__getitem__", key.pos);
                 }
@@ -764,17 +830,17 @@ impl<'a> Analyzer<'a> {
 
     /// Reports nested functions that were not checked, because nothing calls
     /// them although the function around them runs.
-    pub(super) fn nested_warnings(&self) -> Vec<String> {
+    pub(super) fn nested_warnings(&self) -> Vec<(Pos, String)> {
         let runs = |key: &str| self.instances.iter().any(|instance| instance.name == key);
         let mut unused: Vec<(&String, &Source)> = self
             .functions
             .iter()
-            .filter(|(key, source)| key.contains('@') && (source.parent.is_empty() || runs(&source.parent)) && !runs(key))
+            .filter(|(key, source)| key.contains('@') && source.class.is_none() && (source.parent.is_empty() || runs(&source.parent)) && !runs(key))
             .collect();
         unused.sort_by_key(|(_, source)| (source.pos.line, source.pos.col));
         let describe = |(key, source): (&String, &Source)| {
             let what = if label(key) == "<lambda>" { "this lambda".into() } else { format!("function '{}'", label(key)) };
-            format!("line {}: {what} is never called, so it was not type-checked or compiled", source.pos.line)
+            (source.pos, format!("{what} is never called, so it was not type-checked or compiled"))
         };
         unused.into_iter().map(describe).collect()
     }

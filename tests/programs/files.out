@@ -1,0 +1,41 @@
+23 rustpy_test_files/notes.txt w False
+True
+"first line\nsecond line\nthird\ngrün ✓\nprinted-1-2.5!\n\n[1, 2] {'a': 1}\n" 68 True
+1 first line
+2 second line
+3 third
+4 grün ✓
+5 printed-1-2.5!
+6 
+7 [1, 2] {'a': 1}
+skipped 'first line\n'
+'third\n' 'grün ✓\n'
+['printed-1-2.5!\n', '\n', "[1, 2] {'a': 1}\n"] '' ''
+['first line', 'second line'] 7 True
+{0: 11, 1: 12, 2: 6, 3: 7, 4: 15, 5: 1, 6: 16}
+[True, True, True, True, True, True, True]
+["a': 1}", 'appended']
+first  li 8 0 first True ''
+FIRST line True True
+one
+two
+
+['a\n', 'b\n', 'c\n', 'd'] ['a\r\n', 'b\r', 'c\n', 'd'] ['a\r\n', 'b\rc\n', 'd']
+6 'x\ny'
+mark 5
+1: a
+2: b
+340000 True
+missing: [Errno 2
+missing: [WinError 2
+value: must have exactly one of create/read/write/append mode
+system: not writable
+value: I/O operation on closed file.
+fine
+False True True False
+['a', 'notes.txt.old']
+False
+c.txt a/b ('', 'x') ('/', 'x')
+('dir.d/file.tar', '.gz') ('.bashrc', '') ('dir.d/file', '') ('..a', '.b')
+False /b a/b b
+default True 1

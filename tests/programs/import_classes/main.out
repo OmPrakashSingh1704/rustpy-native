@@ -1,0 +1,8 @@
+d4blue 4 f4red swims 0 ['Dog', 'Fish']
+Dog m4red q Animal
+1 ['b4', 'red'] Big Animal
+<class '__main__.Dog'> <class 'zoo.base.Animal'> <class 'zoo.base.Animal.Big'> <class '__main__.Outer.Inner'>
+<__main__.Outer.Inner object a <zoo.base.Animal object at 0x0 <zoo.base.Animal.Big object at 0x0
+Deep deep
+<class '__main__.Outer.Err'>
+<class 'zoo.base.Animal.Tag.Deep'>

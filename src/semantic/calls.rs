@@ -74,10 +74,10 @@ impl Given {
 /// Whether a default is evaluated the same way every time.
 pub(super) fn is_constant(expr: &ast::Expr) -> bool {
     match &expr.kind {
-        ast::ExprKind::Integer(_) | ast::ExprKind::Float(_) | ast::ExprKind::Str(_) | ast::ExprKind::Bool(_)
+        ast::ExprKind::Integer(_) | ast::ExprKind::BigInteger(_) | ast::ExprKind::Float(_) | ast::ExprKind::Imaginary(_) | ast::ExprKind::Str(_) | ast::ExprKind::Bytes(_) | ast::ExprKind::Bool(_)
         | ast::ExprKind::None => true,
         ast::ExprKind::Unary { op: UnaryOp::Neg, operand } => {
-            matches!(operand.kind, ast::ExprKind::Integer(_) | ast::ExprKind::Float(_))
+            matches!(operand.kind, ast::ExprKind::Integer(_) | ast::ExprKind::BigInteger(_) | ast::ExprKind::Float(_) | ast::ExprKind::Imaginary(_))
         }
         ast::ExprKind::Tuple(items) => items.iter().all(is_constant),
         _ => false,
@@ -106,6 +106,7 @@ pub(super) fn known(condition: &Expr) -> Option<bool> {
         };
         match value.ty {
             Type::Class(_) | Type::Function(_) | Type::Unknown => None,
+            Type::Optional(_) => None,
             ty => is_loaded(value).then_some(ty == Type::None),
         }
     };
@@ -120,7 +121,11 @@ pub(super) fn known(condition: &Expr) -> Option<bool> {
             _ => None,
         },
         ExprKind::IsInstance { object, otherwise, .. } if is_loaded(object) => {
-            (!matches!(object.ty, Type::Class(_) | Type::Unknown)).then_some(*otherwise)
+            match object.ty {
+                Type::Class(_) | Type::Unknown => None,
+                Type::Optional(_) if *otherwise => None,
+                _ => Some(*otherwise),
+            }
         }
         ExprKind::Compare { first, rest } => {
             let [(op, right)] = &rest[..] else { return None };
@@ -364,7 +369,7 @@ impl<'a> Analyzer<'a> {
     ) -> Result<Vec<Passed>> {
         let (def, function) = (self.functions[key].def, label(key));
         // The object of a method is not counted.
-        let hidden = if skip == 0 { function.contains('.') as usize } else { 0 };
+        let hidden = if skip == 0 { self.functions[key].bound as usize } else { 0 };
         let count = |got: usize| {
             let plain = |p: &&ast::Param| matches!(p.kind, ParamKind::Plain | ParamKind::PositionalOnly);
             let all = def.params.iter().skip(skip).filter(plain);
@@ -398,9 +403,6 @@ impl<'a> Analyzer<'a> {
                         return err(list.pos, message);
                     }
                     let items: Vec<usize> = positional.by_ref().collect();
-                    if items.len() > MAX_TUPLE {
-                        return err(pos, format!("'*{}' can get at most {MAX_TUPLE} arguments", param.name));
-                    }
                     passed.push(Passed::Tuple(items));
                     continue;
                 }

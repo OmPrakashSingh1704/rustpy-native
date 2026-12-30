@@ -1,0 +1,9 @@
+(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 'x', None, 2.5) 20 x 2.5 (None, 2.5)
+(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 'x', None, 2.5, 1, 2) False True
+5 171 18 True
+False True False True False True
+True False False True
+a {(1.0, True): 5}
+(19, True)
+1 [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] 18
+[(1, None), (2, None)] True True

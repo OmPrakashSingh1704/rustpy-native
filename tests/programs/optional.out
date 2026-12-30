@@ -1,0 +1,33 @@
+2 None
+2
+True True False True None
+0 0 0
+1 odd
+2 1 2
+3 odd
+1 None 1 None {'b': 0}
+found 0
+7 8
+None 1.5 True None
+one None ['one', 'two', None]
+{1: [1, 2, 3]} None
+[1, None, 3, None] 2 True True False 1
+4 [1, 0, 3, 0]
+[2.5, 1.5, None] [None, True, False] [None, 'a'] ['b', None, 'c'] [[1], None, []]
+{'k': None, 'm': None, 'n': 4} None 4 True
+(1, None, 'x', None) None True True False
+3 int 3 3 3|
+None NoneType None None None|
+4 int 4 4 4|
+best 9
+8 8 None 8
+five 10
+abc yes None
+True False True False True
+None
+{None: 1, 'a': 2} 1 2 True
+(None, 1) ('x', None)
+9 None
+True False
+[None, 5, None]
+[[None, 'X'], [None, None]]

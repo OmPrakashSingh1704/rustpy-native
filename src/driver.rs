@@ -1,7 +1,8 @@
 //! Runs the compiler's stages and links the result into an executable.
 
 use crate::error::{CompileError, Result};
-use crate::{codegen, ir, lexer, parser, runtime, semantic};
+use crate::modules::{self, Sources};
+use crate::{codegen, ir, runtime, semantic};
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
@@ -12,10 +13,15 @@ use std::sync::Mutex;
 
 /// Everything up to the IR. Also returns the analyzer's warnings.
 pub fn compile_to_ir(source: &str) -> Result<(ir::instruction::Module, Vec<String>)> {
-    let tokens = lexer::tokenize(source)?;
-    let module = parser::parse(&tokens)?;
-    let analysis = semantic::analyze(&module)?;
-    Ok((ir::lower(&analysis.program), analysis.warnings))
+    compile_files(&mut Sources::from_text("", source))
+}
+
+/// Like [`compile_to_ir`], for a program that can import files of its own.
+pub fn compile_files(sources: &mut Sources) -> Result<(ir::instruction::Module, Vec<String>)> {
+    let module = modules::load(sources)?;
+    let analysis = semantic::analyze(&module, sources.big_ints)?;
+    let warnings = analysis.warnings.into_iter().map(|(pos, text)| format!("line {}: {text}", pos.line)).collect();
+    Ok((ir::lower(&analysis.program, &sources.imported())?, warnings))
 }
 
 #[derive(Debug)]
@@ -31,7 +37,12 @@ pub enum BuildError {
 /// With `check`, the program watches its own reference counting: it fails if a
 /// string is used after it was freed, or is still alive at the end.
 pub fn build(source: &str, output: &Path, check: bool) -> std::result::Result<Vec<String>, BuildError> {
-    let (module, warnings) = compile_to_ir(source).map_err(BuildError::Source)?;
+    build_files(&mut Sources::from_text("", source), output, check)
+}
+
+/// Like [`build`], for a program that can import files of its own.
+pub fn build_files(sources: &mut Sources, output: &Path, check: bool) -> std::result::Result<Vec<String>, BuildError> {
+    let (module, warnings) = compile_files(sources).map_err(BuildError::Source)?;
     let (object, _) = codegen::compile(&module, false).map_err(|e| BuildError::Backend(e.to_string()))?;
     link(&object, output, check).map_err(BuildError::Backend)?;
     Ok(warnings)
@@ -92,7 +103,8 @@ fn runtime_library(temp: &Path, check: bool) -> std::result::Result<PathBuf, Str
         let partial = dir.join(format!("{name}.{}", std::process::id()));
         let kept = std::fs::create_dir_all(&dir)
             .and_then(|_| std::fs::copy(&library, &partial))
-            .and_then(|_| std::fs::rename(&partial, &path));
+            // Another process may use the file that it has made in the meantime.
+            .and_then(|_| if path.exists() { Err(std::io::ErrorKind::AlreadyExists.into()) } else { std::fs::rename(&partial, &path) });
         if kept.is_err() {
             let _ = std::fs::remove_file(&partial);
         }

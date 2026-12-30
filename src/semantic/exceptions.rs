@@ -12,6 +12,7 @@ const CLASSES: &[(&str, Option<&str>)] = &[
     ("BaseException", None),
     ("SystemExit", Some("BaseException")),
     ("KeyboardInterrupt", Some("BaseException")),
+    ("GeneratorExit", Some("BaseException")),
     ("Exception", Some("BaseException")),
     ("ArithmeticError", Some("Exception")),
     ("FloatingPointError", Some("ArithmeticError")),
@@ -43,6 +44,8 @@ const CLASSES: &[(&str, Option<&str>)] = &[
     ("TypeError", Some("Exception")),
     ("ValueError", Some("Exception")),
     ("UnicodeError", Some("ValueError")),
+    ("UnicodeDecodeError", Some("UnicodeError")),
+    ("UnicodeEncodeError", Some("UnicodeError")),
 ];
 
 /// What `__exit__` gets as its first argument. No program can contain the name.
@@ -66,7 +69,7 @@ pub(super) fn hidden_name(name: &str, pos: Pos) -> String {
 }
 
 /// Whether any of the statements, or those inside them, satisfies `test`.
-fn any_statement(body: &[ast::Stmt], test: &impl Fn(&ast::Stmt) -> bool) -> bool {
+pub(super) fn any_statement(body: &[ast::Stmt], test: &impl Fn(&ast::Stmt) -> bool) -> bool {
     body.iter().any(|stmt| {
         let inner = match &stmt.kind {
             ast::StmtKind::FunctionDef(def) => any_statement(&def.body, test),
@@ -80,7 +83,18 @@ fn any_statement(body: &[ast::Stmt], test: &impl Fn(&ast::Stmt) -> bool) -> bool
 /// Whether errors can be caught anywhere in the program. If not, a runtime
 /// error can end it on the spot, and compiled code need not check for errors.
 pub(super) fn catches(module: &ast::Module) -> bool {
-    any_statement(&module.body, &|stmt| matches!(stmt.kind, ast::StmtKind::Try { .. } | ast::StmtKind::With { .. }))
+    any_statement(&module.body, &|stmt| match &stmt.kind {
+        ast::StmtKind::Try { .. } | ast::StmtKind::With { .. } => true,
+        ast::StmtKind::ClassDef(def) => is_iterated(def),
+        _ => false,
+    })
+}
+
+/// Whether loops can go through objects of a class until it raises an
+/// exception.
+fn is_iterated(def: &ast::ClassDef) -> bool {
+    let has = |name: &str| def.body.iter().any(|stmt| matches!(&stmt.kind, ast::StmtKind::FunctionDef(def) if def.name == name));
+    has("__next__") || (has("__getitem__") && !has("__iter__"))
 }
 
 /// Puts the builtin classes in front of a program that needs them.
@@ -96,13 +110,18 @@ pub(super) fn with_builtin_classes(module: &ast::Module) -> Option<ast::Module> 
     let needed = any_statement(&module.body, &|stmt| match &stmt.kind {
         ast::StmtKind::Raise { .. } | ast::StmtKind::Assert { .. } => true,
         ast::StmtKind::Try { .. } | ast::StmtKind::With { .. } => true,
-        ast::StmtKind::ClassDef(def) => def.base.as_deref().is_some_and(is_builtin),
+        ast::StmtKind::ClassDef(def) => {
+            let mut decorators = def.decorators.iter();
+            is_iterated(def)
+                || def.bases.iter().any(|(name, _)| is_builtin(name))
+                || decorators.any(|expr| mentions(expr, &is_builtin))
+        }
         ast::StmtKind::FunctionDef(def) => {
             let defaults = def.params.iter().filter_map(|param| param.default.as_ref());
             defaults.chain(&def.decorators).any(|expr| mentions(expr, &is_builtin))
         }
         _ => stmt.parts().0.into_iter().any(|expr| mentions(expr, &is_builtin)),
-    });
+    }) || generators::may_suspend(module);
     if !needed {
         return None;
     }
@@ -125,7 +144,12 @@ pub(super) fn with_builtin_classes(module: &ast::Module) -> Option<ast::Module> 
     }
     let name = |name: &str| if taken.contains(name) { format!("@{name}") } else { name.to_string() };
     let class = |(class, base): &(&str, Option<&str>)| ast::Stmt {
-        kind: ast::StmtKind::ClassDef(ast::ClassDef { name: name(class), base: base.map(name), body: Vec::new() }),
+        kind: ast::StmtKind::ClassDef(ast::ClassDef {
+            name: name(class),
+            bases: base.iter().map(|base| (name(base), Pos::default())).collect(),
+            body: Vec::new(),
+            decorators: Vec::new(),
+        }),
         pos: Pos::default(),
     };
     let mut body: Vec<_> = CLASSES.iter().chain([&(TYPE_CLASS, None)]).map(class).collect();
@@ -144,7 +168,7 @@ fn never_suppresses(body: &[ast::Stmt]) -> bool {
 }
 
 impl Analyzer<'_> {
-    fn builtin_class(&self, name: &str) -> Class {
+    pub(super) fn builtin_class(&self, name: &str) -> Class {
         let same = |known: &str| known.trim_start_matches('@') == name.trim_start_matches('@');
         let class = self.classes.iter().find(|class| class.pos.line == 0 && same(&class.info.0.name));
         class.expect("programs that need exceptions have the builtin classes").info
@@ -194,7 +218,7 @@ impl Analyzer<'_> {
             cx.flow = None;
             return Ok(Stmt::Raise(None, pos));
         };
-        let class = if let ast::ExprKind::Name(name) = &value.kind { self.class_named(cx, name) } else { None };
+        let class = self.class_ref(cx, value);
         let mut value = match class {
             Some(class) => self.construct(cx, class, &[], &[], value.pos)?,
             None => self.expr(cx, value)?,

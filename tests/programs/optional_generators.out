@@ -1,0 +1,18 @@
+skip
+None 10.0 15.0 15.0 20.0
+[None, 1, None, 3, None] [1, 3]
+got done
+[None, 1, None, 7]
+1
+2
+None a
+dict_keys(['b', 'a']) True ('b', 1)
+3 None
+[1, None] []
+{2, 4, 6} [(0, 7)] 6 True
+x hello
+(1, None) (2, 'b')
+y bye
+end
+3 None
+[1, None]

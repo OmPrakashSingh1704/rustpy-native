@@ -184,6 +184,8 @@ impl<'a> Lowering<'a> {
 
     /// Leaves the function with an owned value.
     pub(super) fn return_value(&mut self, value: Value) {
+        let ty = self.source.result();
+        let value = (self.convert(value, ty), ty);
         self.branch_held(|s| {
             s.hold(value);
             s.leave(0);
@@ -193,7 +195,7 @@ impl<'a> Lowering<'a> {
         });
         if !self.terminated() {
             self.release_variables();
-            self.terminate(Terminator::Return(value.0));
+            self.finish_function(value.0);
         }
     }
 
@@ -344,6 +346,33 @@ impl<'a> Lowering<'a> {
         // After a handler for everything, nothing leads here.
         self.pass_on(exception);
         self.current = end;
+    }
+
+    /// Evaluates something, and goes to `stop` if that raises an exception of
+    /// the class.
+    pub(super) fn catch(&mut self, class: usize, stop: BlockId, evaluate: impl FnOnce(&mut Self) -> Reg) -> Reg {
+        let failed = self.new_block();
+        self.push_frame(failed);
+        let result = evaluate(self);
+        self.unwinding.frames.pop();
+        // Blocks must follow those that define their registers.
+        let end = self.new_block();
+        self.terminate(Terminator::Jump(end));
+
+        self.current = failed;
+        let exception = self.take_raised();
+        let (value, class) = (self.load(exception), self.int(class as i64));
+        let matches = self.runtime(&rt::EXCEPTION_MATCHES, vec![value, class]);
+        let (found, other) = (self.new_block(), self.new_block());
+        self.branch(matches, found, other);
+        let owner = *self.unwinding.scopes.last().expect("the exception has a scope");
+        self.current = found;
+        self.handled(exception, stop);
+        self.unwinding.scopes.push(owner);
+        self.current = other;
+        self.pass_on(exception);
+        self.current = end;
+        result
     }
 
     pub(super) fn with_statement(

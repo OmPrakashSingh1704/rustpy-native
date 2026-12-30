@@ -1,0 +1,29 @@
+ZeroDivisionError integer division or modulo by zero
+ZeroDivisionError integer modulo by zero
+ZeroDivisionError division by zero
+ZeroDivisionError integer division or modulo by zero
+ValueError negative shift count
+ValueError negative shift count
+1
+ValueError Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit
+OverflowError int too large to convert to float
+OverflowError integer division result too large for a float
+100.0
+OverflowError int too large to convert to float
+True
+ValueError pow() 3rd argument cannot be 0
+ValueError base is not invertible for the given modulus
+OverflowError int too big to convert
+OverflowError can't convert negative int to unsigned
+OverflowError %c arg not in range(0x110000)
+ValueError chr() arg not in range(0x110000)
+OverflowError Python int too large to convert to C long
+ValueError Precision not allowed in integer format specifier
+ValueError invalid literal for int() with base 10: '12345678901234567890123x'
+OverflowError cannot convert float infinity to integer
+9543 0
+1
+[1180591620717411303424, None, 3] True [1180591620717411303424, 3]
+TypeError unsupported operand type(s) for +: 'NoneType' and 'int'
+1180591620717411303425
+4

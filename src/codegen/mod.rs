@@ -1,6 +1,6 @@
 //! Translates the IR to Cranelift IR and that to a native object file.
 
-use crate::ir::instruction::{self as ir, Arith, Bits, Instruction, Terminator, Ty};
+use crate::ir::instruction::{self as ir, Arith, Bits, Constant, Instruction, Terminator, Ty};
 use crate::parser::ast::CompareOp;
 use crate::runtime::{self as rt, RuntimeFn};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -50,11 +50,16 @@ pub fn compile(module: &ir::Module, want_clif: bool) -> Result<(Vec<u8>, String)
         // The layout of `PyStr` in the runtime: a reference count of -1, which
         // marks an immortal string, then the length, the capacity, the number of
         // characters and the contents.
+        // Big integers have a sign there instead.
+        let (contents, chars) = match text {
+            Constant::Text(text) => (text.as_bytes().to_vec(), text.chars().count()),
+            Constant::Number(digits) => (digits.iter().flat_map(|digit| digit.to_ne_bytes()).collect(), 0),
+        };
         let mut bytes = (-1i64).to_ne_bytes().to_vec();
-        bytes.extend_from_slice(&text.len().to_ne_bytes());
-        bytes.extend_from_slice(&text.len().to_ne_bytes());
-        bytes.extend_from_slice(&text.chars().count().to_ne_bytes());
-        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(&contents.len().to_ne_bytes());
+        bytes.extend_from_slice(&contents.len().to_ne_bytes());
+        bytes.extend_from_slice(&chars.to_ne_bytes());
+        bytes.extend_from_slice(&contents);
         data.push(define_data(&mut object, &format!("str.{i}"), Linkage::Local, false, Some(bytes))?);
     }
     let strings = data;
@@ -197,6 +202,10 @@ impl<'a, 'b> Translator<'a, 'b> {
             for (variable, value) in t.locals.clone().into_iter().zip(params) {
                 t.builder.def_var(variable, value);
             }
+        }
+        if !is_entry && function.is_leaf {
+            t.builder.ins().jump(blocks[0], &[]);
+        } else if !is_entry {
             let limit = t.builder.ins().load(types::I64, MemFlagsData::trusted(), limit_address, 0);
             let stack = t.builder.ins().get_stack_pointer(types::I64);
             let too_deep = t.builder.ins().icmp(IntCC::UnsignedLessThan, stack, limit);
@@ -229,6 +238,7 @@ impl<'a, 'b> Translator<'a, 'b> {
                     let value = t.get(value);
                     t.builder.ins().return_(&[value]);
                 }
+                Terminator::Yield(_) => unreachable!("replaced by `suspend::split`"),
                 Terminator::Unreachable => t.trap(),
             }
         }

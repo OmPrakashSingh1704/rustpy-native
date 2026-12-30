@@ -1,0 +1,57 @@
+open a
+a0
+a1
+close a
+after break
+open b
+b0
+close b
+ended
+ready
+caught one
+ready
+caught two
+ready
+key error
+stopped
+raised before the start
+1
+error: integer division or modulo by zero
+division
+no more
+generator raised StopIteration
+open inner
+inner0
+close inner
+outer got in
+recovered
+open inner
+close inner
+closed both
+enter m2
+exit m2 True
+['m20', 'm21']
+enter m3
+m30
+exit m3 False
+enter m2
+exit m2 False
+in the loop
+handling
+again first
+told to exit
+generator ignored GeneratorExit
+close raised 'from finally'
+generator already executing
+can't send non-None value to a just-started generator
+bottom
+level10
+level20
+level30
+from below
+too deep
+open f0
+close f0
+f00
+rest [2]
+end  StopIteration

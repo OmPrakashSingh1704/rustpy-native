@@ -1,12 +1,13 @@
 //! What compiled code can call.
 //!
-//! `rt.rs` is not part of the compiler: its source is embedded here and
+//! `rt.rs` and `library.rs` are not part of the compiler: their source is embedded here and
 //! compiled into every executable by [`crate::driver`]. The table below must
-//! match the signatures in that file.
+//! match the signatures in these files.
 
 use crate::ir::instruction::Ty::{self, *};
+use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = include_str!("rt.rs");
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"));
 
 #[derive(Debug, PartialEq)]
 pub struct RuntimeFn {
@@ -43,7 +44,10 @@ runtime! {
     FLOAT_TO_STR = "py_float_to_str"(F64) -> Ptr;
     BOOL_TO_STR = "py_bool_to_str"(Bool) -> Ptr;
     RETAIN = "py_retain"(Ptr);
+    RETAIN_OR_NONE = "py_retain_or_none"(Ptr);
     RELEASE = "py_release"(Ptr);
+    // Raises an error with a given text.
+    FAIL = "py_fail"(Ptr, I64);
     // Takes ownership of its first argument. All others borrow theirs.
     STR_APPEND = "py_str_append"(Ptr, Ptr) -> Ptr;
     // Only for strings that have one owner.
@@ -51,6 +55,62 @@ runtime! {
     // An empty string that can grow in place. The argument is a size hint.
     STR_BUFFER = "py_str_buffer"(I64) -> Ptr;
     STR_REPR = "py_str_repr"(Ptr) -> Ptr;
+    BYTES_REPR = "py_bytes_repr"(Ptr) -> Ptr;
+    BYTES_TO_TEXT = "py_bytes_to_text"(Ptr, Bool) -> Ptr;
+    BYTES_FROM_TEXT = "py_bytes_from_text"(Ptr) -> Ptr;
+    BYTES_LIST = "py_bytes_list"(Ptr) -> Ptr;
+    BYTES_TUPLE = "py_bytes_tuple"(Ptr) -> Ptr;
+    BYTES_ITEMS = "py_bytes_items"(Ptr) -> Ptr;
+    BYTES_OF_LIST = "py_bytes_of_list"(Ptr, I64) -> Ptr or error;
+    BYTES_OF_INT = "py_bytes_of_int"(I64, I64) -> Ptr or error;
+    BYTES_ZEROS = "py_bytes_zeros"(I64, I64) -> Ptr or error;
+    BYTES_INDEX = "py_bytes_index"(Ptr, I64, I64) -> I64 or error;
+    BYTES_IS_ASCII = "py_bytes_is_ascii"(Ptr) -> Bool;
+    BYTES_HEX = "py_bytes_hex"(Ptr) -> Ptr;
+    BYTES_FROM_HEX = "py_bytes_from_hex"(Ptr, I64) -> Ptr or error;
+    // (bytes, encoding, what to do with errors)
+    BYTES_DECODE = "py_bytes_decode"(Ptr, Ptr, Ptr, I64) -> Ptr or error;
+    STR_ENCODE = "py_str_encode"(Ptr, Ptr, Ptr, I64) -> Ptr or error;
+    // Big integers. They count references on their own, see `bigint.rs`.
+    BIG_RETAIN = "py_big_retain"(Ptr);
+    BIG_RELEASE = "py_big_release"(Ptr);
+    BIG_FROM_INT = "py_big_from_int"(I64) -> Ptr;
+    // The second argument says what happens if it does not fit.
+    BIG_TO_INT = "py_big_to_int"(Ptr, I64, I64) -> I64 or error;
+    BIG_TO_FLOAT = "py_big_to_float"(Ptr, I64) -> F64 or error;
+    FLOAT_TO_BIG = "py_float_to_big"(F64, I64) -> Ptr or error;
+    BIG_TO_STR = "py_big_to_str"(Ptr) -> Ptr or error;
+    STR_TO_BIG = "py_str_to_big"(Ptr, I64, I64) -> Ptr or error;
+    FORMAT_BIG = "py_format_big"(Ptr, Ptr, I64) -> Ptr or error;
+    BIG_ADD = "py_big_add"(Ptr, Ptr) -> Ptr;
+    BIG_SUB = "py_big_sub"(Ptr, Ptr) -> Ptr;
+    BIG_MUL = "py_big_mul"(Ptr, Ptr) -> Ptr;
+    // The third argument is the operator.
+    BIG_OP = "py_big_op"(Ptr, Ptr, I64, I64) -> Ptr or error;
+    BIG_DIV = "py_big_div"(Ptr, Ptr, I64) -> F64 or error;
+    BIG_NEG = "py_big_neg"(Ptr) -> Ptr;
+    BIG_ABS = "py_big_abs"(Ptr) -> Ptr;
+    BIG_COMPARE = "py_big_compare"(Ptr, Ptr) -> I64;
+    BIG_INT_COMPARE = "py_big_int_compare"(Ptr, I64) -> I64;
+    BIG_FLOAT_COMPARE = "py_big_float_compare"(Ptr, F64, I64) -> Bool;
+    BIG_POW_MOD = "py_big_pow_mod"(Ptr, Ptr, Ptr, I64) -> Ptr or error;
+    // The bits needed, or those that are 1.
+    BIG_BITS = "py_big_bits"(Ptr, Bool) -> I64;
+    BIG_TO_BYTES = "py_big_to_bytes"(Ptr, I64, Ptr, Bool, I64) -> Ptr or error;
+    BIG_FROM_BYTES = "py_big_from_bytes"(Ptr, Ptr, Bool, I64) -> Ptr or error;
+    COMPLEX_NEW = "py_complex_new"(F64, F64) -> Ptr;
+    // The second argument says which part.
+    COMPLEX_PART = "py_complex_part"(Ptr, I64, I64) -> F64 or error;
+    // The third argument is the operator.
+    COMPLEX_OP = "py_complex_op"(Ptr, Ptr, I64, I64) -> Ptr or error;
+    COMPLEX_NEG = "py_complex_neg"(Ptr, Bool) -> Ptr;
+    COMPLEX_TRUTHY = "py_complex_truthy"(Ptr) -> Bool;
+    STR_TO_COMPLEX = "py_str_to_complex"(Ptr, I64) -> Ptr or error;
+    FORMAT_COMPLEX = "py_format_complex"(Ptr, Ptr, I64) -> Ptr or error;
+    LIST_SUM_COMPLEX = "py_list_sum_complex"(Ptr, I64) -> Ptr or error;
+    // Two values, each after its kind.
+    KINDS_EQUAL = "py_kinds_equal"(I64, I64, I64, I64) -> Bool;
+    LIST_SUM_BIG = "py_list_sum_big"(Ptr, I64) -> Ptr or error;
     // The second argument is the format.
     FORMAT_INT = "py_format_int"(I64, Ptr, I64) -> Ptr or error;
     FORMAT_FLOAT = "py_format_float"(F64, Ptr, I64) -> Ptr or error;
@@ -132,7 +192,7 @@ runtime! {
     STR_SPLIT_ON = "py_str_split_on"(Ptr, Ptr, I64, Bool, I64) -> Ptr or error;
     STR_LINES = "py_str_lines"(Ptr, Bool) -> Ptr;
     STR_PARTITION = "py_str_partition"(Ptr, Ptr, Bool, I64) -> Ptr or error;
-    STR_JOIN = "py_str_join"(Ptr, Ptr) -> Ptr;
+    STR_JOIN = "py_str_join"(Ptr, Ptr, I64) -> Ptr or error;
     STR_REPLACE = "py_str_replace"(Ptr, Ptr, Ptr, I64) -> Ptr;
     STR_REMOVE = "py_str_remove"(Ptr, Ptr, Bool) -> Ptr;
     STR_STARTS_WITH = "py_str_starts_with"(Ptr, Ptr) -> Bool;
@@ -159,9 +219,13 @@ runtime! {
     LIST_COPY = "py_list_copy"(Ptr) -> Ptr;
     LIST_DELETE = "py_list_delete"(Ptr, I64, I64) or error;
     LIST_SUM_INT = "py_list_sum_int"(Ptr, I64) -> I64 or error;
-    LIST_SUM_FLOAT = "py_list_sum_float"(Ptr) -> F64;
+    LIST_SUM_FLOAT = "py_list_sum_float"(Ptr, I64) -> F64 or error;
     LIST_EXTREME = "py_list_extreme"(Ptr, Bool, I64) -> I64 or error;
-    // Dict keys and values are passed like list items. The first argument
+    // The first argument is the kind of the value.
+    HASH = "py_hash"(I64, I64) -> I64 or error;
+    // Dict keys and values are passed like list items. Looking for a key that is
+    // an object can call methods of the program, and fail, see
+    // `Lowering::check_key`. The first argument
     // holds the kinds of both, see `dict_kind` in the lowering.
     DICT_NEW = "py_dict_new"(I64, I64) -> Ptr;
     DICT_RELEASE = "py_dict_release"(Ptr);
@@ -185,20 +249,43 @@ runtime! {
     DICT_VALUES = "py_dict_values"(Ptr) -> Ptr;
     DICT_TO_STR = "py_dict_to_str"(Ptr) -> Ptr or error;
     DICT_PRINT = "py_dict_print"(Ptr) or error;
+    // Set items are passed like list items. The numbers after the operands say
+    // what to do, see the functions.
+    SET_NEW = "py_set_new"(Ptr, I64) -> Ptr;
+    SET_RELEASE = "py_set_release"(Ptr);
+    SET_ADD = "py_set_add"(Ptr, I64);
+    SET_DISCARD = "py_set_discard"(Ptr, I64);
+    SET_REMOVE = "py_set_remove"(Ptr, I64, I64) or error;
+    SET_POP = "py_set_pop"(Ptr, I64) -> I64 or error;
+    SET_CLEAR = "py_set_clear"(Ptr);
+    SET_COPY = "py_set_copy"(Ptr) -> Ptr;
+    SET_CONTAINS = "py_set_contains"(Ptr, I64) -> Bool;
+    SET_NEXT = "py_set_next"(Ptr, I64, I64, I64) -> I64 or error;
+    SET_ENTRY = "py_set_entry"(Ptr, I64) -> I64;
+    SET_ITEMS = "py_set_items"(Ptr) -> Ptr;
+    SET_UPDATE = "py_set_update"(Ptr, Ptr, I64);
+    SET_COMBINE = "py_set_combine"(Ptr, Ptr, I64) -> Ptr;
+    SET_COMPARE = "py_set_compare"(Ptr, Ptr, I64) -> Bool;
+    SET_TO_STR = "py_set_to_str"(Ptr) -> Ptr or error;
+    SET_PRINT = "py_set_print"(Ptr) or error;
     // The first argument holds the kinds of the items, see `tuple_kind` in the
     // lowering; the second is their number. The items must be stored at once.
-    TUPLE_NEW = "py_tuple_new"(I64, I64) -> Ptr;
+    TUPLE_NEW = "py_tuple_new"(Ptr, I64) -> Ptr;
     TUPLE_RELEASE = "py_tuple_release"(Ptr);
     TUPLE_EQUAL = "py_tuple_equal"(Ptr, Ptr) -> Bool or error;
     TUPLE_COMPARE = "py_tuple_compare"(Ptr, Ptr, I64, I64) -> Bool or error;
-    TUPLE_INDEX = "py_tuple_index"(Ptr, I64, I64) -> I64 or error;
-    TUPLE_TO_LIST = "py_tuple_to_list"(Ptr) -> Ptr;
+    // The number before the line is the kind of the results.
+    TUPLE_INDEX = "py_tuple_index"(Ptr, I64, I64, I64) -> I64 or error;
+    TUPLE_TO_LIST = "py_tuple_to_list"(Ptr, I64, I64) -> Ptr or error;
     TUPLE_TO_STR = "py_tuple_to_str"(Ptr) -> Ptr or error;
     TUPLE_PRINT = "py_tuple_print"(Ptr) or error;
-    // Describe a class: number, name, number of the base class or -1. Then the
+    // Describe a class: number and name. Then the numbers of all classes it
+    // derives from, in order, what is special about it (see the function), the
     // kind of each attribute, and the methods of `HOOKS` with the class
     // that a second operand must have. This happens before anything else runs.
-    CLASS_DEFINE = "py_class_define"(I64, Ptr, I64);
+    CLASS_DEFINE = "py_class_define"(I64, Ptr);
+    CLASS_BASE = "py_class_base"(I64, I64);
+    CLASS_FLAGS = "py_class_flags"(I64, I64);
     CLASS_FIELD = "py_class_field"(I64, I64);
     CLASS_HOOK = "py_class_hook"(I64, I64, Ptr, I64);
     // Functions that are used as values are described like classes, with
@@ -240,6 +327,49 @@ runtime! {
     EXCEPTION_MATCHES = "py_exception_matches"(Ptr, I64) -> Bool;
     // The second argument is the number of the class for types.
     EXCEPTION_TYPE = "py_exception_type"(Ptr, I64) -> Ptr;
+    // Generators and coroutines: the function that runs the body, how it is
+    // printed, the number of places for variables, the kinds of what it yields,
+    // is sent and returns, and whether it is a coroutine.
+    GENERATOR_NEW = "py_generator_new"(I64, Ptr, I64, I64, I64, I64, Bool) -> Ptr;
+    GENERATOR_RELEASE = "py_generator_release"(Ptr);
+    // These run the body up to the next `yield`, and return whether there was
+    // one. If the flag is set, StopIteration is raised otherwise.
+    GENERATOR_NEXT = "py_generator_next"(Ptr, Bool, I64) -> Bool or error;
+    // Takes ownership of the value.
+    GENERATOR_SEND = "py_generator_send"(Ptr, I64, I64) -> Bool or error;
+    // Takes ownership of the exception.
+    GENERATOR_THROW = "py_generator_throw"(Ptr, Ptr, I64) -> Bool or error;
+    GENERATOR_CLOSE = "py_generator_close"(Ptr, I64) or error;
+    // What was sent, for the generator itself. The flag says whether nothing
+    // is an answer too.
+    GENERATOR_SENT = "py_generator_sent"(Ptr, Bool, I64) -> I64 or error;
+    GENERATOR_DROP_SENT = "py_generator_drop_sent"(Ptr);
+    // The body ends with the pending exception.
+    GENERATOR_FAILED = "py_generator_failed"(Ptr);
+    // Runs the second generator on behalf of the first one, for `yield from`
+    // and `await`. The flag says whether it must have a result.
+    GENERATOR_DELEGATE = "py_generator_delegate"(Ptr, Ptr, Bool, I64) -> Bool or error;
+    GENERATOR_TYPE_NAME = "py_generator_type_name"(Ptr) -> Ptr;
+    // The second argument is the kind of the value.
+    VALUE_REPR = "py_value_repr"(Ptr, I64) -> Ptr or error;
+    // The coroutine that calls this waits for a task. Returns whether it is not
+    // done yet.
+    TASK_AWAIT = "py_task_await"(Ptr, Ptr, I64) -> Bool or error;
+    TASK_RELEASE = "py_task_release"(Ptr);
+    TASK_DONE = "py_task_done"(Ptr) -> Bool;
+    TASK_RESULT = "py_task_result"(Ptr, I64) -> I64 or error;
+    ASYNC_RUN = "py_async_run"(Ptr, I64) -> I64 or error;
+    ASYNC_START = "py_async_start"(Ptr, I64) -> Ptr or error;
+    ASYNC_SLEEP = "py_async_sleep"(F64) -> Ptr;
+    ASYNC_GATHER = "py_async_gather"(Ptr, I64) -> Ptr or error;
+    // The number and the name of an imported file.
+    FILE_NAME = "py_file_name"(I64, Ptr);
+    // The class of files, and which attribute is the number of the file.
+    CLASS_FILE = "py_class_file"(I64, I64);
+    // The next line of a file object, or an empty string at the end.
+    FILE_NEXT = "py_file_next"(Ptr, I64) -> Ptr or error;
+    // The line of a call from the program to a library module.
+    LIBRARY_CALL = "py_library_call"(I64);
     // These six always fail.
     NOT_CALLABLE = "py_not_callable"(I64) or error;
     NO_ATTRIBUTE = "py_no_attribute"(Ptr, Ptr, I64);
@@ -247,4 +377,148 @@ runtime! {
     OVERFLOW = "py_overflow"(I64);
     UNBOUND = "py_unbound"(Ptr, Bool, I64);
     RECURSION = "py_recursion"();
+}
+
+/// The types that functions for library modules can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Nothing,
+    Int,
+    Float,
+    Truth,
+    Text,
+    /// Bytes
+    Data,
+    /// An integer of any size.
+    Big,
+    Texts,
+    Floats,
+}
+
+impl Kind {
+    pub fn to_type(self) -> Type {
+        match self {
+            Kind::Nothing => Type::None,
+            Kind::Int => Type::Int,
+            Kind::Float => Type::Float,
+            Kind::Truth => Type::Bool,
+            Kind::Text => Type::Str,
+            Kind::Data => Type::Bytes,
+            Kind::Big => Type::Big,
+            Kind::Texts => Type::Str.list(),
+            Kind::Floats => Type::Float.list(),
+        }
+    }
+}
+
+/// A function that library modules call by its name with `__` in front.
+#[derive(Debug)]
+pub struct Native {
+    pub name: &'static str,
+    pub params: &'static [Kind],
+    pub ret: Kind,
+    pub function: RuntimeFn,
+}
+
+macro_rules! natives {
+    ($($name:literal ($($param:ident),*) -> $ret:ident;)*) => {
+        pub static NATIVES: &[Native] = &[$(Native {
+            name: $name,
+            params: &[$(Kind::$param),*],
+            ret: Kind::$ret,
+            function: RuntimeFn {
+                name: concat!("py_", $name),
+                params: &[$(natives!(@machine $param),)* I64],
+                ret: natives!(@ret $ret),
+                raises: true,
+            },
+        }),*];
+    };
+    (@ret Nothing) => { None };
+    (@ret $kind:ident) => { Some(natives!(@machine $kind)) };
+    (@machine Int) => { I64 };
+    (@machine Float) => { F64 };
+    (@machine Truth) => { Bool };
+    (@machine $kind:ident) => { Ptr };
+}
+
+// Each gets the source line as an extra argument, and can fail. They are in
+// `library.rs`.
+natives! {
+    "math_acos"(Float) -> Float;
+    "math_acosh"(Float) -> Float;
+    "math_asin"(Float) -> Float;
+    "math_asinh"(Float) -> Float;
+    "math_atan"(Float) -> Float;
+    "math_atanh"(Float) -> Float;
+    "math_cbrt"(Float) -> Float;
+    "math_cos"(Float) -> Float;
+    "math_cosh"(Float) -> Float;
+    "math_exp"(Float) -> Float;
+    "math_exp2"(Float) -> Float;
+    "math_expm1"(Float) -> Float;
+    "math_fabs"(Float) -> Float;
+    "math_log"(Float) -> Float;
+    "math_log_big"(Big) -> Float;
+    "math_log2_big"(Big) -> Float;
+    "math_log10_big"(Big) -> Float;
+    "math_isqrt_big"(Big) -> Big;
+    "sys_most_digits"() -> Int;
+    "sys_set_most_digits"(Int) -> Nothing;
+    "math_log10"(Float) -> Float;
+    "math_log1p"(Float) -> Float;
+    "math_log2"(Float) -> Float;
+    "math_sin"(Float) -> Float;
+    "math_sinh"(Float) -> Float;
+    "math_sqrt"(Float) -> Float;
+    "math_tan"(Float) -> Float;
+    "math_tanh"(Float) -> Float;
+    "math_atan2"(Float, Float) -> Float;
+    "math_copysign"(Float, Float) -> Float;
+    "math_fmod"(Float, Float) -> Float;
+    "math_pow"(Float, Float) -> Float;
+    "math_norm"(Floats) -> Float;
+    "math_fsum"(Floats) -> Float;
+    "math_floor"(Float) -> Int;
+    "math_ceil"(Float) -> Int;
+    "math_trunc"(Float) -> Int;
+    "math_isqrt"(Int) -> Int;
+    "random_seed"(Int) -> Nothing;
+    "random_entropy"() -> Nothing;
+    "random_random"() -> Float;
+    "random_bits"(Int) -> Int;
+    "random_below"(Int) -> Int;
+    "time_time"() -> Float;
+    "time_time_ns"() -> Int;
+    "time_counter"() -> Float;
+    "time_counter_ns"() -> Int;
+    "time_sleep"(Float) -> Nothing;
+    "sys_argv"() -> Texts;
+    "sys_platform"() -> Text;
+    // (path, mode, encoding, what to do with errors, how to treat line ends)
+    "file_open"(Text, Text, Text, Text, Int) -> Int;
+    // (file, most characters or -1)
+    "file_read"(Int, Int) -> Text;
+    "file_line"(Int) -> Text;
+    // The same for files in binary mode.
+    "file_read_data"(Int, Int) -> Data;
+    "file_line_data"(Int) -> Data;
+    "file_write_data"(Int, Data) -> Int;
+    "file_write"(Int, Text) -> Int;
+    "file_flush"(Int) -> Nothing;
+    "file_close"(Int) -> Nothing;
+    "file_seek"(Int, Int, Int) -> Int;
+    "file_tell"(Int) -> Int;
+    // Prints to the standard output. (text, whether to flush)
+    "file_print"(Text, Truth) -> Nothing;
+    // (path, which question)
+    "os_is"(Text, Int) -> Truth;
+    "os_size"(Text) -> Int;
+    // (path, what to do)
+    "os_change"(Text, Int) -> Nothing;
+    "os_rename"(Text, Text, Truth) -> Nothing;
+    "os_list"(Text) -> Texts;
+    "os_folder"() -> Text;
+    "os_has_variable"(Text) -> Truth;
+    "os_variable"(Text) -> Text;
 }

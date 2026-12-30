@@ -47,17 +47,32 @@ pub enum StmtKind {
     Try { body: Vec<Stmt>, handlers: Vec<Handler>, else_body: Vec<Stmt>, finally_body: Vec<Stmt> },
     /// `with manager as target`. Several managers become nested statements.
     With { manager: Expr, target: Option<Expr>, body: Vec<Stmt> },
+    /// `import a.b as c, d`
+    Import(Vec<ImportedName>),
+    /// `from ..module import a, b as c`, where `level` counts the dots in front.
+    /// The only name can be `*`.
+    ImportFrom { level: usize, module: String, names: Vec<ImportedName> },
     Global(Vec<String>),
     Nonlocal(Vec<String>),
+    /// What `modules` leaves of `import asyncio`, whose functions are builtins.
+    ImportAsyncio,
     Break,
     Continue,
     Pass,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedName {
+    pub name: String,
+    pub alias: Option<String>,
+    pub pos: Pos,
+}
+
 /// `except classes as name`
 #[derive(Debug, Clone, PartialEq)]
 pub struct Handler {
-    /// The names of the classes; `None` to handle everything.
+    /// The names of the classes, which can contain dots up to the resolution of
+    /// modules; `None` to handle everything.
     pub classes: Option<Vec<(String, Pos)>>,
     pub name: Option<String>,
     pub body: Vec<Stmt>,
@@ -67,7 +82,7 @@ pub struct Handler {
 /// A type annotation such as `dict[str, int]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Annotation {
-    /// Empty for annotations of any other form.
+    /// Empty for annotations of any other form. Can contain dots.
     pub name: String,
     pub args: Vec<Annotation>,
 }
@@ -85,6 +100,7 @@ pub struct FunctionDef {
     pub name: String,
     pub params: Vec<Param>,
     pub body: Vec<Stmt>,
+    pub is_async: bool,
     /// From top to bottom; the last one is applied first.
     pub decorators: Vec<Expr>,
 }
@@ -113,9 +129,11 @@ pub enum ParamKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassDef {
     pub name: String,
-    pub base: Option<String>,
-    /// Methods, class variables, `pass` and docstrings.
+    /// The names can contain dots.
+    pub bases: Vec<(String, Pos)>,
     pub body: Vec<Stmt>,
+    /// From top to bottom, like those of functions.
+    pub decorators: Vec<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,8 +145,14 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Integer(i64),
+    /// One that does not fit in 64 bits, as hexadecimal digits.
+    BigInteger(String),
     Float(f64),
+    /// `2j`
+    Imaginary(f64),
     Str(String),
+    /// As text, see `lexer::byte_char`.
+    Bytes(String),
     Bool(bool),
     None,
     Name(String),
@@ -143,14 +167,24 @@ pub enum ExprKind {
     Call { function: String, args: Vec<Expr>, keywords: Vec<(String, Expr)> },
     /// Calls the value of an expression that is not just a name.
     CallValue { callee: Box<Expr>, args: Vec<Expr>, keywords: Vec<(String, Expr)> },
-    /// A function without a name, whose body is one `return`.
+    /// A function without a name. Its body is one `return`, or for a generator
+    /// expression, the loops with one `yield`.
     Lambda(Box<FunctionDef>),
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     FString(Vec<FStringPart>),
     Dict(Vec<(Expr, Expr)>),
+    Set(Vec<Expr>),
+    /// A set with the items of a list, which is a comprehension.
+    SetOf(Box<Expr>),
     /// `[element for ...]`, or `{element: value for ...}` if there is a value.
     Comprehension { element: Box<Expr>, value: Option<Box<Expr>>, clauses: Vec<Clause> },
+    /// A generator expression as the only argument of a builtin that takes all
+    /// items at once. Any other is a [`Self::Lambda`] that is called.
+    Generator { element: Box<Expr>, clauses: Vec<Clause> },
+    Yield(Option<Box<Expr>>),
+    YieldFrom(Box<Expr>),
+    Await(Box<Expr>),
     Index { base: Box<Expr>, index: Box<Expr> },
     Slice { base: Box<Expr>, lower: Option<Box<Expr>>, upper: Option<Box<Expr>>, step: Option<Box<Expr>> },
     Attribute { object: Box<Expr>, name: String },
@@ -189,6 +223,8 @@ pub enum BinaryOp {
     Add,
     Sub,
     Mul,
+    /// Only for objects.
+    MatMul,
     Div,
     FloorDiv,
     Mod,
@@ -222,6 +258,7 @@ impl BinaryOp {
             BinaryOp::Add => "+",
             BinaryOp::Sub => "-",
             BinaryOp::Mul => "*",
+            BinaryOp::MatMul => "@",
             BinaryOp::Div => "/",
             BinaryOp::FloorDiv => "//",
             BinaryOp::Mod => "%",
@@ -236,6 +273,15 @@ impl BinaryOp {
 }
 
 impl Expr {
+    /// The text of a name that can contain dots, such as `Outer.Inner`.
+    pub fn dotted(&self) -> Option<String> {
+        match &self.kind {
+            ExprKind::Name(name) => Some(name.clone()),
+            ExprKind::Attribute { object, name } => Some(format!("{}.{name}", object.dotted()?)),
+            _ => None,
+        }
+    }
+
     /// The expressions directly inside this one.
     pub fn children(&self) -> Vec<&Expr> {
         fn parts<'a>(list: &'a [FStringPart], out: &mut Vec<&'a Expr>) {
@@ -246,14 +292,22 @@ impl Expr {
                 }
             }
         }
+        fn body<'a>(list: &'a [Stmt], out: &mut Vec<&'a Expr>) {
+            for stmt in list {
+                let (exprs, blocks) = stmt.parts();
+                out.extend(exprs);
+                blocks.into_iter().for_each(|block| body(block, out));
+            }
+        }
         let mut out: Vec<&Expr> = Vec::new();
         match &self.kind {
-            ExprKind::Integer(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None
+            ExprKind::Integer(_) | ExprKind::BigInteger(_) | ExprKind::Float(_) | ExprKind::Imaginary(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Bool(_) | ExprKind::None
             | ExprKind::Name(_) => {}
             ExprKind::Unary { operand: e, .. }
             | ExprKind::Attribute { object: e, .. }
             | ExprKind::Named { value: e, .. }
-            | ExprKind::Starred(e) => out.push(e),
+            | ExprKind::Starred(e) | ExprKind::YieldFrom(e) | ExprKind::Await(e) => out.push(e),
+            ExprKind::Yield(e) => out.extend(e.as_deref()),
             ExprKind::Binary { left, right, .. }
             | ExprKind::Logical { left, right, .. }
             | ExprKind::Is { left, right, .. }
@@ -272,14 +326,15 @@ impl Expr {
             }
             ExprKind::Lambda(def) => {
                 out.extend(def.params.iter().filter_map(|param| param.default.as_ref()));
-                out.extend(def.body.iter().flat_map(|stmt| stmt.parts().0));
+                body(&def.body, &mut out);
             }
             ExprKind::MethodCall { object, args, keywords, .. } | ExprKind::CallValue { callee: object, args, keywords } => {
                 out.push(object);
                 out.extend(args);
                 out.extend(keywords.iter().map(|(_, e)| e));
             }
-            ExprKind::List(items) | ExprKind::Tuple(items) | ExprKind::Chain(items) => out.extend(items),
+            ExprKind::List(items) | ExprKind::Tuple(items) | ExprKind::Chain(items) | ExprKind::Set(items) => out.extend(items),
+            ExprKind::SetOf(list) => out.push(list),
             ExprKind::FString(list) => parts(list, &mut out),
             ExprKind::Dict(items) => items.iter().for_each(|(k, v)| out.extend([k, v])),
             ExprKind::Comprehension { element, value, clauses } => {
@@ -290,6 +345,13 @@ impl Expr {
                 out.push(element);
                 out.extend(value.as_deref());
             }
+            ExprKind::Generator { element, clauses } => {
+                for clause in clauses {
+                    out.push(&clause.iterable);
+                    out.extend(&clause.conditions);
+                }
+                out.push(element);
+            }
             ExprKind::Slice { base, lower, upper, step } => {
                 out.push(base);
                 out.extend(lower.as_deref());
@@ -298,6 +360,38 @@ impl Expr {
             }
         }
         out
+    }
+
+    /// Whether the expression contains one of a kind, not counting the bodies
+    /// of functions in it.
+    pub fn has(&self, test: fn(&ExprKind) -> bool) -> bool {
+        if let ExprKind::Lambda(def) = &self.kind {
+            return def.params.iter().filter_map(|param| param.default.as_ref()).any(|default| default.has(test));
+        }
+        test(&self.kind) || self.children().into_iter().any(|child| child.has(test))
+    }
+}
+
+impl ExprKind {
+    pub fn is_yield(&self) -> bool {
+        matches!(self, ExprKind::Yield(_) | ExprKind::YieldFrom(_))
+    }
+
+    pub fn is_await(&self) -> bool {
+        matches!(self, ExprKind::Await(_))
+    }
+}
+
+impl FunctionDef {
+    /// Whether `yield` makes the function a generator.
+    pub fn yields(&self) -> bool {
+        fn block(body: &[Stmt]) -> bool {
+            body.iter().any(|stmt| {
+                let (exprs, blocks) = stmt.parts();
+                exprs.into_iter().any(|expr| expr.has(ExprKind::is_yield)) || blocks.into_iter().any(block)
+            })
+        }
+        block(&self.body)
     }
 }
 
@@ -328,7 +422,7 @@ impl Stmt {
             | StmtKind::While { condition: e, body, else_body }
             | StmtKind::For { iterable: e, body, else_body, .. } => (vec![e], vec![body, else_body]),
             StmtKind::FunctionDef(_) | StmtKind::ClassDef(_) | StmtKind::Return(None) | StmtKind::Global(_)
-            | StmtKind::Nonlocal(_)
+            | StmtKind::Nonlocal(_) | StmtKind::ImportAsyncio | StmtKind::Import(_) | StmtKind::ImportFrom { .. }
             | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => (vec![], vec![]),
         }
     }

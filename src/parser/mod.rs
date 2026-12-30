@@ -4,8 +4,9 @@
 //! tighter one, from `expression` (loosest) down to `atom`.
 
 pub mod ast;
+pub mod generators;
 
-use crate::error::{err, Pos, Result};
+use crate::error::{err, Pos, Result, LIBRARY_FILES};
 use crate::lexer::token::{Token, TokenKind};
 use ast::*;
 
@@ -13,7 +14,17 @@ use ast::*;
 const MAX_DEPTH: u32 = 100;
 
 pub fn parse(tokens: &[Token]) -> Result<Module> {
-    let mut parser = Parser { tokens, index: 0, depth: 0, loops: 0, blocks: 0, in_class: false, in_function: false };
+    let mut parser = Parser {
+        tokens,
+        index: 0,
+        depth: 0,
+        loops: 0,
+        blocks: 0,
+        classes: Vec::new(),
+        in_function: false,
+        can_yield: false,
+        in_async: false,
+    };
     let mut body = Vec::new();
     while !parser.at(&TokenKind::Eof) {
         parser.statement(&mut body)?;
@@ -29,8 +40,13 @@ struct Parser<'a> {
     loops: u32,
     /// Enclosing blocks of any kind.
     blocks: u32,
-    in_class: bool,
+    /// The names of the enclosing classes.
+    classes: Vec<String>,
     in_function: bool,
+    /// Whether the innermost function is not a lambda.
+    can_yield: bool,
+    /// Whether it is an `async` one.
+    in_async: bool,
 }
 
 impl Parser<'_> {
@@ -68,9 +84,20 @@ impl Parser<'_> {
         err(self.pos(), format!("expected {}, found {}", kind.describe(), self.kind().describe()))
     }
 
+    /// In a class, names such as `__x` belong to that class alone. In library
+    /// modules, they are functions of the runtime.
+    fn mangled(&self, name: &str) -> String {
+        match self.classes.last() {
+            Some(class) if name.starts_with("__") && !name.ends_with("__") && self.pos().file() < LIBRARY_FILES => {
+                format!("_{}{name}", class.trim_start_matches('_'))
+            }
+            _ => name.to_string(),
+        }
+    }
+
     fn identifier(&mut self) -> Result<String> {
         if let TokenKind::Identifier(name) = self.kind() {
-            let name = name.clone();
+            let name = self.mangled(name);
             self.advance();
             return Ok(name);
         }
@@ -107,9 +134,9 @@ impl Parser<'_> {
                 let (body, else_body) = self.loop_blocks()?;
                 StmtKind::For { target, iterable, body, else_body }
             }
-            TokenKind::Def => self.function(Vec::new())?,
+            TokenKind::Def | TokenKind::Async => self.function(Vec::new())?,
             TokenKind::At => self.decorated()?,
-            TokenKind::Class => self.class()?,
+            TokenKind::Class => self.class(Vec::new())?,
             TokenKind::Try => self.try_statement()?,
             TokenKind::With => {
                 self.advance();
@@ -182,6 +209,15 @@ impl Parser<'_> {
                 let message = if self.eat(&TokenKind::Comma) { Some(self.expression()?) } else { None };
                 Ok(StmtKind::Assert { condition, message })
             }
+            TokenKind::Import => {
+                self.advance();
+                let mut names = vec![self.imported_name(true)?];
+                while self.eat(&TokenKind::Comma) {
+                    names.push(self.imported_name(true)?);
+                }
+                Ok(StmtKind::Import(names))
+            }
+            TokenKind::From => self.import_from(),
             TokenKind::Global | TokenKind::Nonlocal => {
                 let is_global = self.at(&TokenKind::Global);
                 if !is_global && !self.in_function {
@@ -198,12 +234,65 @@ impl Parser<'_> {
         }
     }
 
+    /// Parses what follows `from`, which is next.
+    fn import_from(&mut self) -> Result<StmtKind> {
+        self.advance();
+        let mut level = 0;
+        while self.eat(&TokenKind::Dot) {
+            level += 1;
+        }
+        let module = if level > 0 && self.at(&TokenKind::Import) { String::new() } else { self.dotted_name()? };
+        self.expect(&TokenKind::Import)?;
+        let pos = self.pos();
+        if self.eat(&TokenKind::Star) {
+            if self.in_function || !self.classes.is_empty() {
+                return err(pos, "'import *' is only allowed at the top level");
+            }
+            let names = vec![ImportedName { name: "*".into(), alias: None, pos }];
+            return Ok(StmtKind::ImportFrom { level, module, names });
+        }
+        let brackets = self.eat(&TokenKind::LeftParen);
+        let mut names = vec![self.imported_name(false)?];
+        while self.eat(&TokenKind::Comma) {
+            if brackets && self.at(&TokenKind::RightParen) {
+                break;
+            }
+            names.push(self.imported_name(false)?);
+        }
+        if brackets {
+            self.expect(&TokenKind::RightParen)?;
+        }
+        Ok(StmtKind::ImportFrom { level, module, names })
+    }
+
+    fn imported_name(&mut self, dots: bool) -> Result<ImportedName> {
+        let pos = self.pos();
+        let name = if dots { self.dotted_name()? } else { self.identifier()? };
+        let alias = if self.eat(&TokenKind::As) { Some(self.identifier()?) } else { None };
+        Ok(ImportedName { name, alias, pos })
+    }
+
+    /// Parses `a.b.c`.
+    fn dotted_name(&mut self) -> Result<String> {
+        let mut name = self.identifier()?;
+        while self.eat(&TokenKind::Dot) {
+            name.push('.');
+            name.push_str(&self.identifier()?);
+        }
+        Ok(name)
+    }
+
     fn expression_statement(&mut self) -> Result<StmtKind> {
         let target = self.expression_list()?;
         let annotation = if self.eat(&TokenKind::Colon) {
             let annotation = self.annotation()?;
+            if matches!(self.kind(), TokenKind::Newline | TokenKind::Semicolon) {
+                // Only says something about the type, which is worked out anyway.
+                assignable(&target)?;
+                return Ok(StmtKind::Pass);
+            }
             if !self.at(&TokenKind::Equal) {
-                return err(self.pos(), "an annotated variable needs a value");
+                return err(self.pos(), format!("expected '=', found {}", self.kind().describe()));
             }
             Some(annotation)
         } else {
@@ -214,6 +303,7 @@ impl Parser<'_> {
             TokenKind::PlusEqual => Some(BinaryOp::Add),
             TokenKind::MinusEqual => Some(BinaryOp::Sub),
             TokenKind::StarEqual => Some(BinaryOp::Mul),
+            TokenKind::AtEqual => Some(BinaryOp::MatMul),
             TokenKind::SlashEqual => Some(BinaryOp::Div),
             TokenKind::DoubleSlashEqual => Some(BinaryOp::FloorDiv),
             TokenKind::PercentEqual => Some(BinaryOp::Mod),
@@ -313,7 +403,7 @@ impl Parser<'_> {
     fn single_annotation(&mut self) -> Result<Annotation> {
         self.nested(|p| {
             let name = match p.kind() {
-                TokenKind::Identifier(name) => name.clone(),
+                TokenKind::Identifier(name) => p.mangled(name),
                 TokenKind::None => "None".into(),
                 _ => {
                     p.expression()?;
@@ -323,8 +413,9 @@ impl Parser<'_> {
             p.advance();
             let mut result = Annotation { name, args: Vec::new() };
             while p.eat(&TokenKind::Dot) {
-                p.identifier()?;
-                result.name.clear();
+                let part = p.identifier()?;
+                result.name.push('.');
+                result.name.push_str(&part);
             }
             if p.eat(&TokenKind::LeftBracket) {
                 while !p.at(&TokenKind::RightBracket) {
@@ -402,9 +493,9 @@ impl Parser<'_> {
             if !self.at(&TokenKind::Colon) {
                 let wanted = self.expression()?;
                 let list = if let ExprKind::Tuple(items) = wanted.kind { items } else { vec![wanted] };
-                let class = |item: Expr| match item.kind {
-                    ExprKind::Name(name) => Ok((name, item.pos)),
-                    _ => err(item.pos, "expected the name of an exception class"),
+                let class = |item: Expr| match item.dotted() {
+                    Some(name) => Ok((name, item.pos)),
+                    None => err(item.pos, "expected the name of an exception class"),
                 };
                 classes = Some(list.into_iter().map(class).collect::<Result<_>>()?);
                 if self.eat(&TokenKind::As) {
@@ -465,27 +556,41 @@ impl Parser<'_> {
         }
     }
 
-    fn class(&mut self) -> Result<StmtKind> {
-        if self.in_class || self.in_function || self.blocks > 0 {
-            return err(self.pos(), "classes can only be defined at the top level");
+    fn class(&mut self, decorators: Vec<Expr>) -> Result<StmtKind> {
+        if self.in_function || self.blocks > self.classes.len() as u32 {
+            return err(self.pos(), "classes can only be defined at the top level or directly in a class");
         }
         self.advance();
         let name = self.identifier()?;
-        let mut base = None;
-        if self.eat(&TokenKind::LeftParen) && !self.eat(&TokenKind::RightParen) {
-            base = Some(self.identifier()?).filter(|name| name != "object");
-            if self.at(&TokenKind::Comma) {
-                return err(self.pos(), "a class can only have one base class");
+        let mut bases: Vec<(String, Pos)> = Vec::new();
+        if self.eat(&TokenKind::LeftParen) {
+            while !self.at(&TokenKind::RightParen) {
+                let base = self.expression()?;
+                if self.at(&TokenKind::Equal) {
+                    return err(base.pos, "options of classes, such as a metaclass, are not supported yet");
+                }
+                let Some(name) = base.dotted() else { return err(base.pos, "expected the name of a base class") };
+                if bases.iter().any(|(other, _)| *other == name) {
+                    return err(base.pos, format!("duplicate base class '{name}'"));
+                }
+                bases.push((name, base.pos));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
             }
             self.expect(&TokenKind::RightParen)?;
         }
-        self.in_class = true;
+        if bases.last().is_some_and(|(name, _)| name == "object") {
+            // Every class derives from it anyway.
+            bases.pop();
+        }
+        self.classes.push(name.clone());
         let body = self.block();
-        self.in_class = false;
-        Ok(StmtKind::ClassDef(ClassDef { name, base, body: body? }))
+        self.classes.pop();
+        Ok(StmtKind::ClassDef(ClassDef { name, bases, body: body?, decorators }))
     }
 
-    /// Parses decorators and the function after them.
+    /// Parses decorators and the function or class after them.
     fn decorated(&mut self) -> Result<StmtKind> {
         let mut decorators = Vec::new();
         while self.eat(&TokenKind::At) {
@@ -493,19 +598,24 @@ impl Parser<'_> {
             self.expect(&TokenKind::Newline)?;
         }
         if self.at(&TokenKind::Class) {
-            return err(self.pos(), "decorators for classes are not supported yet");
+            return self.class(decorators);
         }
-        if !self.at(&TokenKind::Def) {
-            return err(self.pos(), format!("expected a function after its decorator, found {}", self.kind().describe()));
+        if !matches!(self.kind(), TokenKind::Def | TokenKind::Async) {
+            let found = self.kind().describe();
+            return err(self.pos(), format!("expected a function or class after its decorator, found {found}"));
         }
         self.function(decorators)
     }
 
     fn function(&mut self, decorators: Vec<Expr>) -> Result<StmtKind> {
-        if !self.in_function && self.blocks > self.in_class as u32 {
+        if !self.in_function && self.blocks > self.classes.len() as u32 {
             return err(self.pos(), "functions can only be defined at the top level, in a function or directly in a class");
         }
-        self.advance();
+        let is_async = self.eat(&TokenKind::Async);
+        if is_async && matches!(self.kind(), TokenKind::For | TokenKind::With) {
+            return err(self.pos(), format!("'async {}' is not supported yet", if self.at(&TokenKind::For) { "for" } else { "with" }));
+        }
+        self.expect(&TokenKind::Def)?;
         let name = self.identifier()?;
         self.expect(&TokenKind::LeftParen)?;
         let params = self.parameters(&TokenKind::RightParen)?;
@@ -513,11 +623,11 @@ impl Parser<'_> {
         if self.eat(&TokenKind::Arrow) {
             self.annotation()?;
         }
-        let outer = (self.in_function, self.loops);
-        (self.in_function, self.loops) = (true, 0);
+        let outer = (self.in_function, self.loops, self.can_yield, self.in_async);
+        (self.in_function, self.loops, self.can_yield, self.in_async) = (true, 0, true, is_async);
         let body = self.block();
-        (self.in_function, self.loops) = outer;
-        Ok(StmtKind::FunctionDef(FunctionDef { name, params, body: body?, decorators }))
+        (self.in_function, self.loops, self.can_yield, self.in_async) = outer;
+        Ok(StmtKind::FunctionDef(FunctionDef { name, params, body: body?, is_async, decorators }))
     }
 
     /// Parses `lambda parameters: expression`.
@@ -526,9 +636,13 @@ impl Parser<'_> {
         self.advance();
         let params = self.parameters(&TokenKind::Colon)?;
         self.expect(&TokenKind::Colon)?;
-        let value = self.expression()?;
+        let outer = (self.can_yield, self.in_async);
+        (self.can_yield, self.in_async) = (false, false);
+        let value = self.expression();
+        (self.can_yield, self.in_async) = outer;
+        let value = value?;
         let body = vec![Stmt { pos: value.pos, kind: StmtKind::Return(Some(value)) }];
-        let def = FunctionDef { name: "<lambda>".into(), params, body, decorators: Vec::new() };
+        let def = FunctionDef { name: "<lambda>".into(), params, body, is_async: false, decorators: Vec::new() };
         Ok(Expr { kind: ExprKind::Lambda(Box::new(def)), pos })
     }
 
@@ -611,8 +725,11 @@ impl Parser<'_> {
 
     // ---- Expressions, loosest binding first ----
 
-    /// Parses an expression, or a tuple without parentheses.
+    /// Parses an expression, or a tuple without parentheses. Also `yield`.
     fn expression_list(&mut self) -> Result<Expr> {
+        if self.at(&TokenKind::Yield) {
+            return self.yield_expression();
+        }
         self.items(|p| p.expression())
     }
 
@@ -773,6 +890,7 @@ impl Parser<'_> {
                 TokenKind::Plus => (BinaryOp::Add, 4),
                 TokenKind::Minus => (BinaryOp::Sub, 4),
                 TokenKind::Star => (BinaryOp::Mul, 5),
+                TokenKind::At => (BinaryOp::MatMul, 5),
                 TokenKind::Slash => (BinaryOp::Div, 5),
                 TokenKind::DoubleSlash => (BinaryOp::FloorDiv, 5),
                 TokenKind::Percent => (BinaryOp::Mod, 5),
@@ -813,12 +931,16 @@ impl Parser<'_> {
     }
 
     fn postfix(&mut self) -> Result<Expr> {
+        if self.at(&TokenKind::Await) {
+            return self.await_expression();
+        }
         let mut expr = self.atom()?;
         loop {
             match self.kind() {
                 TokenKind::LeftParen => {
                     let pos = expr.pos;
-                    let (args, keywords) = self.arguments()?;
+                    let consumer = if let ExprKind::Name(name) = &expr.kind { self.takes_all_items(name) } else { false };
+                    let (args, keywords) = self.arguments(consumer)?;
                     let kind = match expr.kind {
                         ExprKind::Name(function) => ExprKind::Call { function, args, keywords },
                         _ => ExprKind::CallValue { callee: Box::new(expr), args, keywords },
@@ -840,7 +962,7 @@ impl Parser<'_> {
         if !self.at(&TokenKind::LeftParen) {
             return Ok(Expr { kind: ExprKind::Attribute { object: Box::new(object), name: method }, pos });
         }
-        let (args, keywords) = self.arguments()?;
+        let (args, keywords) = self.arguments(method == "join" && matches!(object.kind, ExprKind::Str(_)))?;
         let object = Box::new(object);
         Ok(Expr { kind: ExprKind::MethodCall { object, method, args, keywords }, pos })
     }
@@ -864,8 +986,11 @@ impl Parser<'_> {
         Ok(Expr { kind, pos })
     }
 
+    /// `consumer` is set for functions that take all items of a generator
+    /// expression at once.
     #[allow(clippy::type_complexity)]
-    fn arguments(&mut self) -> Result<(Vec<Expr>, Vec<(String, Expr)>)> {
+    fn arguments(&mut self, consumer: bool) -> Result<(Vec<Expr>, Vec<(String, Expr)>)> {
+        let start = self.pos();
         self.expect(&TokenKind::LeftParen)?;
         let mut args = Vec::new();
         let mut keywords: Vec<(String, Expr)> = Vec::new();
@@ -884,7 +1009,17 @@ impl Parser<'_> {
                 value = Expr { kind: ExprKind::Starred(Box::new(value)), pos };
             }
             if self.at(&TokenKind::For) {
-                return err(self.pos(), "generator expressions are not supported yet; use a list: [... for ...]");
+                if star {
+                    return err(self.pos(), "put parentheses around this generator expression");
+                }
+                let is_only = args.is_empty() && keywords.is_empty();
+                let clauses = self.clauses()?;
+                if !is_only || (self.at(&TokenKind::Comma) && !self.closes_after_comma()) {
+                    return err(pos, "put parentheses around this generator expression, as it is not the only argument");
+                }
+                args.push(self.generator(value, clauses, start, consumer)?);
+                self.eat(&TokenKind::Comma);
+                break;
             }
             if self.eat(&TokenKind::Equal) {
                 let ExprKind::Name(name) = value.kind else {
@@ -911,6 +1046,18 @@ impl Parser<'_> {
     fn string(&mut self) -> Result<Expr> {
         let pos = self.pos();
         let mut parts = Vec::new();
+        let mut bytes: Option<String> = None;
+        while let TokenKind::Bytes(text) = self.kind() {
+            bytes.get_or_insert_default().push_str(text);
+            self.advance();
+        }
+        let is_text = matches!(self.kind(), TokenKind::Str(_) | TokenKind::FStringStart);
+        if let Some(bytes) = bytes {
+            if is_text {
+                return err(self.pos(), "cannot mix bytes and nonbytes literals");
+            }
+            return Ok(Expr { kind: ExprKind::Bytes(bytes), pos });
+        }
         loop {
             if let TokenKind::Str(text) = self.kind() {
                 push_text(&mut parts, text);
@@ -921,6 +1068,9 @@ impl Parser<'_> {
             } else {
                 break;
             }
+        }
+        if let TokenKind::Bytes(_) = self.kind() {
+            return err(self.pos(), "cannot mix bytes and nonbytes literals");
         }
         let kind = match &mut parts[..] {
             [] => ExprKind::Str(String::new()),
@@ -976,6 +1126,7 @@ impl Parser<'_> {
             if self.at(&TokenKind::For) && items.len() == 1 {
                 let element = Box::new(items.remove(0));
                 let clauses = self.clauses()?;
+                no_yield(&element, &clauses)?;
                 self.expect(&TokenKind::RightBracket)?;
                 return Ok(Expr { kind: ExprKind::Comprehension { element, value: None, clauses }, pos });
             }
@@ -987,19 +1138,44 @@ impl Parser<'_> {
         Ok(Expr { kind: ExprKind::List(items), pos })
     }
 
+    /// Parses the rest of a set after its first item.
+    fn set_display(&mut self, first: Expr, pos: Pos) -> Result<Expr> {
+        let mut items = vec![first];
+        if self.at(&TokenKind::For) {
+            let element = Box::new(items.remove(0));
+            let clauses = self.clauses()?;
+            self.expect(&TokenKind::RightBrace)?;
+            let list = Expr { kind: ExprKind::Comprehension { element, value: None, clauses }, pos };
+            return Ok(Expr { kind: ExprKind::SetOf(Box::new(list)), pos });
+        }
+        while self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RightBrace) {
+            items.push(self.named_expression()?);
+        }
+        self.expect(&TokenKind::RightBrace)?;
+        Ok(Expr { kind: ExprKind::Set(items), pos })
+    }
+
     /// Parses `{...}`.
     fn dict_display(&mut self) -> Result<Expr> {
         let pos = self.pos();
         self.advance();
         let mut items = Vec::new();
+        let mut first = None;
         while !self.at(&TokenKind::RightBrace) {
-            let key = self.expression()?;
-            if !self.eat(&TokenKind::Colon) {
-                return err(pos, "sets are not supported yet");
+            if items.is_empty() {
+                let key = self.named_expression()?;
+                if !self.at(&TokenKind::Colon) || matches!(key.kind, ExprKind::Named { .. }) {
+                    return self.set_display(key, pos);
+                }
+                first = Some(key);
             }
+            let key = first.take().map_or_else(|| self.expression(), Ok)?;
+            self.expect(&TokenKind::Colon)?;
             let value = self.expression()?;
             if self.at(&TokenKind::For) && items.is_empty() {
                 let clauses = self.clauses()?;
+                no_yield(&key, &clauses)?;
+                no_yield(&value, &clauses)?;
                 self.expect(&TokenKind::RightBrace)?;
                 let (element, value) = (Box::new(key), Some(Box::new(value)));
                 return Ok(Expr { kind: ExprKind::Comprehension { element, value, clauses }, pos });
@@ -1017,20 +1193,30 @@ impl Parser<'_> {
         let pos = self.pos();
         let kind = match self.kind().clone() {
             TokenKind::Integer(n) => ExprKind::Integer(n),
+            TokenKind::BigInteger(digits) => ExprKind::BigInteger(digits),
             TokenKind::Float(n) => ExprKind::Float(n),
+            TokenKind::Imaginary(n) => ExprKind::Imaginary(n),
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
             TokenKind::None => ExprKind::None,
-            TokenKind::Identifier(name) => ExprKind::Name(name),
-            TokenKind::Str(_) | TokenKind::FStringStart => return self.string(),
+            TokenKind::Identifier(name) => ExprKind::Name(self.mangled(&name)),
+            TokenKind::Str(_) | TokenKind::Bytes(_) | TokenKind::FStringStart => return self.string(),
             TokenKind::LeftParen => {
                 self.advance();
                 if self.eat(&TokenKind::RightParen) {
                     return Ok(Expr { kind: ExprKind::Tuple(Vec::new()), pos });
                 }
-                let inner = self.items(|p| p.named_expression())?;
+                let mut inner = if self.at(&TokenKind::Yield) {
+                    self.yield_expression()?
+                } else {
+                    self.items(|p| p.named_expression())?
+                };
                 if self.at(&TokenKind::For) {
-                    return err(self.pos(), "generator expressions are not supported yet; use a list: [... for ...]");
+                    if matches!(inner.kind, ExprKind::Tuple(_)) && self.tokens[self.index - 1].kind != TokenKind::RightParen {
+                        return err(inner.pos, "put parentheses around the tuple");
+                    }
+                    let clauses = self.clauses()?;
+                    inner = self.generator(inner, clauses, pos, false)?;
                 }
                 self.expect(&TokenKind::RightParen)?;
                 return Ok(inner);
@@ -1044,6 +1230,16 @@ impl Parser<'_> {
         };
         self.advance();
         Ok(Expr { kind, pos })
+    }
+}
+
+/// Comprehensions are not part of the function around them in this respect.
+fn no_yield(element: &Expr, clauses: &[Clause]) -> Result<()> {
+    let inner = clauses.iter().skip(1).map(|clause| &clause.iterable);
+    let conditions = clauses.iter().flat_map(|clause| &clause.conditions);
+    match inner.chain(conditions).chain([element]).find(|expr| expr.has(ExprKind::is_yield)) {
+        Some(expr) => err(expr.pos, "'yield' cannot be used in a comprehension"),
+        None => Ok(()),
     }
 }
 

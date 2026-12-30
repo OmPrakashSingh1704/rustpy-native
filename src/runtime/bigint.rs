@@ -1,0 +1,1081 @@
+
+// ---- Integers of any size ----
+
+// A value that fits into 63 bits is not a pointer but `value * 2 + 1`. Others
+// are objects like strings: the storage holds the digits in base 2^64, starting
+// with the lowest one, and `chars` is 1 if the number is negative. None is a null
+// pointer.
+
+/// A number, without its sign, as digits in base 2^64. There are no zeros at the
+/// end.
+type Digits = Vec<u64>;
+
+struct Big<'a> {
+    negative: bool,
+    digits: std::borrow::Cow<'a, [u64]>,
+}
+
+fn small(value: i64) -> Option<u64> {
+    ((value << 1) >> 1 == value).then_some((value as u64) << 1 | 1)
+}
+
+fn is_small(word: u64) -> bool {
+    word & 1 != 0
+}
+
+unsafe fn big<'a>(word: u64) -> Big<'a> {
+    if is_small(word) {
+        let value = word as i64 >> 1;
+        let digits = if value == 0 { Vec::new() } else { vec![value.unsigned_abs()] };
+        return Big { negative: value < 0, digits: digits.into() };
+    }
+    let object = word as *const PyStr;
+    check_alive(object);
+    let digits = std::slice::from_raw_parts(bytes(object) as *const u64, (*object).len / 8);
+    Big { negative: (*object).chars != 0, digits: digits.into() }
+}
+
+/// The number if it fits into 64 bits.
+unsafe fn big_as_int(word: u64) -> Option<i64> {
+    if is_small(word) {
+        return Some(word as i64 >> 1);
+    }
+    let Big { negative, digits } = big(word);
+    if digits.len() > 1 {
+        return None;
+    }
+    let size = -(digits[0] as i128);
+    i64::try_from(if negative { size } else { -size }).ok()
+}
+
+fn trim(digits: &mut Digits) {
+    while digits.last() == Some(&0) {
+        digits.pop();
+    }
+}
+
+fn new_big(negative: bool, mut digits: Digits) -> u64 {
+    trim(&mut digits);
+    if digits.len() <= 1 {
+        let size = digits.first().map_or(0, |digit| *digit as i128);
+        let value = i64::try_from(if negative { -size } else { size }).ok();
+        if let Some(word) = value.and_then(small) {
+            return word;
+        }
+    }
+    big_object(negative, &digits)
+}
+
+fn big_object(negative: bool, digits: &[u64]) -> u64 {
+    let object = heap::allocate(digits.len() * 8);
+    unsafe {
+        std::ptr::copy_nonoverlapping(digits.as_ptr(), bytes(object) as *mut u64, digits.len());
+        ((*object).len, (*object).chars) = (digits.len() * 8, negative as usize);
+    }
+    object as u64
+}
+
+fn big_of_i128(value: i128) -> u64 {
+    if let Some(word) = i64::try_from(value).ok().and_then(small) {
+        return word;
+    }
+    let size = value.unsigned_abs();
+    let digits = [size as u64, (size >> 64) as u64];
+    big_object(value < 0, if digits[1] == 0 { &digits[..1] } else { &digits })
+}
+
+/// The number if it has less than 127 bits. Many operations are faster then.
+unsafe fn big_as_i128(word: u64) -> Option<i128> {
+    if is_small(word) {
+        return Some((word as i64 >> 1) as i128);
+    }
+    let object = word as *const PyStr;
+    check_alive(object);
+    let digits = bytes(object) as *const u64;
+    let size = match (*object).len {
+        8 => *digits as i128,
+        16 if *digits.add(1) < 1 << 62 => (*digits.add(1) as i128) << 64 | *digits as i128,
+        _ => return None,
+    };
+    Some(if (*object).chars != 0 { -size } else { size })
+}
+
+fn order_digits(a: &[u64], b: &[u64]) -> Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.iter().rev().cmp(b.iter().rev()))
+}
+
+/// `a += b << (64 * from)`, where `a` is long enough for the result.
+fn add_to(a: &mut [u64], b: &[u64], from: usize) {
+    let mut carry = false;
+    for (i, digit) in a[from..].iter_mut().enumerate() {
+        if i >= b.len() && !carry {
+            break;
+        }
+        let (sum, first) = digit.overflowing_add(b.get(i).copied().unwrap_or(0));
+        let (sum, second) = sum.overflowing_add(carry as u64);
+        (*digit, carry) = (sum, first || second);
+    }
+}
+
+/// `a -= b`, where `a` is not less than `b`.
+fn subtract_from(a: &mut [u64], b: &[u64]) {
+    let mut borrow = false;
+    for (i, digit) in a.iter_mut().enumerate() {
+        if i >= b.len() && !borrow {
+            break;
+        }
+        let (rest, first) = digit.overflowing_sub(b.get(i).copied().unwrap_or(0));
+        let (rest, second) = rest.overflowing_sub(borrow as u64);
+        (*digit, borrow) = (rest, first || second);
+    }
+}
+
+fn add_digits(a: &[u64], b: &[u64]) -> Digits {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let mut result = Vec::with_capacity(long.len() + 1);
+    result.extend_from_slice(long);
+    result.push(0);
+    add_to(&mut result, short, 0);
+    result
+}
+
+/// Below this size, the simple method is faster.
+const KARATSUBA: usize = 40;
+
+fn multiply(a: &[u64], b: &[u64]) -> Digits {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let mut result = vec![0; long.len() + short.len()];
+    if short.len() < KARATSUBA {
+        for (i, x) in short.iter().enumerate() {
+            let mut carry = 0;
+            for (y, digit) in long.iter().zip(&mut result[i..]) {
+                let sum = *x as u128 * *y as u128 + *digit as u128 + carry as u128;
+                (*digit, carry) = (sum as u64, (sum >> 64) as u64);
+            }
+            result[i + long.len()] = carry;
+        }
+    } else if short.len() * 2 <= long.len() {
+        for (i, part) in long.chunks(short.len()).enumerate() {
+            add_to(&mut result, &multiply(part, short), i * short.len());
+        }
+    } else {
+        let half = long.len().div_ceil(2);
+        let ((a, b), (c, d)) = (long.split_at(half), short.split_at(half));
+        let (low, high) = (multiply(a, c), multiply(b, d));
+        let mut middle = multiply(&add_digits(a, b), &add_digits(c, d));
+        subtract_from(&mut middle, &low);
+        subtract_from(&mut middle, &high);
+        trim(&mut middle);
+        add_to(&mut result, &low, 0);
+        add_to(&mut result, &high, 2 * half);
+        add_to(&mut result, &middle, half);
+    }
+    result
+}
+
+/// Divides in place, and returns the remainder.
+fn divide_by(digits: &mut [u64], by: u64) -> u64 {
+    let mut rest = 0;
+    for digit in digits.iter_mut().rev() {
+        let part = (rest as u128) << 64 | *digit as u128;
+        *digit = (part / by as u128) as u64;
+        rest = (part % by as u128) as u64;
+    }
+    rest
+}
+
+/// Quotient and remainder of numbers that are not negative.
+fn divide(a: &[u64], b: &[u64]) -> (Digits, Digits) {
+    if order_digits(a, b) == Ordering::Less {
+        return (Vec::new(), a.to_vec());
+    }
+    if let [by] = b {
+        let mut quotient = a.to_vec();
+        let rest = divide_by(&mut quotient, *by);
+        return (quotient, vec![rest]);
+    }
+    // Long division, as in Knuth's "The Art of Computer Programming". The
+    // divisor must have its highest bit set.
+    let shift = b[b.len() - 1].leading_zeros() as usize;
+    let (mut rest, by) = (shift_left(a, shift), shift_left(b, shift));
+    let (count, top, second) = (b.len(), by[b.len() - 1] as u128, by[b.len() - 2] as u128);
+    rest.resize(a.len() + 1, 0);
+    let mut quotient = vec![0; a.len() + 1 - count];
+    for at in (0..quotient.len()).rev() {
+        let part = (rest[at + count] as u128) << 64 | rest[at + count - 1] as u128;
+        let (mut guess, mut left) = (part / top, part % top);
+        while guess >> 64 != 0 || guess * second > (left << 64 | rest[at + count - 2] as u128) {
+            guess -= 1;
+            left += top;
+            if left >> 64 != 0 {
+                break;
+            }
+        }
+        let (mut carry, mut borrow) = (0u128, false);
+        for i in 0..=count {
+            let product = guess * by.get(i).copied().unwrap_or(0) as u128 + carry;
+            carry = product >> 64;
+            let (digit, first) = rest[at + i].overflowing_sub(product as u64);
+            let (digit, second) = digit.overflowing_sub(borrow as u64);
+            (rest[at + i], borrow) = (digit, first || second);
+        }
+        if borrow {
+            // The guess was one too large.
+            guess -= 1;
+            let mut carry = false;
+            for i in 0..=count {
+                let (sum, first) = rest[at + i].overflowing_add(by.get(i).copied().unwrap_or(0));
+                let (sum, second) = sum.overflowing_add(carry as u64);
+                (rest[at + i], carry) = (sum, first || second);
+            }
+        }
+        quotient[at] = guess as u64;
+    }
+    trim(&mut rest);
+    (quotient, shift_right(&rest, shift))
+}
+
+fn shift_left(digits: &[u64], count: usize) -> Digits {
+    let (whole, bits) = (count / 64, count % 64);
+    let mut result = vec![0; whole];
+    let mut carry = 0;
+    for digit in digits {
+        result.push(digit << bits | carry);
+        carry = if bits == 0 { 0 } else { digit >> (64 - bits) };
+    }
+    result.push(carry);
+    trim(&mut result);
+    result
+}
+
+fn shift_right(digits: &[u64], count: usize) -> Digits {
+    let (whole, bits) = (count / 64, count % 64);
+    let rest = digits.get(whole..).unwrap_or(&[]);
+    let next = |i: usize| if bits == 0 { 0 } else { rest.get(i + 1).map_or(0, |digit| digit << (64 - bits)) };
+    let mut result: Digits = rest.iter().enumerate().map(|(i, digit)| digit >> bits | next(i)).collect();
+    trim(&mut result);
+    result
+}
+
+fn bit_length(digits: &[u64]) -> usize {
+    digits.last().map_or(0, |top| digits.len() * 64 - top.leading_zeros() as usize)
+}
+
+/// Whether any of the lowest bits is set.
+fn has_low_bits(digits: &[u64], count: usize) -> bool {
+    let whole = (count / 64).min(digits.len());
+    let rest = digits.get(whole).filter(|_| count / 64 == whole).map_or(0, |digit| digit & ((1 << (count % 64)) - 1));
+    rest != 0 || digits[..whole].iter().any(|digit| *digit != 0)
+}
+
+impl Big<'_> {
+    fn is_zero(&self) -> bool {
+        self.digits.is_empty()
+    }
+
+    fn plus(&self, other: &Big, minus: bool) -> u64 {
+        let other_negative = other.negative != minus;
+        if self.negative == other_negative {
+            return new_big(self.negative, add_digits(&self.digits, &other.digits));
+        }
+        let (negative, long, short) = match order_digits(&self.digits, &other.digits) {
+            Ordering::Less => (other_negative, &other.digits, &self.digits),
+            _ => (self.negative, &self.digits, &other.digits),
+        };
+        let mut result = long.to_vec();
+        subtract_from(&mut result, short);
+        new_big(negative, result)
+    }
+
+    fn times(&self, other: &Big) -> u64 {
+        new_big(self.negative != other.negative, multiply(&self.digits, &other.digits))
+    }
+
+    /// Rounds towards minus infinity.
+    fn divided_by(&self, other: &Big) -> (u64, u64) {
+        let (mut quotient, mut rest) = divide(&self.digits, &other.digits);
+        trim(&mut rest);
+        if self.negative != other.negative && !rest.is_empty() {
+            quotient.push(0);
+            add_to(&mut quotient, &[1], 0);
+            let mut result = other.digits.to_vec();
+            subtract_from(&mut result, &rest);
+            rest = result;
+        }
+        (new_big(self.negative != other.negative, quotient), new_big(other.negative, rest))
+    }
+
+    /// The digits in two's complement, with at least `len` digits.
+    fn complement(&self, len: usize) -> Digits {
+        let mut result = self.digits.to_vec();
+        result.resize(len, 0);
+        if self.negative {
+            negate_digits(&mut result);
+        }
+        result
+    }
+
+    fn bits(&self, other: &Big, combine: fn(u64, u64) -> u64) -> u64 {
+        let len = self.digits.len().max(other.digits.len()) + 1;
+        let digits = self.complement(len).into_iter().zip(other.complement(len));
+        let mut result: Digits = digits.map(|(a, b)| combine(a, b)).collect();
+        let negative = result[len - 1] >> 63 != 0;
+        if negative {
+            negate_digits(&mut result);
+        }
+        new_big(negative, result)
+    }
+
+    /// The nearest float, or the even one of two. Infinite if it is too large.
+    fn to_float(&self) -> f64 {
+        let size = float_of(&self.digits, false, 0);
+        if self.negative { -size } else { size }
+    }
+}
+
+fn negate_digits(digits: &mut [u64]) {
+    digits.iter_mut().for_each(|digit| *digit = !*digit);
+    add_to(digits, &[1], 0);
+}
+
+/// `digits * 2 ** exponent`, rounded once. `more` says that the real number is a
+/// bit larger; there must then be at least 64 bits.
+fn float_of(digits: &[u64], more: bool, exponent: i64) -> f64 {
+    let bits = bit_length(digits);
+    if bits == 0 {
+        return 0.0;
+    }
+    // Of the highest 64 bits, the last one stands for all that follow.
+    let mut top = if bits <= 64 { digits[0] << (64 - bits) } else { shift_right(digits, bits - 64)[0] };
+    top |= (more || bits > 64 && has_low_bits(digits, bits - 64)) as u64;
+    // The number is `top * 2 ** power`.
+    let power = exponent + bits as i64 - 64;
+    // Very small numbers have fewer bits.
+    let drop = (-1074 - power).max(11);
+    if drop > 64 {
+        return 0.0;
+    }
+    let (kept, rest) = if drop == 64 { (0, top) } else { (top >> drop, top << (64 - drop)) };
+    let half = 1 << 63;
+    let kept = kept + (rest > half || rest == half && kept & 1 != 0) as u64;
+    let power = power + drop;
+    if power > 1000 {
+        return kept as f64 * 2f64.powi(971) * 2f64.powi((power - 971).min(1000) as i32);
+    }
+    if power < -1000 { kept as f64 * 2f64.powi(-500) * 2f64.powi(power as i32 + 500) } else { kept as f64 * 2f64.powi(power as i32) }
+}
+
+unsafe fn big_float(word: u64, line: i64) -> f64 {
+    if let Some(value) = big_as_int(word) {
+        return value as f64;
+    }
+    let result = big(word).to_float();
+    if result.is_infinite() {
+        fail(line, "OverflowError: int too large to convert to float");
+    }
+    result
+}
+
+fn big_of_float(value: f64) -> u64 {
+    if value.abs() < 9e18 {
+        return big_of_i128(value as i128);
+    }
+    let bits = value.abs().to_bits();
+    let mantissa = bits & ((1 << 52) - 1) | 1 << 52;
+    new_big(value < 0.0, shift_left(&[mantissa], (bits >> 52) as usize - 1075))
+}
+
+/// The most decimal digits that are converted, see `sys` in Python. 0 means any
+/// number.
+static MOST_DIGITS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(4300);
+
+fn most_digits() -> usize {
+    match MOST_DIGITS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => usize::MAX,
+        most => most as usize,
+    }
+}
+
+const LIMIT_ADVICE: &str = "use sys.set_int_max_str_digits() to increase the limit";
+
+/// The largest power of ten in one digit, and its exponent.
+const TENS: u64 = 10_000_000_000_000_000_000;
+const TENS_LEN: usize = 19;
+
+fn write_decimal(mut digits: Digits, least: usize, out: &mut String) {
+    trim(&mut digits);
+    if digits.len() < 60 {
+        let mut parts = Vec::new();
+        while !digits.is_empty() {
+            parts.push(divide_by(&mut digits, TENS));
+            trim(&mut digits);
+        }
+        let mut text = String::new();
+        for (i, part) in parts.iter().rev().enumerate() {
+            text.push_str(&if i == 0 { format!("{part}") } else { format!("{part:019}") });
+        }
+        out.extend(std::iter::repeat_n('0', least.saturating_sub(text.len())));
+        return out.push_str(&text);
+    }
+    // Splits the number in the middle.
+    let half = (bit_length(&digits) as f64 * std::f64::consts::LOG10_2 / 2.0) as usize;
+    let (high, low) = divide(&digits, &power_of(&[10], half as u64));
+    write_decimal(high, least.saturating_sub(half), out);
+    write_decimal(low, half, out);
+}
+
+unsafe fn big_repr(word: u64, out: &mut String) {
+    let Big { negative, digits } = big(word);
+    let start = out.len();
+    if negative {
+        out.push('-');
+    }
+    // A number with many bits has many digits, so do not even start.
+    let most = most_digits();
+    let too_long = || -> ! { fail(0, &format!("ValueError: Exceeds the limit ({most} digits) for integer string conversion; {LIMIT_ADVICE}")) };
+    if most != usize::MAX && bit_length(&digits) / 4 > most {
+        too_long();
+    }
+    let before = out.len();
+    write_decimal(digits.into_owned(), 0, out);
+    if out.len() == before {
+        out.push('0');
+    }
+    if out.len() - before > most {
+        out.truncate(start);
+        too_long();
+    }
+}
+
+fn power_of(base: &[u64], mut exponent: u64) -> Digits {
+    let (mut result, mut base) = (vec![1], base.to_vec());
+    while exponent > 0 {
+        if exponent & 1 != 0 {
+            result = multiply(&result, &base);
+            trim(&mut result);
+        }
+        exponent >>= 1;
+        if exponent > 0 {
+            base = multiply(&base, &base);
+            trim(&mut base);
+        }
+    }
+    result
+}
+
+/// Reads digits that are known to be valid.
+fn read_digits(text: &[u8], base: u32) -> Digits {
+    let value = |byte: u8| (byte as char).to_digit(36).expect("checked") as u64;
+    if text.len() > 2000 {
+        let (high, low) = text.split_at(text.len() / 2);
+        let mut result = multiply(&read_digits(high, base), &power_of(&[base as u64], low.len() as u64));
+        result.push(0);
+        add_to(&mut result, &read_digits(low, base), 0);
+        trim(&mut result);
+        return result;
+    }
+    let mut result = Vec::new();
+    for part in text.chunks(12) {
+        let (mut factor, mut carry) = (1, 0);
+        for byte in part {
+            (factor, carry) = (factor * base as u64, carry * base as u64 + value(*byte));
+        }
+        for digit in &mut result {
+            let sum = *digit as u128 * factor as u128 + carry as u128;
+            (*digit, carry) = (sum as u64, (sum >> 64) as u64);
+        }
+        if carry > 0 {
+            result.push(carry);
+        }
+    }
+    result
+}
+
+#[no_mangle]
+pub extern "C" fn py_big_from_int(value: i64) -> u64 {
+    small(value).unwrap_or_else(|| new_big(value < 0, vec![value.unsigned_abs()]))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_retain(word: u64) {
+    if word != 0 && !is_small(word) {
+        py_retain(word as *mut PyStr);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_release(word: u64) {
+    if !is_small(word) {
+        py_release(word as *mut PyStr);
+    }
+}
+
+/// `rule` says what happens if a number does not fit into 64 bits: 0 is an
+/// OverflowError, 1 takes the nearest one that does, and 2 is an IndexError.
+#[no_mangle]
+pub unsafe extern "C" fn py_big_to_int(word: u64, rule: i64, line: i64) -> i64 {
+    match big_as_int(word) {
+        Some(value) => value,
+        None if rule == 1 => if big(word).negative { i64::MIN } else { i64::MAX },
+        None if rule == 2 => raise(line, "IndexError: cannot fit 'int' into an index-sized integer"),
+        None => raise(line, "OverflowError: Python int too large to convert to C ssize_t"),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_to_float(word: u64, line: i64) -> f64 {
+    guard(|| big_float(word, line))
+}
+
+#[no_mangle]
+pub extern "C" fn py_float_to_big(value: f64, line: i64) -> u64 {
+    if value.is_nan() {
+        return raise(line, "ValueError: cannot convert float NaN to integer");
+    }
+    if value.is_infinite() {
+        return raise(line, "OverflowError: cannot convert float infinity to integer");
+    }
+    big_of_float(value)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_add(a: u64, b: u64) -> u64 {
+    if a & b & 1 != 0 {
+        return big_of_i128((a as i64 >> 1) as i128 + (b as i64 >> 1) as i128);
+    }
+    if let (Some(a), Some(b)) = (big_as_i128(a), big_as_i128(b)) {
+        return big_of_i128(a + b);
+    }
+    big(a).plus(&big(b), false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_sub(a: u64, b: u64) -> u64 {
+    if a & b & 1 != 0 {
+        return big_of_i128((a as i64 >> 1) as i128 - (b as i64 >> 1) as i128);
+    }
+    if let (Some(a), Some(b)) = (big_as_i128(a), big_as_i128(b)) {
+        return big_of_i128(a - b);
+    }
+    big(a).plus(&big(b), true)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_mul(a: u64, b: u64) -> u64 {
+    if a & b & 1 != 0 {
+        return big_of_i128((a as i64 >> 1) as i128 * (b as i64 >> 1) as i128);
+    }
+    if let (Some(a), Some(b)) = (big_as_i128(a), big_as_i128(b)) {
+        if let Some(result) = a.checked_mul(b) {
+            return big_of_i128(result);
+        }
+    }
+    big(a).times(&big(b))
+}
+
+/// `a // b` and `a % b`
+unsafe fn big_divmod(a: u64, b: u64, line: i64, message: &str) -> (u64, u64) {
+    if b == 1 {
+        fail(line, message);
+    }
+    if let (Some(a), Some(b)) = (big_as_i128(a), big_as_i128(b)) {
+        // Numbers with 64 bits are much faster.
+        let (quotient, rest) = match (i64::try_from(a), i64::try_from(b)) {
+            (Ok(a), Ok(b)) if b != -1 => ((a / b) as i128, (a % b) as i128),
+            _ => (a / b, a % b),
+        };
+        let fix = rest != 0 && (rest < 0) != (b < 0);
+        return (big_of_i128(quotient - fix as i128), big_of_i128(if fix { rest + b } else { rest }));
+    }
+    big(a).divided_by(&big(b))
+}
+
+// These numbers are also in `ir::bigint`.
+const BIG_FLOOR_DIV: i64 = 0;
+const BIG_MOD: i64 = 1;
+const BIG_POW: i64 = 2;
+const BIG_SHL: i64 = 3;
+const BIG_SHR: i64 = 4;
+const BIG_AND: i64 = 5;
+const BIG_OR: i64 = 6;
+
+/// Larger numbers would not fit into memory.
+const MOST_BITS: u64 = 1 << 36;
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_op(a: u64, b: u64, op: i64, line: i64) -> u64 {
+    let zero_division = if op == BIG_MOD {
+        "ZeroDivisionError: integer modulo by zero"
+    } else {
+        "ZeroDivisionError: integer division or modulo by zero"
+    };
+    guard(|| match op {
+        BIG_FLOOR_DIV => {
+            let (quotient, rest) = big_divmod(a, b, line, zero_division);
+            py_big_release(rest);
+            quotient
+        }
+        BIG_MOD => {
+            let (quotient, rest) = big_divmod(a, b, line, zero_division);
+            py_big_release(quotient);
+            rest
+        }
+        BIG_POW => {
+            let (base, exponent) = (big(a), big(b));
+            if exponent.negative {
+                fail(line, "ValueError: a negative exponent gives a float; write a float base such as 2.0");
+            }
+            let odd = exponent.digits.first().is_some_and(|digit| digit & 1 != 0);
+            if base.digits.len() <= 1 && base.digits.first().is_none_or(|digit| *digit == 1) {
+                // 0, 1 and -1
+                let is_one = !base.is_zero() || exponent.is_zero();
+                return new_big(base.negative && odd, vec![is_one as u64]);
+            }
+            let count = big_as_int(b).unwrap_or(i64::MAX) as u64;
+            if count.saturating_mul(bit_length(&base.digits) as u64) > MOST_BITS {
+                fail(line, "MemoryError");
+            }
+            new_big(base.negative && odd, power_of(&base.digits, count))
+        }
+        BIG_SHL | BIG_SHR => {
+            let (number, count) = (big(a), big(b));
+            if count.negative {
+                fail(line, "ValueError: negative shift count");
+            }
+            let count = big_as_int(b).unwrap_or(i64::MAX) as u64;
+            if op == BIG_SHL {
+                if number.is_zero() {
+                    return 1;
+                }
+                if count > MOST_BITS {
+                    fail(line, "OverflowError: too many digits in integer");
+                }
+                return new_big(number.negative, shift_left(&number.digits, count as usize));
+            }
+            let mut result = shift_right(&number.digits, count as usize);
+            if number.negative && has_low_bits(&number.digits, count as usize) {
+                result.push(0);
+                add_to(&mut result, &[1], 0);
+            }
+            new_big(number.negative, result)
+        }
+        BIG_AND => big(a).bits(&big(b), |a, b| a & b),
+        BIG_OR => big(a).bits(&big(b), |a, b| a | b),
+        _ => big(a).bits(&big(b), |a, b| a ^ b),
+    })
+}
+
+/// `a / b`, rounded once.
+#[no_mangle]
+pub unsafe extern "C" fn py_big_div(a: u64, b: u64, line: i64) -> f64 {
+    if b == 1 {
+        return raise(line, "ZeroDivisionError: division by zero");
+    }
+    if let (Some(a), Some(b)) = (big_as_int(a), big_as_int(b)) {
+        return py_int_div(a, b, line);
+    }
+    let (a, b) = (big(a), big(b));
+    // Makes sure that the quotient has more than 64 bits.
+    let shift = 66 + bit_length(&b.digits) as i64 - bit_length(&a.digits) as i64;
+    let (n, d) = match usize::try_from(shift) {
+        Ok(shift) => (shift_left(&a.digits, shift), b.digits.to_vec()),
+        Err(_) => (a.digits.to_vec(), shift_left(&b.digits, -shift as usize)),
+    };
+    let (mut quotient, mut rest) = divide(&n, &d);
+    trim(&mut quotient);
+    trim(&mut rest);
+    let result = float_of(&quotient, !rest.is_empty(), -shift);
+    if result.is_infinite() {
+        return raise(line, "OverflowError: integer division result too large for a float");
+    }
+    if a.negative != b.negative { -result } else { result }
+}
+
+unsafe fn order_bigs(a: u64, b: u64) -> Ordering {
+    if a & b & 1 != 0 {
+        return (a as i64).cmp(&(b as i64));
+    }
+    let (a, b) = (big(a), big(b));
+    match (a.negative, b.negative) {
+        (false, false) => order_digits(&a.digits, &b.digits),
+        (true, true) => order_digits(&b.digits, &a.digits),
+        (negative, _) => if negative { Ordering::Less } else { Ordering::Greater },
+    }
+}
+
+/// As in CPython, see `hash_value`.
+unsafe fn big_hash(word: u64) -> i64 {
+    let Big { negative, digits } = big(word);
+    let rest = digits.iter().rev().fold(0, |rest, digit| {
+        ((rest as u128) << 64 | *digit as u128).rem_euclid(HASH_PRIME as u128) as u64
+    });
+    match if negative { -(rest as i64) } else { rest as i64 } {
+        -1 => -2,
+        hash => hash,
+    }
+}
+
+/// Less than 0, 0, or more than 0
+#[no_mangle]
+pub unsafe extern "C" fn py_big_compare(a: u64, b: u64) -> i64 {
+    order_bigs(a, b) as i64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_int_compare(a: u64, b: i64) -> i64 {
+    let order = match big_as_int(a) {
+        Some(a) => a.cmp(&b),
+        None => if big(a).negative { Ordering::Less } else { Ordering::Greater },
+    };
+    order as i64
+}
+
+unsafe fn order_big_float(a: u64, b: f64) -> Option<Ordering> {
+    if let Some(a) = big_as_int(a) {
+        return int_float_order(a, b);
+    }
+    if b.is_nan() {
+        return None;
+    }
+    if b.is_infinite() {
+        return Some(if b > 0.0 { Ordering::Less } else { Ordering::Greater });
+    }
+    let whole = big_of_float(b);
+    let order = order_bigs(a, whole);
+    py_big_release(whole);
+    Some(order.then(0.0f64.partial_cmp(&b.fract()).unwrap()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_float_compare(a: u64, b: f64, op: i64) -> u8 {
+    satisfies(order_big_float(a, b), op)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_neg(word: u64) -> u64 {
+    let Big { negative, digits } = big(word);
+    new_big(!negative && !digits.is_empty(), digits.into_owned())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_abs(word: u64) -> u64 {
+    new_big(false, big(word).digits.into_owned())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_to_str(word: u64) -> *const PyStr {
+    guard(|| {
+        let mut out = String::new();
+        big_repr(word, &mut out);
+        new_str(&out)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_str_to_big(s: *const PyStr, base: i64, line: i64) -> u64 {
+    guard(|| {
+        if base != 0 && !(2..=36).contains(&base) {
+            fail(line, "ValueError: int() base must be >= 2 and <= 36, or 0");
+        }
+        match parse_int(text(s), base as u32) {
+            Ok(value) => return py_big_from_int(value),
+            Err(true) => {}
+            Err(false) => return py_str_to_int(s, base, line) as u64,
+        }
+        // It is a number, but a large one.
+        let mut digits: Vec<u8> = Vec::new();
+        for c in text(s).trim_matches(is_space).chars() {
+            match decimal_value(c) {
+                Some(value) => digits.push(b'0' + value as u8),
+                None if c.is_ascii_alphanumeric() || c == '-' => digits.push(c as u8),
+                None => {}
+            }
+        }
+        let negative = digits.first() == Some(&b'-');
+        let mut rest = &digits[negative as usize..];
+        let mut base = base as u32;
+        if rest[0] == b'0' && rest.len() > 1 {
+            let prefix = match rest[1] | 0x20 {
+                b'x' => 16,
+                b'o' => 8,
+                b'b' => 2,
+                _ => 0,
+            };
+            if prefix != 0 && (base == 0 || base == prefix) {
+                (base, rest) = (prefix, &rest[2..]);
+            }
+        }
+        if base == 0 {
+            base = 10;
+        }
+        let (count, most) = (rest.len(), most_digits());
+        if count > most && !base.is_power_of_two() {
+            fail(line, &format!("ValueError: Exceeds the limit ({most} digits) for integer string conversion: value has {count} digits; {LIMIT_ADVICE}"));
+        }
+        new_big(negative, read_digits(rest, base))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_format_big(word: u64, spec: *const PyStr, line: i64) -> *const PyStr {
+    if let Some(value) = big_as_int(word) {
+        return py_format_int(value, spec, line);
+    }
+    guard(|| {
+        if text(spec).is_empty() {
+            return py_big_to_str(word);
+        }
+        with_spec(spec, "int", line, |spec| {
+            let prefix = match spec.kind {
+                'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' => return format_float(big_float(word, line), spec, line),
+                'c' => fail(line, "OverflowError: Python int too large to convert to C long"),
+                'b' => "0b",
+                'o' => "0o",
+                'x' => "0x",
+                'X' => "0X",
+                _ => "",
+            };
+            if spec.precision.is_some() {
+                fail(line, "ValueError: Precision not allowed in integer format specifier");
+            }
+            if spec.no_negative_zero {
+                fail(line, "ValueError: Negative zero coercion (z) not allowed in format specifier for integers");
+            }
+            let group = if prefix.is_empty() { 3 } else { 4 };
+            let (negative, digits) = big_digits(word, spec.kind);
+            spec.number(negative, if spec.alternate { prefix } else { "" }, &digits, "", group)
+        })
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_list_sum_big(list: *const PyList, line: i64) -> u64 {
+    let mut sum = 1;
+    for item in items(list) {
+        match resolve((*list).kind, *item) {
+            (KIND_NONE, _) => {
+                py_big_release(sum);
+                return raise(line, "TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'");
+            }
+            (kind, value) => {
+                let item = if kind == KIND_BIG { value } else { py_big_from_int(value as i64) };
+                let new = py_big_add(sum, item);
+                if kind != KIND_BIG {
+                    py_big_release(item);
+                }
+                py_big_release(sum);
+                sum = new;
+            }
+        }
+    }
+    sum
+}
+
+/// The digits of a number that does not fit into 64 bits, for a format such as
+/// `x`, and whether it is negative.
+unsafe fn big_digits(word: u64, code: char) -> (bool, String) {
+    // The first digit of the number has no zeros in front.
+    let all = |digits: &[u64], first: fn(u64) -> String, other: fn(u64) -> String| -> String {
+        let print = |(i, digit): (usize, &u64)| if i == 0 { first(*digit) } else { other(*digit) };
+        digits.iter().rev().enumerate().map(print).collect()
+    };
+    let Big { negative, digits } = big(word);
+    let text = match code {
+        'b' => all(&digits, |d| format!("{d:b}"), |d| format!("{d:064b}")),
+        'o' => {
+            // 63 bits are 21 octal digits.
+            let count = bit_length(&digits).div_ceil(63);
+            let part = |i| shift_right(&digits, i * 63).first().map_or(0, |digit| digit & !(1 << 63));
+            let parts: Digits = (0..count).map(part).collect();
+            all(&parts, |d| format!("{d:o}"), |d| format!("{d:021o}"))
+        }
+        'x' => all(&digits, |d| format!("{d:x}"), |d| format!("{d:016x}")),
+        'X' => big_digits(word, 'x').1.to_uppercase(),
+        _ => {
+            let mut text = String::new();
+            big_repr(word, &mut text);
+            text.trim_start_matches('-').to_string()
+        }
+    };
+    (negative, text)
+}
+
+/// `pow(base, exponent, modulus)`
+#[no_mangle]
+pub unsafe extern "C" fn py_big_pow_mod(base: u64, exponent: u64, modulus: u64, line: i64) -> u64 {
+    guard(|| {
+        if modulus == 1 {
+            fail(line, "ValueError: pow() 3rd argument cannot be 0");
+        }
+        let (modulus, exponent) = (big(modulus), big(exponent));
+        let size = Big { negative: false, digits: modulus.digits.clone() };
+        let reduce = |word: u64| {
+            let (quotient, rest) = big(word).divided_by(&size);
+            py_big_release(quotient);
+            py_big_release(word);
+            rest
+        };
+        py_big_retain(base);
+        let mut base = reduce(base);
+        if exponent.negative {
+            // Euclid's algorithm finds the inverse.
+            let (mut a, mut b, mut x, mut y) = (base, new_big(false, size.digits.to_vec()), py_big_from_int(1), py_big_from_int(0));
+            while !big(b).is_zero() {
+                let (quotient, rest) = big(a).divided_by(&big(b));
+                let product = py_big_mul(quotient, y);
+                let next = py_big_sub(x, product);
+                [quotient, product, a, x].into_iter().for_each(|word| py_big_release(word));
+                (a, b, x, y) = (b, rest, y, next);
+            }
+            let is_one = a == 3;
+            [a, b, y].into_iter().for_each(|word| py_big_release(word));
+            if !is_one {
+                py_big_release(x);
+                fail(line, "ValueError: base is not invertible for the given modulus");
+            }
+            base = reduce(x);
+        }
+        let mut result = reduce(py_big_from_int(1));
+        for at in 0..bit_length(&exponent.digits) {
+            if exponent.digits[at / 64] >> (at % 64) & 1 != 0 {
+                let next = reduce(py_big_mul(result, base));
+                py_big_release(result);
+                result = next;
+            }
+            let next = reduce(py_big_mul(base, base));
+            py_big_release(base);
+            base = next;
+        }
+        py_big_release(base);
+        if modulus.negative && !big(result).is_zero() {
+            let next = big(result).plus(&modulus, false);
+            py_big_release(result);
+            result = next;
+        }
+        result
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_math_isqrt_big(word: u64, line: i64) -> u64 {
+    let number = big(word);
+    if number.negative {
+        return raise(line, "ValueError: isqrt() argument must be nonnegative");
+    }
+    if number.is_zero() {
+        return 1;
+    }
+    // Newton's method, from above.
+    let mut root = new_big(false, shift_left(&[1], bit_length(&number.digits).div_ceil(2)));
+    loop {
+        let (quotient, rest) = number.divided_by(&big(root));
+        let sum = py_big_add(root, quotient);
+        let next = new_big(false, shift_right(&big(sum).digits, 1));
+        [quotient, rest, sum].into_iter().for_each(|word| py_big_release(word));
+        if order_bigs(next, root) != Ordering::Less {
+            py_big_release(next);
+            return root;
+        }
+        py_big_release(root);
+        root = next;
+    }
+}
+
+/// A logarithm of a number that may be too large for a float, from its first
+/// digits and the number of others.
+unsafe fn big_log(word: u64, line: i64, log: fn(f64) -> f64) -> f64 {
+    let number = big(word);
+    if number.negative || number.is_zero() {
+        return raise(line, "ValueError: expected a positive input");
+    }
+    let whole = number.to_float();
+    if whole.is_finite() {
+        return log(whole);
+    }
+    let bits = bit_length(&number.digits);
+    log(float_of(&number.digits, false, -(bits as i64))) + log(2.0) * bits as f64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_math_log_big(word: u64, line: i64) -> f64 {
+    big_log(word, line, f64::ln)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_math_log2_big(word: u64, line: i64) -> f64 {
+    big_log(word, line, f64::log2)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_math_log10_big(word: u64, line: i64) -> f64 {
+    big_log(word, line, f64::log10)
+}
+
+#[no_mangle]
+pub extern "C" fn py_sys_most_digits(_line: i64) -> i64 {
+    MOST_DIGITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn py_sys_set_most_digits(count: i64, line: i64) {
+    if count != 0 && count < 640 {
+        return raise(line, "ValueError: maxdigits must be 0 or larger than 640");
+    }
+    MOST_DIGITS.store(count, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `n.bit_length()`, or `n.bit_count()`
+#[no_mangle]
+pub unsafe extern "C" fn py_big_bits(word: u64, ones: u8) -> i64 {
+    let number = big(word);
+    if ones != 0 {
+        return number.digits.iter().map(|digit| digit.count_ones() as i64).sum();
+    }
+    bit_length(&number.digits) as i64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_to_bytes(
+    word: u64, len: i64, order: *const PyStr, signed: u8, line: i64,
+) -> *const PyStr {
+    guard(|| {
+        if len < 0 {
+            fail(line, "ValueError: length argument must be non-negative");
+        }
+        let little = is_little(order, line);
+        let number = big(word);
+        if number.negative && signed == 0 {
+            fail(line, "OverflowError: can't convert negative int to unsigned");
+        }
+        let len = len as usize;
+        let bits = bit_length(&number.digits);
+        let is_least = number.negative && !has_low_bits(&number.digits, bits - 1);
+        let needed = if signed != 0 && !number.is_zero() { bits + 1 - is_least as usize } else { bits };
+        if needed > len * 8 {
+            fail(line, "OverflowError: int too big to convert");
+        }
+        let digits = number.complement(len / 8 + 1);
+        let mut data: Vec<u8> = digits.iter().flat_map(|digit| digit.to_le_bytes()).take(len).collect();
+        if !little {
+            data.reverse();
+        }
+        new_bytes(&data)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_big_from_bytes(data: *const PyStr, order: *const PyStr, signed: u8, line: i64) -> u64 {
+    guard(|| {
+        let mut data = raw(data).to_vec();
+        if !is_little(order, line) {
+            data.reverse();
+        }
+        let negative = signed != 0 && data.last().is_some_and(|byte| byte & 0x80 != 0);
+        data.resize(data.len().next_multiple_of(8), if negative { 0xFF } else { 0 });
+        let mut digits: Digits = data.chunks(8).map(|part| u64::from_le_bytes(part.try_into().unwrap())).collect();
+        if negative {
+            negate_digits(&mut digits);
+        }
+        new_big(negative, digits)
+    })
+}

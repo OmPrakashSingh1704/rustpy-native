@@ -53,7 +53,7 @@ pub(super) fn default_capture(function: &str, param: &str) -> String {
 
 /// The part of a function's name that is in the source.
 pub(super) fn label(key: &str) -> &str {
-    key.split('@').next().unwrap()
+    key.split(['@', MODULE_MARK]).next().unwrap()
 }
 
 /// The suffix for the variables of one clause of a comprehension.
@@ -146,16 +146,7 @@ pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, 
             ast::StmtKind::FunctionDef(def) if def.decorators.is_empty() => {
                 scanner.function(def, def.name.clone(), stmt.pos)?;
             }
-            ast::StmtKind::ClassDef(class) => {
-                for item in &class.body {
-                    match &item.kind {
-                        ast::StmtKind::FunctionDef(def) => {
-                            scanner.function(def, format!("{}.{}", class.name, def.name), item.pos)?;
-                        }
-                        _ => scanner.statement(item)?,
-                    }
-                }
-            }
+            ast::StmtKind::ClassDef(class) => scanner.class(class)?,
             _ => scanner.statement(stmt)?,
         }
     }
@@ -163,6 +154,23 @@ pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, 
 }
 
 impl<'a> Scanner<'a, '_> {
+    fn class(&mut self, class: &'a ast::ClassDef) -> Result<()> {
+        class.decorators.iter().try_for_each(|expr| self.expr(expr))?;
+        for item in &class.body {
+            match &item.kind {
+                ast::StmtKind::FunctionDef(def) => {
+                    let (key, _, others) = classes::method_parts(&class.name, def)?;
+                    others.iter().try_for_each(|expr| self.expr(expr))?;
+                    let key = if others.is_empty() { key } else { nested_key(&def.name, item.pos) };
+                    self.function(def, key, item.pos)?;
+                }
+                ast::StmtKind::ClassDef(inner) => self.class(inner)?,
+                _ => self.statement(item)?,
+            }
+        }
+        Ok(())
+    }
+
     fn function(&mut self, def: &'a ast::FunctionDef, key: String, pos: Pos) -> Result<()> {
         let defaults = || def.params.iter().filter_map(|param| Some((param, param.default.as_ref()?)));
         defaults().try_for_each(|(_, default)| self.expr(default))?;
@@ -295,26 +303,37 @@ impl<'a> Scanner<'a, '_> {
                 self.name(function);
             }
             ast::ExprKind::Lambda(def) => return self.function(def, nested_key(&def.name, expr.pos), expr.pos),
+            ast::ExprKind::Generator { element, clauses } => return self.comprehension(expr.pos, element, None, clauses),
             ast::ExprKind::Comprehension { element, value, clauses } => {
-                // In the order of `Analyzer::comprehension`.
-                let outer = self.frames.last().unwrap().scopes.len();
-                for (i, clause) in clauses.iter().enumerate() {
-                    self.expr(&clause.iterable)?;
-                    let scope = clause_scope(expr.pos, i);
-                    let mut names = HashSet::new();
-                    target_names(&clause.target, &mut names);
-                    let hidden = names.into_iter().map(|name| (name.clone(), format!("{name}{scope}")));
-                    self.frames.last_mut().unwrap().scopes.extend(hidden);
-                    clause.conditions.iter().try_for_each(|condition| self.expr(condition))?;
-                }
-                self.expr(element)?;
-                value.iter().try_for_each(|value| self.expr(value))?;
-                self.frames.last_mut().unwrap().scopes.truncate(outer);
-                return Ok(());
+                return self.comprehension(expr.pos, element, value.as_deref(), clauses);
             }
             _ => {}
         }
         expr.children().into_iter().try_for_each(|child| self.expr(child))
+    }
+
+    fn comprehension(
+        &mut self,
+        pos: Pos,
+        element: &'a ast::Expr,
+        value: Option<&'a ast::Expr>,
+        clauses: &'a [ast::Clause],
+    ) -> Result<()> {
+        // In the order of `Analyzer::comprehension`.
+        let outer = self.frames.last().unwrap().scopes.len();
+        for (i, clause) in clauses.iter().enumerate() {
+            self.expr(&clause.iterable)?;
+            let scope = clause_scope(pos, i);
+            let mut names = HashSet::new();
+            target_names(&clause.target, &mut names);
+            let hidden = names.into_iter().map(|name| (name.clone(), format!("{name}{scope}")));
+            self.frames.last_mut().unwrap().scopes.extend(hidden);
+            clause.conditions.iter().try_for_each(|condition| self.expr(condition))?;
+        }
+        self.expr(element)?;
+        value.into_iter().try_for_each(|value| self.expr(value))?;
+        self.frames.last_mut().unwrap().scopes.truncate(outer);
+        Ok(())
     }
 
     /// Notes the use of a name. Returns what it refers to if that belongs to a

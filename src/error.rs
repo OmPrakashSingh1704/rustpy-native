@@ -1,10 +1,64 @@
 //! Compile-time errors that point at a place in the source.
 
-/// A 1-based source position.
+/// A 1-based source position. The upper bits of the line are the number of the
+/// file, so that positions in different files differ. The main file is number 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pos {
     pub line: u32,
     pub col: u32,
+}
+
+/// How many bits of [`Pos::line`] hold the line itself.
+pub const LINE_BITS: u32 = 20;
+/// The numbers of library modules start here. Must match the runtime.
+pub const LIBRARY_FILES: u32 = 2048;
+
+impl Pos {
+    /// The number of the file.
+    pub fn file(self) -> u32 {
+        self.line >> LINE_BITS
+    }
+
+    /// The line within its file.
+    pub fn line_in_file(self) -> u32 {
+        self.line & ((1 << LINE_BITS) - 1)
+    }
+
+    /// Whether this is inside a module that comes with the compiler.
+    pub fn in_library(self) -> bool {
+        self.file() >= LIBRARY_FILES
+    }
+}
+
+/// Between a global name and the module it belongs to. Programs cannot contain
+/// it. Names of the main file have no such ending.
+pub const MODULE_MARK: char = '¦';
+
+/// Removes the modules from all names in a text: `area¦shapes` is `area`.
+pub fn plain(text: &str) -> String {
+    let mut parts = text.split(MODULE_MARK);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let is_module = |c: char| c.is_alphanumeric() || c == '_' || c == '/';
+        out.push_str(part.trim_start_matches(is_module));
+    }
+    out
+}
+
+/// The name of a class with its module, as Python shows it.
+pub fn qualified(name: &str) -> String {
+    with_module(name).replace(MODULE_MARK, ".")
+}
+
+/// Moves the module of a class to the start: `Outer¦area.Inner` becomes
+/// `area¦Outer.Inner`. The main file is left out.
+pub fn with_module(name: &str) -> String {
+    let Some((outer, rest)) = name.split_once(MODULE_MARK) else { return name.into() };
+    let (module, inner) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
+    match module {
+        "__main__" => format!("{outer}{inner}"),
+        _ => format!("{}{MODULE_MARK}{outer}{inner}", module.replace('/', ".")),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,13 +71,13 @@ pub type Result<T> = std::result::Result<T, CompileError>;
 
 /// Shorthand for `Err(CompileError { .. })`.
 pub fn err<T>(pos: Pos, message: impl Into<String>) -> Result<T> {
-    Err(CompileError { pos, message: message.into() })
+    Err(CompileError { pos, message: plain(&message.into()) })
 }
 
 impl CompileError {
     /// Formats the error with the offending source line and a caret.
     pub fn render(&self, file: &str, source: &str) -> String {
-        let Pos { line, col } = self.pos;
+        let (line, col) = (self.pos.line_in_file(), self.pos.col);
         let mut out = format!("{file}:{line}:{col}: error: {}", self.message);
         if let Some(text) = source.lines().nth(line.saturating_sub(1) as usize) {
             // Keep tabs in the padding so that the caret lines up.

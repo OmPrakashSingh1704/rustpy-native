@@ -32,6 +32,12 @@ pub fn start() -> ! {
                 py_object_release(raised);
             }
         }
+        unsafe {
+            release_postponed();
+            #[cfg(rustpy_check)]
+            collect_circles();
+        }
+        close_files();
         check_leaks();
         code
     });
@@ -67,6 +73,7 @@ fn write(text: &str) {
 
 /// Prints a message and ends the program.
 fn fatal(message: &str) -> ! {
+    close_files();
     flush();
     eprintln!("{message}");
     std::process::exit(1);
@@ -109,7 +116,7 @@ pub unsafe extern "C" fn py_catch_errors() {
 fn raise<T>(line: i64, message: &str) -> T {
     unsafe {
         if !*CATCHING.0.get() {
-            fatal(&located(line, message));
+            fatal(&located(real_line(line), message));
         }
         let (name, text) = message.split_once(": ").unwrap_or((message, ""));
         // A KeyError shows the key as `repr` does, and so does the message.
@@ -160,8 +167,38 @@ unsafe fn check_raised() {
     }
 }
 
+/// The upper bits of a line are the number of its file, see `error.rs`.
+const LINE_BITS: u32 = 20;
+const LIBRARY_FILES: i64 = 2048;
+/// The names of imported files.
+static FILE_NAMES: Single<Vec<(i64, String)>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+/// Where the program last called a library module.
+static LIBRARY_CALL: Single<i64> = Single(std::cell::UnsafeCell::new(0));
+
+#[no_mangle]
+pub unsafe extern "C" fn py_file_name(number: i64, name: *const PyStr) {
+    (*FILE_NAMES.0.get()).push((number, text(name).to_string()));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_library_call(line: i64) {
+    *LIBRARY_CALL.0.get() = line;
+}
+
+/// Errors in a library module are reported where the program called it.
+fn real_line(line: i64) -> i64 {
+    if line >> LINE_BITS >= LIBRARY_FILES { unsafe { *LIBRARY_CALL.0.get() } } else { line }
+}
+
 fn located(line: i64, message: &str) -> String {
-    if line > 0 { format!("line {line}: {message}") } else { message.to_string() }
+    if line <= 0 {
+        return message.to_string();
+    }
+    let (file, line) = (line >> LINE_BITS, line & ((1 << LINE_BITS) - 1));
+    match unsafe { &*FILE_NAMES.0.get() }.iter().find(|(number, _)| *number == file) {
+        Some((_, name)) => format!("{name}, line {line}: {message}"),
+        None => format!("line {line}: {message}"),
+    }
 }
 
 // Attributes of exceptions, see `hidden_fields` in the type analysis.
@@ -210,10 +247,12 @@ pub unsafe extern "C" fn py_raise(exception: *mut PyObject, line: i64) {
     // An exception that is raised again keeps the first line.
     let place = attributes(exception).add(LINE);
     if *place == 0 {
-        *place = line as u64;
+        *place = real_line(line) as u64;
     }
     if !*CATCHING.0.get() {
-        std::process::exit(report(exception));
+        let code = report(exception);
+        close_files();
+        std::process::exit(code);
     }
     py_raised = exception;
 }
@@ -257,7 +296,7 @@ unsafe fn report(exception: *mut PyObject) -> i32 {
     }
     let separator = if message.is_empty() { "" } else { ": " };
     let line = *attributes(exception).add(LINE) as i64;
-    eprintln!("{}", located(line, &format!("{}{separator}{message}", class_name(exception))));
+    eprintln!("{}", located(line, &format!("{}{separator}{message}", qualified_name(exception))));
     1
 }
 
@@ -266,10 +305,10 @@ unsafe fn report(exception: *mut PyObject) -> i32 {
 pub unsafe extern "C" fn py_exception_type(exception: *const PyObject, class: i64) -> *mut PyObject {
     let name = class_name(exception);
     // The class for types is the last one that is not from the program.
-    let module = if (*exception).class > class as usize { "__main__." } else { "" };
+    let full = full_name(exception, class as usize);
     let result = py_object_new(class);
     *attributes(result).add(TYPE_NAME) = new_str(name) as u64;
-    *attributes(result).add(TYPE_TEXT) = new_str(&format!("<class '{module}{name}'>")) as u64;
+    *attributes(result).add(TYPE_TEXT) = new_str(&format!("<class '{full}'>")) as u64;
     result
 }
 
@@ -279,7 +318,7 @@ pub unsafe extern "C" fn py_object_type_name(object: *const PyObject) -> *const 
 }
 
 fn overflow<T>(line: i64) -> T {
-    raise(line, "OverflowError: integer result does not fit in 64 bits")
+    raise(line, "OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit")
 }
 
 #[no_mangle]
@@ -295,6 +334,8 @@ pub unsafe extern "C" fn py_unbound(name: *const PyStr, is_local: u8, line: i64)
 
 #[no_mangle]
 pub extern "C" fn py_recursion() {
+    // A generator can be resumed with an exception.
+    unsafe { py_object_release(py_take_raised()) };
     raise(0, "RecursionError: maximum recursion depth exceeded")
 }
 
@@ -466,6 +507,20 @@ pub unsafe extern "C" fn py_retain(s: *mut PyStr) {
     if (*s).refs != IMMORTAL {
         (*s).refs += 1;
     }
+}
+
+/// Like [`py_retain`], for a value that may be None.
+#[no_mangle]
+pub unsafe extern "C" fn py_retain_or_none(s: *mut PyStr) {
+    if !s.is_null() {
+        py_retain(s);
+    }
+}
+
+/// Raises an error that is known when compiling.
+#[no_mangle]
+pub unsafe extern "C" fn py_fail(message: *const PyStr, line: i64) {
+    raise(line, text(message))
 }
 
 /// Removes an owner. Null stands for a variable that was never assigned.
@@ -877,7 +932,7 @@ pub unsafe extern "C" fn py_str_partition(
             None if from_right != 0 => ["", "", whole],
             None => [whole, "", ""],
         };
-        let tuple = py_tuple_new(KIND_STR | KIND_STR << 4 | KIND_STR << 8, 3);
+        let tuple = new_tuple([KIND_STR as u8; 3].as_ptr(), 3);
         for (i, part) in parts.into_iter().enumerate() {
             *(tuple.add(1) as *mut u64).add(i) = new_str(part) as u64;
         }
@@ -886,9 +941,12 @@ pub unsafe extern "C" fn py_str_partition(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn py_str_join(separator: *const PyStr, parts: *const PyList) -> *const PyStr {
+pub unsafe extern "C" fn py_str_join(separator: *const PyStr, parts: *const PyList, line: i64) -> *const PyStr {
     let between = text(separator);
     let parts = items(parts);
+    if let Some(i) = parts.iter().position(|part| *part == 0) {
+        return raise(line, &format!("TypeError: sequence item {i}: expected str instance, NoneType found"));
+    }
     let size: usize = parts.iter().map(|part| text(*part as *const PyStr).len() + between.len()).sum();
     let result = heap::allocate(size);
     for (i, part) in parts.iter().enumerate() {
@@ -955,7 +1013,7 @@ pub unsafe extern "C" fn py_str_find(
             Some((first + text[..offset].chars().count()) as i64)
         });
         if found.is_none() && mode & 2 != 0 {
-            fail(line, "ValueError: substring not found");
+            fail(line, if mode & 4 != 0 { "ValueError: subsection not found" } else { "ValueError: substring not found" });
         }
         found.unwrap_or(-1)
     })
@@ -1241,13 +1299,9 @@ pub extern "C" fn py_chr(code: i64, line: i64) -> *const PyStr {
 #[no_mangle]
 pub unsafe extern "C" fn py_input(prompt: *const PyStr, line: i64) -> *const PyStr {
     guard(|| {
-        use std::io::BufRead;
         write(text(prompt));
         flush();
-        let mut bytes = Vec::new();
-        if let Err(error) = std::io::stdin().lock().read_until(b'\n', &mut bytes) {
-            fail(line, &format!("OSError: {error}"));
-        }
+        let mut bytes = file_line(0, line);
         if bytes.is_empty() {
             fail(line, "EOFError: EOF when reading a line");
         }
@@ -1268,86 +1322,239 @@ pub unsafe extern "C" fn py_str_chars(s: *const PyStr) -> *mut PyList {
 
 // ---- Values of any type ----
 
-// Types are identified by a "kind" of four bits. Containers store the kinds of
+// Types are identified by a "kind" of eight bits. Containers store the kinds of
 // their contents. Values are 64 bits each: an int, the bits
-// of a float, a bool as 0 or 1, 0 for None, or a pointer.
+// of a float, a bool as 0 or 1, 0 for None, or a pointer. Where a value can also
+// be None, that is a null pointer, or one of the special values below.
 const KIND_INT: i64 = 0;
 const KIND_FLOAT: i64 = 1;
 const KIND_BOOL: i64 = 2;
 const KIND_STR: i64 = 3;
+const KIND_BYTES: i64 = 20;
+/// Integers of any size. In a value that `resolve` gives, one that does not fit
+/// into 64 bits.
+const KIND_BIG: i64 = 21;
+const KIND_COMPLEX: i64 = 22;
 const KIND_LIST: i64 = 5;
 const KIND_DICT: i64 = 6;
 const KIND_TUPLE: i64 = 7;
 const KIND_OBJECT: i64 = 8;
+const KIND_NONE: i64 = 4;
+const KIND_INT_OR_NONE: i64 = 16;
+const KIND_FLOAT_OR_NONE: i64 = 17;
+const KIND_BOOL_OR_NONE: i64 = 18;
+const KIND_SET: i64 = 19;
+
+/// None among ints, floats and bools. The compiler makes sure that the int is
+/// never a number. The float is a NaN that no operation results in.
+const NONE_INT: u64 = i64::MIN as u64;
+const NONE_FLOAT: u64 = 0x7ff8_6e6f_6e65_0000;
+const NONE_BOOL: u64 = 2;
+
+/// The actual kind of a value that may be None, and the value.
+#[inline]
+fn resolve(kind: i64, value: u64) -> (i64, u64) {
+    let (kind, none) = match kind & 255 {
+        KIND_INT_OR_NONE => (KIND_INT, NONE_INT),
+        KIND_FLOAT_OR_NONE => (KIND_FLOAT, NONE_FLOAT),
+        KIND_BOOL_OR_NONE => (KIND_BOOL, NONE_BOOL),
+        KIND_STR => (KIND_STR, 0),
+        KIND_BYTES => (KIND_BYTES, 0),
+        KIND_COMPLEX => (KIND_COMPLEX, 0),
+        KIND_BIG if value != 0 => {
+            return match unsafe { big_as_int(value) } {
+                Some(value) => (KIND_INT, value as u64),
+                None => (KIND_BIG, value),
+            };
+        }
+        KIND_BIG => (KIND_BIG, 0),
+        KIND_LIST => (KIND_LIST, 0),
+        KIND_DICT => (KIND_DICT, 0),
+        KIND_TUPLE => (KIND_TUPLE, 0),
+        kind @ (KIND_ITEMS..=KIND_TASK | KIND_SET) => (kind, 0),
+        kind => return (kind, value),
+    };
+    if value == none { (KIND_NONE, 0) } else { (kind, value) }
+}
+
+/// Converts a value to a kind that includes it, such as `KIND_INT_OR_NONE`.
+fn convert(from: i64, value: u64, to: i64, line: i64) -> u64 {
+    if from & 255 == to & 255 {
+        return value;
+    }
+    match (resolve(from, value), to & 255) {
+        ((KIND_NONE, _), KIND_INT_OR_NONE) => NONE_INT,
+        ((KIND_NONE, _), KIND_FLOAT_OR_NONE) => NONE_FLOAT,
+        ((KIND_NONE, _), KIND_BOOL_OR_NONE) => NONE_BOOL,
+        ((KIND_INT, NONE_INT), KIND_INT_OR_NONE) => overflow(line),
+        // This is a new object.
+        ((KIND_INT | KIND_BOOL, value), KIND_BIG) => py_big_from_int(value as i64),
+        ((_, value), _) => value,
+    }
+}
+
+/// How values are ordered.
+#[derive(Clone, Copy)]
+struct Rule {
+    /// Whether NaN counts as the largest float.
+    total: bool,
+    /// The operator, for error messages.
+    symbol: &'static str,
+    line: i64,
+}
+
+impl Rule {
+    fn sort(line: i64) -> Rule {
+        Rule { total: true, symbol: "<", line }
+    }
+
+    /// For a `CompareOp` as an integer.
+    fn compare(op: i64, line: i64) -> Rule {
+        Rule { total: false, symbol: ["==", "!=", "<", "<=", ">", ">="][op as usize], line }
+    }
+
+    fn extreme(max: u8, line: i64) -> Rule {
+        Rule { total: false, symbol: if max != 0 { ">" } else { "<" }, line }
+    }
+}
+/// Views, whose value is the dict.
+const KIND_ITEMS: i64 = 10;
+const KIND_KEYS: i64 = 11;
+const KIND_VALUES: i64 = 12;
+/// Generators, coroutines and other iterators.
+const KIND_GENERATOR: i64 = 13;
+const KIND_TASK: i64 = 14;
 
 unsafe fn retain_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64>) {
-    if kind & 15 == KIND_OBJECT {
+    if kind & 255 == KIND_OBJECT {
         return values.into_iter().for_each(|value| py_object_retain(*value as *mut PyObject));
     }
-    if matches!(kind & 15, KIND_STR | KIND_LIST | KIND_DICT | KIND_TUPLE) {
-        values.into_iter().for_each(|value| py_retain(*value as *mut PyStr));
+    if kind & 255 == KIND_BIG {
+        return values.into_iter().for_each(|value| py_big_retain(*value));
+    }
+    if matches!(kind & 255, KIND_STR | KIND_BYTES | KIND_COMPLEX | KIND_LIST | KIND_DICT | KIND_TUPLE | KIND_ITEMS..=KIND_TASK | KIND_SET) {
+        for value in values.into_iter().filter(|value| **value != 0) {
+            py_retain(*value as *mut PyStr);
+        }
     }
 }
 
 unsafe fn release_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64>) {
     let values = values.into_iter();
-    match kind & 15 {
-        KIND_STR => values.for_each(|value| py_release(*value as *mut PyStr)),
+    match kind & 255 {
+        KIND_STR | KIND_BYTES | KIND_COMPLEX => values.for_each(|value| py_release(*value as *mut PyStr)),
+        KIND_BIG => values.for_each(|value| py_big_release(*value)),
         KIND_LIST => values.for_each(|value| py_list_release(*value as *mut PyList)),
-        KIND_DICT => values.for_each(|value| py_dict_release(*value as *mut PyDict)),
+        KIND_DICT | KIND_ITEMS | KIND_KEYS | KIND_VALUES => {
+            values.for_each(|value| py_dict_release(*value as *mut PyDict));
+        }
+        KIND_GENERATOR => values.for_each(|value| py_generator_release(*value as *mut PyGenerator)),
+        KIND_TASK => values.for_each(|value| py_task_release(*value as *mut PyTask)),
         KIND_TUPLE => values.for_each(|value| py_tuple_release(*value as *mut PyTuple)),
+        KIND_SET => values.for_each(|value| py_set_release(*value as *mut PySet)),
         KIND_OBJECT => values.for_each(|value| py_object_release(*value as *mut PyObject)),
         _ => {}
     }
 }
 
 unsafe fn values_equal(kind: i64, a: u64, b: u64) -> bool {
-    match kind & 15 {
-        KIND_FLOAT => f64::from_bits(a) == f64::from_bits(b),
-        KIND_STR => a == b || text(a as *const PyStr) == text(b as *const PyStr),
-        KIND_LIST => lists_equal(a as *const PyList, b as *const PyList),
-        KIND_DICT => dicts_equal(a as *const PyDict, b as *const PyDict),
-        KIND_TUPLE => tuples_equal(a as *const PyTuple, b as *const PyTuple),
-        KIND_OBJECT => objects_equal(a as *mut PyObject, b as *mut PyObject),
+    kinds_equal(kind, a, kind, b)
+}
+
+/// Whether two values of any kinds are equal.
+unsafe fn kinds_equal(first: i64, a: u64, second: i64, b: u64) -> bool {
+    if first == KIND_INT && second == KIND_INT {
+        return a == b;
+    }
+    let ((first, a), (second, b)) = (resolve(first, a), resolve(second, b));
+    match (first, second) {
+        (KIND_INT | KIND_BOOL, KIND_INT | KIND_BOOL) => a == b,
+        (KIND_FLOAT, KIND_FLOAT) => f64::from_bits(a) == f64::from_bits(b),
+        (KIND_FLOAT, KIND_INT | KIND_BOOL) => py_int_float_compare(b as i64, f64::from_bits(a), 0) != 0,
+        (KIND_INT | KIND_BOOL, KIND_FLOAT) => py_int_float_compare(a as i64, f64::from_bits(b), 0) != 0,
+        (KIND_BIG, KIND_FLOAT) => py_big_float_compare(a, f64::from_bits(b), 0) != 0,
+        (KIND_FLOAT, KIND_BIG) => py_big_float_compare(b, f64::from_bits(a), 0) != 0,
+        (KIND_BIG, KIND_BIG) => order_bigs(a, b).is_eq(),
+        (KIND_COMPLEX, KIND_COMPLEX) => complex(a as *const PyStr) == complex(b as *const PyStr),
+        (KIND_COMPLEX, KIND_INT | KIND_BIG | KIND_BOOL | KIND_FLOAT) => {
+            let (real, imag) = complex(a as *const PyStr);
+            imag == 0.0 && kinds_equal(KIND_FLOAT, real.to_bits(), second, b)
+        }
+        (KIND_INT | KIND_BIG | KIND_BOOL | KIND_FLOAT, KIND_COMPLEX) => kinds_equal(second, b, first, a),
+        (KIND_OBJECT, KIND_OBJECT) => objects_equal(a as *mut PyObject, b as *mut PyObject),
+        // Both can be None.
+        (KIND_OBJECT, KIND_NONE) | (KIND_NONE, KIND_OBJECT) => a == b,
+        _ if first != second => false,
+        (KIND_STR | KIND_BYTES, _) => a == b || raw(a as *const PyStr) == raw(b as *const PyStr),
+        (KIND_LIST, _) => lists_equal(a as *const PyList, b as *const PyList),
+        (KIND_DICT, _) => dicts_equal(a as *const PyDict, b as *const PyDict),
+        (KIND_TUPLE, _) => tuples_equal(a as *const PyTuple, b as *const PyTuple),
+        (KIND_SET, _) => compare_sets(a as *const PySet, b as *const PySet, EQUAL),
         _ => a == b,
     }
 }
 
-/// Compares two values. The outcome is `None` if a NaN decides it, unless
-/// `total` is set: then NaN counts as the largest float.
-unsafe fn compare_values(kind: i64, a: u64, b: u64, total: bool, line: i64) -> Option<Ordering> {
-    match kind & 15 {
-        KIND_FLOAT => {
+/// Compares two values. The outcome is `None` if a NaN decides it, unless the
+/// rule has a place for them.
+unsafe fn compare_values(kind: i64, a: u64, b: u64, rule: Rule) -> Option<Ordering> {
+    compare_kinds(kind, a, kind, b, rule)
+}
+
+unsafe fn compare_kinds(first: i64, a: u64, second: i64, b: u64, rule: Rule) -> Option<Ordering> {
+    if first == KIND_INT && second == KIND_INT {
+        return Some((a as i64).cmp(&(b as i64)));
+    }
+    let ((first, a), (second, b)) = (resolve(first, a), resolve(second, b));
+    match (first, second) {
+        (KIND_INT | KIND_BOOL, KIND_INT | KIND_BOOL) => Some((a as i64).cmp(&(b as i64))),
+        (KIND_FLOAT, KIND_FLOAT) => {
             let (a, b) = (f64::from_bits(a), f64::from_bits(b));
-            a.partial_cmp(&b).or_else(|| total.then(|| a.is_nan().cmp(&b.is_nan())))
+            a.partial_cmp(&b).or_else(|| rule.total.then(|| a.is_nan().cmp(&b.is_nan())))
         }
-        KIND_STR => Some(text(a as *const PyStr).cmp(text(b as *const PyStr))),
-        KIND_LIST => {
-            let kind = (*(a as *const PyList)).kind;
-            compare_items(items(a as *const PyList), items(b as *const PyList), |_| kind, total, line)
+        (KIND_INT | KIND_BOOL, KIND_FLOAT) => int_float_order(a as i64, f64::from_bits(b)),
+        (KIND_FLOAT, KIND_INT | KIND_BOOL) => int_float_order(b as i64, f64::from_bits(a)).map(Ordering::reverse),
+        (KIND_BIG, KIND_BIG) => Some(order_bigs(a, b)),
+        (KIND_BIG, KIND_INT | KIND_BOOL) => Some(py_big_int_compare(a, b as i64).cmp(&0)),
+        (KIND_INT | KIND_BOOL, KIND_BIG) => Some(0.cmp(&py_big_int_compare(b, a as i64))),
+        (KIND_BIG, KIND_FLOAT) => order_big_float(a, f64::from_bits(b)),
+        (KIND_FLOAT, KIND_BIG) => order_big_float(b, f64::from_bits(a)).map(Ordering::reverse),
+        (KIND_STR, KIND_STR) | (KIND_BYTES, KIND_BYTES) => Some(raw(a as *const PyStr).cmp(raw(b as *const PyStr))),
+        (KIND_LIST, KIND_LIST) => {
+            let (a, b) = (a as *const PyList, b as *const PyList);
+            compare_items(items(a), items(b), |_| ((*a).kind, (*b).kind), rule)
         }
-        KIND_TUPLE => {
-            let kinds = (*(a as *const PyTuple)).kind;
-            compare_items(tuple_items(a as *const PyTuple), tuple_items(b as *const PyTuple), |i| kinds >> (4 * i), total, line)
+        (KIND_TUPLE, KIND_TUPLE) => {
+            let (a, b) = (a as *const PyTuple, b as *const PyTuple);
+            compare_items(tuple_items(a), tuple_items(b), |i| (tuple_kind(a, i), tuple_kind(b, i)), rule)
         }
-        KIND_OBJECT => {
+        (KIND_OBJECT, KIND_OBJECT) => {
             let (a, b) = (a as *mut PyObject, b as *mut PyObject);
-            Some(if object_order(a, b, HOOK_LT, line) {
+            Some(if object_order(a, b, HOOK_LT, rule.line) {
                 Ordering::Less
-            } else if object_order(b, a, HOOK_LT, line) {
+            } else if object_order(b, a, HOOK_LT, rule.line) {
                 Ordering::Greater
             } else {
                 Ordering::Equal
             })
         }
-        _ => Some((a as i64).cmp(&(b as i64))),
+        _ => {
+            let (first, second) = (type_name(first, a), type_name(second, b));
+            let symbol = rule.symbol;
+            fail(rule.line, &format!("TypeError: '{symbol}' not supported between instances of '{first}' and '{second}'"))
+        }
     }
 }
 
 /// The first items that differ decide, or else the lengths.
-unsafe fn compare_items(a: &[u64], b: &[u64], kind: impl Fn(usize) -> i64, total: bool, line: i64) -> Option<Ordering> {
+unsafe fn compare_items(a: &[u64], b: &[u64], kinds: impl Fn(usize) -> (i64, i64), rule: Rule) -> Option<Ordering> {
     for (i, (x, y)) in a.iter().zip(b).enumerate() {
-        match compare_values(kind(i), *x, *y, total, line) {
+        let (first, second) = kinds(i);
+        // None has no order, but it is equal to itself.
+        let has_order = first == second && (first == KIND_INT || !matches!(resolve(first, *x), (KIND_NONE | KIND_DICT, _)));
+        if !has_order && kinds_equal(first, *x, second, *y) {
+            continue;
+        }
+        match compare_kinds(first, *x, second, *y, rule) {
             Some(Ordering::Equal) => {}
             decided => return decided,
         }
@@ -1357,29 +1564,43 @@ unsafe fn compare_items(a: &[u64], b: &[u64], kind: impl Fn(usize) -> i64, total
 
 /// The order used for sorting.
 unsafe fn order_values(kind: i64, a: u64, b: u64, line: i64) -> Ordering {
-    compare_values(kind, a, b, true, line).unwrap_or(Ordering::Equal)
+    compare_values(kind, a, b, Rule::sort(line)).unwrap_or(Ordering::Equal)
 }
 
 unsafe fn value_repr(kind: i64, value: u64, out: &mut String) {
-    match kind & 15 {
+    let (kind, value) = resolve(kind, value);
+    match kind {
         KIND_INT => out.push_str(int_repr(value as i64, &mut [0; 20])),
         KIND_FLOAT => out.push_str(&float_repr(f64::from_bits(value))),
         KIND_BOOL => out.push_str(bool_repr(value as u8)),
         KIND_STR => str_repr(text(value as *const PyStr), out),
+        KIND_BYTES => bytes_repr(raw(value as *const PyStr), out),
+        KIND_BIG => big_repr(value, out),
+        KIND_COMPLEX => out.push_str(&complex_repr(complex(value as *const PyStr))),
         KIND_LIST => list_repr(value as *const PyList, out),
         KIND_DICT => dict_repr(value as *const PyDict, out),
         KIND_TUPLE => tuple_repr(value as *const PyTuple, out),
+        KIND_SET => set_repr(value as *const PySet, out),
         KIND_OBJECT => object_repr(value as *mut PyObject, out),
+        KIND_ITEMS | KIND_KEYS | KIND_VALUES => view_repr(kind, value as *const PyDict, out),
+        KIND_GENERATOR => {
+            let description = text((*(value as *const PyGenerator)).description);
+            out.push_str(&format!("<{description} at 0x{value:016X}>"));
+        }
+        KIND_TASK => out.push_str(&task_repr(value as *const PyTask)),
         _ => out.push_str("None"),
     }
 }
 
 unsafe fn value_truthy(kind: i64, value: u64, line: i64) -> bool {
-    match kind & 15 {
+    let (kind, value) = resolve(kind, value);
+    match kind {
         KIND_FLOAT => f64::from_bits(value) != 0.0,
-        KIND_STR => py_str_truthy(value as *const PyStr) != 0,
+        KIND_COMPLEX => py_complex_truthy(value as *const PyStr) != 0,
+        KIND_STR | KIND_BYTES => py_str_truthy(value as *const PyStr) != 0,
         KIND_LIST => !items(value as *const PyList).is_empty(),
-        KIND_DICT => dict(value as *const PyDict).len != 0,
+        KIND_DICT | KIND_ITEMS | KIND_KEYS | KIND_VALUES => dict(value as *const PyDict).len != 0,
+        KIND_SET => set(value as *const PySet).len != 0,
         KIND_TUPLE => !tuple_items(value as *const PyTuple).is_empty(),
         KIND_OBJECT => object_truthy(value as *mut PyObject, line),
         _ => value != 0,
@@ -1392,8 +1613,7 @@ unsafe fn value_truthy(kind: i64, value: u64, line: i64) -> bool {
 /// must match the constants in the code generator.
 ///
 /// All items have the same type, so a list can never contain itself, not even
-/// indirectly. The same goes for dicts. That is why reference counting alone
-/// frees everything.
+/// indirectly, except through an object. The same goes for dicts.
 #[repr(C)]
 pub struct PyList {
     refs: i64,
@@ -1530,7 +1750,7 @@ pub unsafe extern "C" fn py_list_equal(a: *const PyList, b: *const PyList) -> u8
 
 unsafe fn lists_equal(a: *const PyList, b: *const PyList) -> bool {
     let (x, y) = (items(a), items(b));
-    x.len() == y.len() && x.iter().zip(y).all(|(x, y)| values_equal((*a).kind, *x, *y))
+    x.len() == y.len() && x.iter().zip(y).all(|(x, y)| kinds_equal((*a).kind, *x, (*b).kind, *y))
 }
 
 #[no_mangle]
@@ -1543,7 +1763,7 @@ pub unsafe extern "C" fn py_list_contains(list: *const PyList, item: u64) -> u8 
 #[no_mangle]
 pub unsafe extern "C" fn py_list_compare(a: *const PyList, b: *const PyList, op: i64, line: i64) -> u8 {
     guard(|| {
-        satisfies(compare_values(KIND_LIST, a as u64, b as u64, false, line), op)
+        satisfies(compare_values(KIND_LIST, a as u64, b as u64, Rule::compare(op, line)), op)
     })
 }
 
@@ -1666,8 +1886,11 @@ unsafe fn sort_list(list: *mut PyList, reverse: u8, line: i64) {
     if items(list).iter().any(|item| holds_objects(kind, *item)) {
         return sort_objects(list, reverse != 0, line);
     }
+    if kind & 255 != KIND_NONE {
+        check_none(items(list), kind, reverse != 0, line);
+    }
     edit(list, |items| {
-        if kind & 15 == KIND_INT && reverse == 0 {
+        if kind & 255 == KIND_INT && reverse == 0 {
             // Equal ints cannot be told apart, so a faster sort will do.
             items.sort_unstable_by_key(|item| *item as i64);
         } else if reverse == 0 {
@@ -1678,9 +1901,23 @@ unsafe fn sort_list(list: *mut PyList, reverse: u8, line: i64) {
     });
 }
 
+/// Reports the first comparison with None that sorting would lead to.
+unsafe fn check_none(items: &[u64], kind: i64, reverse: bool, line: i64) {
+    let name = |i: usize| {
+        let (kind, value) = resolve(kind, items[if reverse { items.len() - 1 - i } else { i }]);
+        type_name(kind, value)
+    };
+    if items.len() > 1 && items.iter().any(|item| resolve(kind, *item).0 == KIND_NONE) {
+        let first = (0..items.len()).position(|i| name(i) == "NoneType").unwrap_or(0).max(1);
+        let (a, b) = (name(first), name(first - 1));
+        fail(line, &format!("TypeError: '<' not supported between instances of '{a}' and '{b}'"));
+    }
+}
+
 /// Whether comparing a value calls methods of the program.
 unsafe fn holds_objects(kind: i64, value: u64) -> bool {
-    match kind & 15 {
+    let (kind, value) = resolve(kind, value);
+    match kind {
         KIND_OBJECT => true,
         KIND_LIST => {
             let list = value as *const PyList;
@@ -1688,7 +1925,7 @@ unsafe fn holds_objects(kind: i64, value: u64) -> bool {
         }
         KIND_TUPLE => {
             let tuple = value as *const PyTuple;
-            tuple_items(tuple).iter().enumerate().any(|(i, item)| holds_objects((*tuple).kind >> (4 * i), *item))
+            tuple_items(tuple).iter().enumerate().any(|(i, item)| holds_objects(tuple_kind(tuple, i), *item))
         }
         _ => false,
     }
@@ -1739,6 +1976,7 @@ unsafe fn sorted_indexes(keys: *const PyList, reverse: bool, line: i64) -> Vec<u
     let keys = items(keys).to_vec();
     let mut from: Vec<usize> = (0..keys.len()).collect();
     if !keys.iter().any(|key| holds_objects(kind, *key)) {
+        check_none(&keys, kind, reverse, line);
         // Equal keys keep their order, also in reverse.
         from.sort_by(|a, b| {
             let (a, b) = if reverse { (*b, *a) } else { (*a, *b) };
@@ -1816,7 +2054,7 @@ pub unsafe extern "C" fn py_list_extreme_by(list: *const PyList, keys: *const Py
         let wanted = if max != 0 { Ordering::Greater } else { Ordering::Less };
         let (kind, keys) = ((*keys).kind, items(keys));
         let better = |best: usize, i: usize| {
-            if compare_values(kind, keys[i], keys[best], false, line) == Some(wanted) { i } else { best }
+            if compare_values(kind, keys[i], keys[best], Rule::extreme(max, line)) == Some(wanted) { i } else { best }
         };
         let Some(best) = (0..keys.len()).reduce(better).and_then(|best| items(list).get(best).copied()) else {
             let name = if max != 0 { "max" } else { "min" };
@@ -1925,13 +2163,20 @@ pub unsafe extern "C" fn py_list_clear(list: *mut PyList) {
 
 #[no_mangle]
 pub unsafe extern "C" fn py_list_sum_int(list: *const PyList, line: i64) -> i64 {
+    if items(list).iter().any(|item| resolve((*list).kind, *item).0 == KIND_NONE) {
+        return raise(line, "TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'");
+    }
     let sum = items(list).iter().try_fold(0i64, |sum, item| sum.checked_add(*item as i64));
     sum.unwrap_or_else(|| overflow(line))
 }
 
 /// Adds with compensation for rounding errors, as Python does since 3.12.
 #[no_mangle]
-pub unsafe extern "C" fn py_list_sum_float(list: *const PyList) -> f64 {
+pub unsafe extern "C" fn py_list_sum_float(list: *const PyList, line: i64) -> f64 {
+    if let Some(i) = items(list).iter().position(|item| resolve((*list).kind, *item).0 == KIND_NONE) {
+        let sum = if i == 0 { "int" } else { "float" };
+        return raise(line, &format!("TypeError: unsupported operand type(s) for +: '{sum}' and 'NoneType'"));
+    }
     let (mut sum, mut lost) = (0.0f64, 0.0f64);
     for item in items(list) {
         let item = f64::from_bits(*item);
@@ -1949,7 +2194,7 @@ pub unsafe extern "C" fn py_list_extreme(list: *const PyList, max: u8, line: i64
         let kind = (*list).kind;
         let wanted = if max != 0 { Ordering::Greater } else { Ordering::Less };
         let best = items(list).iter().copied().reduce(|best, item| {
-            if compare_values(kind, item, best, false, line) == Some(wanted) { item } else { best }
+            if compare_values(kind, item, best, Rule::extreme(max, line)) == Some(wanted) { item } else { best }
         });
         let Some(best) = best else {
             let name = if max != 0 { "max" } else { "min" };
@@ -1968,8 +2213,8 @@ pub unsafe extern "C" fn py_list_extreme(list: *const PyList, max: u8, line: i64
 pub struct PyTuple {
     refs: i64,
     len: usize,
-    /// The kinds of the items, four bits each, the first one lowest.
-    kind: i64,
+    /// The kinds of the items, one byte each. They are never freed.
+    kinds: *const u8,
 }
 
 fn tuple_size(len: usize) -> usize {
@@ -1981,13 +2226,22 @@ unsafe fn tuple_items<'a>(tuple: *const PyTuple) -> &'a [u64] {
     std::slice::from_raw_parts(tuple.add(1) as *const u64, (*tuple).len)
 }
 
-/// The caller must store the items at once.
+unsafe fn tuple_kind(tuple: *const PyTuple, index: usize) -> i64 {
+    *(*tuple).kinds.add(index) as i64
+}
+
+/// The kinds are the characters of a literal. The caller must store the items at
+/// once.
 #[no_mangle]
-pub unsafe extern "C" fn py_tuple_new(kind: i64, len: i64) -> *mut PyTuple {
+pub unsafe extern "C" fn py_tuple_new(kinds: *const PyStr, len: i64) -> *mut PyTuple {
+    new_tuple(bytes(kinds), len)
+}
+
+unsafe fn new_tuple(kinds: *const u8, len: i64) -> *mut PyTuple {
     #[cfg(rustpy_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tuple = heap::allocate_block(tuple_size(len as usize)) as *mut PyTuple;
-    tuple.write(PyTuple { refs: 1, len: len as usize, kind });
+    tuple.write(PyTuple { refs: 1, len: len as usize, kinds });
     tuple
 }
 
@@ -2002,9 +2256,9 @@ pub unsafe extern "C" fn py_tuple_release(tuple: *mut PyTuple) {
         return;
     }
     // Not through `tuple_items`, which would complain about the count of 0.
-    let (len, kind) = ((*tuple).len, (*tuple).kind);
+    let len = (*tuple).len;
     for (i, item) in std::slice::from_raw_parts(tuple.add(1) as *const u64, len).iter().enumerate() {
-        release_values(kind >> (4 * i), [item]);
+        release_values(tuple_kind(tuple, i), [item]);
     }
     #[cfg(not(rustpy_check))]
     heap::free_block(tuple as *mut u8, tuple_size(len));
@@ -2024,35 +2278,42 @@ pub unsafe extern "C" fn py_tuple_equal(a: *const PyTuple, b: *const PyTuple) ->
 
 unsafe fn tuples_equal(a: *const PyTuple, b: *const PyTuple) -> bool {
     let (x, y) = (tuple_items(a), tuple_items(b));
-    let same = |i: usize| values_equal((*a).kind >> (4 * i), x[i], y[i]);
+    let same = |i: usize| kinds_equal(tuple_kind(a, i), x[i], tuple_kind(b, i), y[i]);
     x.len() == y.len() && (0..x.len()).all(same)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn py_tuple_compare(a: *const PyTuple, b: *const PyTuple, op: i64, line: i64) -> u8 {
     guard(|| {
-        satisfies(compare_values(KIND_TUPLE, a as u64, b as u64, false, line), op)
+        satisfies(compare_values(KIND_TUPLE, a as u64, b as u64, Rule::compare(op, line)), op)
     })
 }
 
-/// The item at an index that is only known now. All items have the same type.
+/// The item at an index that is only known now. All items have the same type, or
+/// can be None. `kind` includes them all.
 #[no_mangle]
-pub unsafe extern "C" fn py_tuple_index(tuple: *const PyTuple, index: i64, line: i64) -> u64 {
+pub unsafe extern "C" fn py_tuple_index(tuple: *const PyTuple, index: i64, kind: i64, line: i64) -> u64 {
     let items = tuple_items(tuple);
     let at = if index < 0 { index + items.len() as i64 } else { index };
-    let Some(item) = usize::try_from(at).ok().and_then(|at| items.get(at)) else {
+    let Some((at, item)) = usize::try_from(at).ok().and_then(|at| Some((at, items.get(at)?))) else {
         return raise(line, "IndexError: tuple index out of range");
     };
-    retain_values((*tuple).kind, [item]);
-    *item
+    retain_values(tuple_kind(tuple, at), [item]);
+    guard(|| convert(tuple_kind(tuple, at), *item, kind, line))
 }
 
-/// All items must have the same type.
+/// `kind` is that of the items of the list, and includes those of the tuple.
 #[no_mangle]
-pub unsafe extern "C" fn py_tuple_to_list(tuple: *const PyTuple) -> *mut PyList {
+pub unsafe extern "C" fn py_tuple_to_list(tuple: *const PyTuple, kind: i64, line: i64) -> *mut PyList {
     let items = tuple_items(tuple);
-    retain_values((*tuple).kind, items);
-    new_list((*tuple).kind & 15, items.to_vec())
+    guard(|| {
+        let item = |(i, item): (usize, &u64)| {
+            retain_values(tuple_kind(tuple, i), [item]);
+            convert(tuple_kind(tuple, i), *item, kind, line)
+        };
+        let items: Vec<u64> = items.iter().enumerate().map(item).collect();
+        new_list(kind, items)
+    })
 }
 
 unsafe fn tuple_repr(tuple: *const PyTuple, out: &mut String) {
@@ -2062,7 +2323,7 @@ unsafe fn tuple_repr(tuple: *const PyTuple, out: &mut String) {
         if i > 0 {
             out.push_str(", ");
         }
-        value_repr((*tuple).kind >> (4 * i), *item, out);
+        value_repr(tuple_kind(tuple, i), *item, out);
     }
     out.push_str(if items.len() == 1 { ",)" } else { ")" });
 }
@@ -2104,13 +2365,18 @@ struct ClassData {
     function: Option<String>,
     /// The only value of a function that captures nothing. It is never freed.
     value: *mut PyObject,
-    parent: Option<usize>,
+    /// All classes that it derives from.
+    bases: Vec<usize>,
+    /// Whether objects can be dict keys.
+    is_hashable: bool,
+    /// Whether objects can refer to themselves through others.
+    is_tracked: bool,
     /// For exceptions and types, the attribute with the text that `str` gives.
     text: Option<usize>,
     /// The kinds of the attributes.
     fields: Vec<i64>,
     /// Methods that the runtime calls, with the classes that a second operand must have.
-    hooks: [Option<(*const u8, usize)>; 9],
+    hooks: [Option<(*const u8, usize)>; 10],
 }
 
 // The positions in `HOOKS` in the type analysis.
@@ -2123,6 +2389,7 @@ const HOOK_GT: usize = 5;
 const HOOK_GE: usize = 6;
 const HOOK_LEN: usize = 7;
 const HOOK_BOOL: usize = 8;
+const HOOK_HASH: usize = 9;
 
 static CLASSES: Single<Vec<ClassData>> = Single(std::cell::UnsafeCell::new(Vec::new()));
 
@@ -2132,25 +2399,42 @@ unsafe fn class_data(id: usize) -> &'static ClassData {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn py_class_define(id: i64, name: *const PyStr, parent: i64) {
+pub unsafe extern "C" fn py_class_define(id: i64, name: *const PyStr) {
     let name = text(name);
-    let parent = usize::try_from(parent).ok();
     let hidden = match name {
         // If the program has the builtin exceptions, this is the first class.
         "BaseException" | "@BaseException" if id == 0 => Some(TEXT),
         "@type" => Some(TYPE_TEXT),
-        _ => parent.and_then(|parent| class_data(parent).text),
+        _ => None,
     };
     let class = ClassData {
         name: name.to_string(),
         function: None,
         value: std::ptr::null_mut(),
-        parent,
+        bases: Vec::new(),
+        is_hashable: true,
+        is_tracked: false,
         text: hidden,
         fields: Vec::new(),
-        hooks: [None; 9],
+        hooks: [None; 10],
     };
     (*CLASSES.0.get()).push(class);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_class_base(id: i64, base: i64) {
+    let hidden = class_data(base as usize).text;
+    let class = &mut (&mut *CLASSES.0.get())[id as usize];
+    class.bases.push(base as usize);
+    class.text = class.text.or(hidden);
+}
+
+/// Adds 1 if objects cannot be dict keys, and 2 if they can refer to each other
+/// in a circle.
+#[no_mangle]
+pub unsafe extern "C" fn py_class_flags(id: i64, flags: i64) {
+    let class = &mut (&mut *CLASSES.0.get())[id as usize];
+    (class.is_hashable, class.is_tracked) = (flags & 1 == 0, flags & 2 != 0);
 }
 
 #[no_mangle]
@@ -2165,7 +2449,7 @@ pub unsafe extern "C" fn py_class_hook(id: i64, hook: i64, function: *const u8, 
 
 #[no_mangle]
 pub unsafe extern "C" fn py_function_define(id: i64, name: *const PyStr, description: *const PyStr) {
-    py_class_define(id, name, -1);
+    py_class_define(id, name);
     (&mut *CLASSES.0.get())[id as usize].function = Some(text(description).to_string());
 }
 
@@ -2219,10 +2503,19 @@ pub unsafe extern "C" fn py_object_new(class: i64) -> *mut PyObject {
     #[cfg(rustpy_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let class = class as usize;
-    let fields = class_data(class).fields.len();
-    let object = heap::allocate_block(object_size(fields)) as *mut PyObject;
+    let data = class_data(class);
+    let fields = data.fields.len();
+    let object = if data.is_tracked {
+        collect_if_due();
+        heap::allocate_block(object_size(fields) + HIDDEN).add(HIDDEN) as *mut PyObject
+    } else {
+        heap::allocate_block(object_size(fields)) as *mut PyObject
+    };
     object.write(PyObject { refs: 1, class, assigned: 0 });
     std::ptr::write_bytes(attributes(object), 0, fields);
+    if data.is_tracked {
+        track(object);
+    }
     object
 }
 
@@ -2264,12 +2557,19 @@ pub unsafe extern "C" fn py_object_release(object: *mut PyObject) {
 }
 
 unsafe fn free_object(object: *mut PyObject) {
-    let fields = &class_data((*object).class).fields;
+    close_with(object);
+    let ClassData { fields, is_tracked, .. } = class_data((*object).class);
+    if *is_tracked {
+        untrack(object);
+    }
     for (i, kind) in fields.iter().enumerate() {
         release_values(*kind, [&*attributes(object).add(i)]);
     }
     #[cfg(not(rustpy_check))]
-    heap::free_block(object as *mut u8, object_size(fields.len()));
+    {
+        let hidden = if *is_tracked { HIDDEN } else { 0 };
+        heap::free_block((object as *mut u8).sub(hidden), object_size(fields.len()) + hidden);
+    }
     #[cfg(rustpy_check)]
     {
         // Kept and marked as dead, so that later use is noticed.
@@ -2290,12 +2590,42 @@ pub unsafe extern "C" fn py_object_mark(object: *mut PyObject, attribute: i64) {
     (*object).assigned |= 1 << attribute;
 }
 
+/// Comes after the module of an imported class, see `with_module` in the compiler.
+const MODULE_MARK: char = '¦';
+
+/// What `type(object).__name__` gives.
 unsafe fn class_name(object: *const PyObject) -> &'static str {
+    // The names of the module and of the classes around it come first.
+    marked_name(object).rsplit(['.', MODULE_MARK]).next().unwrap_or("")
+}
+
+/// The name of the class with those of the classes around it, and after the name
+/// of its module and a [`MODULE_MARK`], if that is not the main file.
+unsafe fn marked_name(object: *const PyObject) -> &'static str {
     if object.is_null() { "NoneType" } else { class_data((*object).class).name.trim_start_matches('@') }
+}
+
+/// The same as Python shows it, but without `__main__`.
+unsafe fn qualified_name(object: *const PyObject) -> String {
+    marked_name(object).replace(MODULE_MARK, ".")
+}
+
+/// The name of a class with its module. Up to the class `last_builtin`, classes
+/// have none.
+unsafe fn full_name(object: *const PyObject, last_builtin: usize) -> String {
+    let class = (*object).class;
+    if last_builtin > 0 && class <= last_builtin || marked_name(object).contains(MODULE_MARK) {
+        return qualified_name(object);
+    }
+    format!("__main__.{}", qualified_name(object))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn py_no_attribute(object: *const PyObject, name: *const PyStr, line: i64) {
+    // In some cases the compiler already knows the message.
+    if text(name).contains(": ") {
+        return raise(line, text(name));
+    }
     raise(line, &format!("AttributeError: '{}' object has no attribute '{}'", class_name(object), text(name)))
 }
 
@@ -2309,14 +2639,7 @@ unsafe fn hook(object: *const PyObject, hook: usize) -> Option<(*const u8, usize
 }
 
 unsafe fn is_subclass(class: usize, of: usize) -> bool {
-    let mut class = Some(class);
-    while let Some(id) = class {
-        if id == of {
-            return true;
-        }
-        class = class_data(id).parent;
-    }
-    false
+    class == of || class_data(class).bases.contains(&of)
 }
 
 /// Compares with the method `index` of `a`, or else with `reflected` of `b`,
@@ -2446,7 +2769,7 @@ unsafe fn object_to_repr(object: *mut PyObject) -> *const PyStr {
             let name = if is_exception(object) { class_name(object) } else { "" };
             return new_str(&format!("{name}{}", text(args)));
         }
-        new_str(&format!("<__main__.{} object at 0x{:016X}>", class_name(object), object as usize))
+        new_str(&format!("<{} object at 0x{:016X}>", full_name(object, 0), object as usize))
     })
 }
 
@@ -2480,6 +2803,192 @@ pub unsafe extern "C" fn py_object_print(object: *mut PyObject) {
     })
 }
 
+// ---- Circles of objects ----
+
+// Reference counting does not free objects that refer to each other in a
+// circle. The compiler knows which classes and functions can be part of one.
+// Their objects are tracked, and searched for circles whenever there are many
+// more of them than after the last search. An object that has more references
+// than those from tracked objects is in use, and so is everything it refers to.
+// All other tracked objects are garbage.
+
+/// Tracked objects have so many bytes in front of them, see [`hidden`].
+const HIDDEN: usize = 16;
+
+struct Tracked {
+    objects: Vec<*mut PyObject>,
+    /// How many objects there can be before the next search.
+    limit: usize,
+}
+
+const FEW_OBJECTS: usize = 10_000;
+
+static TRACKED: Single<Tracked> =
+    Single(std::cell::UnsafeCell::new(Tracked { objects: Vec::new(), limit: FEW_OBJECTS }));
+
+/// The position of a tracked object in the list, and during a search, how many
+/// of its references are not explained yet.
+unsafe fn hidden<'a>(object: *mut PyObject) -> &'a mut (usize, i64) {
+    &mut *((object as *mut u8).sub(HIDDEN) as *mut (usize, i64))
+}
+
+unsafe fn track(object: *mut PyObject) {
+    let objects = &mut (*TRACKED.0.get()).objects;
+    *hidden(object) = (objects.len(), 0);
+    objects.push(object);
+}
+
+unsafe fn untrack(object: *mut PyObject) {
+    let objects = &mut (*TRACKED.0.get()).objects;
+    let place = hidden(object).0;
+    objects.swap_remove(place);
+    if let Some(moved) = objects.get(place) {
+        hidden(*moved).0 = place;
+    }
+}
+
+unsafe fn collect_if_due() {
+    let tracked = TRACKED.0.get();
+    if (*tracked).objects.len() >= (*tracked).limit {
+        collect_circles();
+        (*tracked).limit = ((*tracked).objects.len() * 2).max(FEW_OBJECTS);
+    }
+}
+
+/// The marker for a tracked object that is in use.
+const IN_USE: i64 = -1;
+
+/// A search for circles.
+#[derive(Default)]
+struct Search {
+    /// The lists, dicts and tuples that were found: how many of their references
+    /// are not explained, or [`IN_USE`].
+    containers: std::collections::HashMap<u64, i64>,
+    waiting: Vec<(i64, u64)>,
+}
+
+/// Calls `visit` for all values in a value of the given kind.
+unsafe fn visit_parts(kind: i64, value: u64, mut visit: impl FnMut(i64, u64)) {
+    match kind & 255 {
+        KIND_LIST => {
+            let list = value as *const PyList;
+            items(list).iter().for_each(|item| visit((*list).kind, *item));
+        }
+        KIND_DICT => {
+            let dict = dict(value as *const PyDict);
+            for entry in dict.live() {
+                visit(dict.kind, entry.key);
+                visit(dict.value_kind(), entry.value);
+            }
+        }
+        KIND_SET => {
+            let set = set(value as *const PySet);
+            set.live().for_each(|place| visit(set.kind, place.key));
+        }
+        KIND_TUPLE => {
+            let tuple = value as *const PyTuple;
+            tuple_items(tuple).iter().enumerate().for_each(|(i, item)| visit(tuple_kind(tuple, i), *item));
+        }
+        KIND_OBJECT => {
+            let object = value as *mut PyObject;
+            let fields = &class_data((*object).class).fields;
+            fields.iter().enumerate().for_each(|(i, kind)| visit(*kind, *attributes(object).add(i)));
+        }
+        _ => {}
+    }
+}
+
+/// Whether a value can lead to a tracked object.
+unsafe fn may_lead_on(kind: i64, value: u64) -> bool {
+    let holds = |kind: i64| matches!(kind & 255, KIND_LIST | KIND_DICT | KIND_SET | KIND_TUPLE | KIND_OBJECT);
+    if value == 0 {
+        return false;
+    }
+    match kind & 255 {
+        KIND_LIST => holds((*(value as *const PyList)).kind),
+        KIND_SET => holds((*(value as *const PySet)).kind),
+        KIND_DICT => holds((*(value as *const PyDict)).kind) || holds((*(value as *const PyDict)).kind >> 8),
+        KIND_TUPLE => {
+            let tuple = value as *const PyTuple;
+            (0..(*tuple).len).any(|i| holds(tuple_kind(tuple, i)))
+        }
+        // The compiler makes sure that no circle leads through others.
+        KIND_OBJECT => class_data((*(value as *const PyObject)).class).is_tracked,
+        _ => false,
+    }
+}
+
+impl Search {
+    /// Notes that a tracked object, or a container it refers to, has a reference
+    /// to this value.
+    unsafe fn explain(&mut self, kind: i64, value: u64) {
+        if !may_lead_on(kind, value) {
+            return;
+        }
+        if kind & 255 == KIND_OBJECT {
+            hidden(value as *mut PyObject).1 -= 1;
+            return;
+        }
+        let waiting = &mut self.waiting;
+        *self.containers.entry(value).or_insert_with(|| {
+            waiting.push((kind, value));
+            // Every heap object starts with the number of its references.
+            *(value as *const i64)
+        }) -= 1;
+    }
+
+    unsafe fn use_value(&mut self, kind: i64, value: u64) {
+        if !may_lead_on(kind, value) {
+            return;
+        }
+        let state = if kind & 255 == KIND_OBJECT {
+            &mut hidden(value as *mut PyObject).1
+        } else {
+            self.containers.get_mut(&value).expect("the first pass finds all containers")
+        };
+        if *state != IN_USE {
+            *state = IN_USE;
+            self.waiting.push((kind, value));
+        }
+    }
+}
+
+/// Frees tracked objects that nothing outside of circles refers to.
+unsafe fn collect_circles() {
+    let objects = (*TRACKED.0.get()).objects.clone();
+    let mut search = Search::default();
+    let mut containers = Vec::new();
+    for object in &objects {
+        hidden(*object).1 = (**object).refs;
+    }
+    for object in &objects {
+        visit_parts(KIND_OBJECT, *object as u64, |kind, value| search.explain(kind, value));
+        while let Some((kind, value)) = search.waiting.pop() {
+            containers.push((kind, value));
+            visit_parts(kind, value, |kind, value| search.explain(kind, value));
+        }
+    }
+    let objects_in_use = objects.iter().map(|object| (KIND_OBJECT, *object as u64));
+    let objects_in_use: Vec<_> = objects_in_use.filter(|(_, object)| hidden(*object as *mut PyObject).1 > 0).collect();
+    let containers_in_use: Vec<_> = containers.into_iter().filter(|(_, value)| search.containers[value] > 0).collect();
+    for (kind, value) in objects_in_use.into_iter().chain(containers_in_use) {
+        search.use_value(kind, value);
+        while let Some((kind, value)) = search.waiting.pop() {
+            visit_parts(kind, value, |kind, value| search.use_value(kind, value));
+        }
+    }
+    let garbage: Vec<_> = objects.into_iter().filter(|object| hidden(*object).1 != IN_USE).collect();
+    // They must all stay until none of them refers to another one any more.
+    garbage.iter().for_each(|object| (**object).refs += 1);
+    for object in &garbage {
+        for (i, kind) in class_data((**object).class).fields.iter().enumerate() {
+            let old = std::mem::replace(&mut *attributes(*object).add(i), 0);
+            release_values(*kind, [&old]);
+        }
+    }
+    garbage.into_iter().for_each(|object| py_object_release(object));
+}
+
 // ---- Dicts ----
 
 /// A dict. The entries are kept in insertion order, and a hash table holds
@@ -2506,14 +3015,21 @@ struct Entry {
 }
 
 /// Hashes a key. The result is never 0.
+///
+/// This can call `__hash__`, and looking for a key `__eq__`. These can fail, and
+/// even change the dict.
 unsafe fn hash_key(kind: i64, key: u64) -> u64 {
     fn mix(state: u64, word: u64) -> u64 {
         let product = (state ^ word) as u128 * 0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835;
         (product as u64) ^ ((product >> 64) as u64)
     }
-    let hash = match kind & 15 {
-        KIND_STR => {
-            let bytes = text(key as *const PyStr).as_bytes();
+    if kind & 255 == KIND_INT {
+        return mix(1, key) | 1 << 63;
+    }
+    let (kind, key) = resolve(kind, key);
+    let hash = match kind {
+        KIND_STR | KIND_BYTES => {
+            let bytes = raw(key as *const PyStr);
             let mut chunks = bytes.chunks_exact(8);
             let mut hash = bytes.len() as u64;
             for chunk in &mut chunks {
@@ -2524,36 +3040,141 @@ unsafe fn hash_key(kind: i64, key: u64) -> u64 {
         }
         KIND_TUPLE => {
             let tuple = key as *const PyTuple;
-            tuple_items(tuple).iter().enumerate().fold(1, |hash, (i, item)| mix(hash, hash_key((*tuple).kind >> (4 * i), *item)))
+            tuple_items(tuple).iter().enumerate().fold(1, |hash, (i, item)| mix(hash, hash_key(tuple_kind(tuple, i), *item)))
         }
-        // 0.0 and -0.0 are equal.
-        KIND_FLOAT if f64::from_bits(key) == 0.0 => mix(1, 0),
+        // Equal to an int, which must have the same hash.
+        KIND_FLOAT if f64::from_bits(key) as i64 as f64 == f64::from_bits(key) => mix(1, f64::from_bits(key) as i64 as u64),
+        KIND_NONE => mix(1, NONE_HASH as u64),
+        // A large float can be equal to one.
+        KIND_BIG => mix(1, big_hash(key) as u64),
+        KIND_COMPLEX => match complex(key as *const PyStr) {
+            (real, 0.0) => hash_key(KIND_FLOAT, real.to_bits()),
+            number => mix(1, complex_hash(number) as u64),
+        },
+        KIND_FLOAT if f64::from_bits(key).is_finite() => mix(1, hash_value(KIND_FLOAT, key) as u64),
+        KIND_OBJECT => mix(1, hash_object(key as *mut PyObject) as u64),
         _ => mix(1, key),
     };
     hash | 1 << 63
 }
 
+/// Runs something that looks for a key. Only objects need the guard.
+unsafe fn with_key<T>(this: *const PyDict, run: impl FnOnce() -> T) -> T {
+    check_alive(this);
+    guard_keys((*this).kind, run)
+}
+
+/// Runs something that compares keys of this kind.
+unsafe fn guard_keys<T>(kind: i64, run: impl FnOnce() -> T) -> T {
+    if keys_call(kind) { guard(run) } else { run() }
+}
+
+/// The hash of an object, as `hash` gives it.
+/// Of None, like in CPython.
+const NONE_HASH: i64 = 0xFCA8_6420;
+
+unsafe fn hash_object(object: *mut PyObject) -> i64 {
+    if object.is_null() {
+        return NONE_HASH;
+    }
+    if let Some((function, _)) = hook(object, HOOK_HASH) {
+        py_object_retain(object);
+        let function: unsafe extern "C" fn(*mut PyObject) -> i64 = std::mem::transmute(function);
+        let hash = function(object);
+        check_raised();
+        return if hash == -1 { -2 } else { hash };
+    }
+    if !class_data((*object).class).is_hashable {
+        fail(0, &format!("TypeError: unhashable type: '{}'", class_name(object)));
+    }
+    object as i64 >> 4
+}
+
+/// CPython calculates with this prime number.
+const HASH_PRIME: u64 = (1 << 61) - 1;
+
+/// The same hash as in CPython, except for strings, which have a different one
+/// there each time.
+unsafe fn hash_value(kind: i64, value: u64) -> i64 {
+    let (kind, value) = resolve(kind, value);
+    let signed = |hash: u64, negative: bool| match if negative { -(hash as i64) } else { hash as i64 } {
+        -1 => -2,
+        hash => hash,
+    };
+    match kind & 255 {
+        KIND_INT | KIND_BOOL => signed((value as i64).unsigned_abs() % HASH_PRIME, (value as i64) < 0),
+        KIND_FLOAT => {
+            let number = f64::from_bits(value);
+            if number.is_infinite() {
+                return if number > 0.0 { 314_159 } else { -314_159 };
+            }
+            if number.is_nan() || number == 0.0 {
+                return 0;
+            }
+            // number = mantissa * 2 ** exponent, and 2 ** 61 counts as 1.
+            let bits = number.abs().to_bits();
+            let (fraction, power) = (bits & ((1 << 52) - 1), (bits >> 52) as i64);
+            let mantissa = if power == 0 { fraction } else { fraction | 1 << 52 };
+            let shift = (power.max(1) - 1075).rem_euclid(61);
+            signed((((mantissa as u128) << shift) % HASH_PRIME as u128) as u64, number < 0.0)
+        }
+        KIND_BIG => big_hash(value),
+        KIND_COMPLEX => complex_hash(complex(value as *const PyStr)),
+        KIND_STR | KIND_BYTES if raw(value as *const PyStr).is_empty() => 0,
+        KIND_TUPLE => {
+            let tuple = value as *const PyTuple;
+            let mut hash = 2_870_177_450_012_600_261_u64;
+            for (i, item) in tuple_items(tuple).iter().enumerate() {
+                let part = hash_value(tuple_kind(tuple, i), *item) as u64;
+                hash = hash.wrapping_add(part.wrapping_mul(14_029_467_366_897_019_727));
+                hash = hash.rotate_left(31).wrapping_mul(11_400_714_785_074_694_791);
+            }
+            hash = hash.wrapping_add((*tuple).len as u64 ^ 2_870_177_450_012_600_261 ^ 3_527_539);
+            if hash == u64::MAX { 1_546_275_796 } else { hash as i64 }
+        }
+        KIND_OBJECT => hash_object(value as *mut PyObject),
+        KIND_STR | KIND_BYTES => (hash_key(kind, value) << 1 >> 2) as i64,
+        // None
+        _ => NONE_HASH,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_hash(kind: i64, value: u64) -> i64 {
+    guard(|| hash_value(kind, value))
+}
+
 impl PyDict {
     fn value_kind(&self) -> i64 {
-        self.kind >> 4
+        self.kind >> 8
     }
 
     fn live(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|entry| entry.hash != 0)
     }
 
-    unsafe fn find(&self, hash: u64, key: u64) -> Option<usize> {
-        let mask = self.table.len().checked_sub(1)?;
+    unsafe fn find(this: *const PyDict, hash: u64, key: u64) -> Option<usize> {
+        let mask = dict(this).table.len().checked_sub(1)?;
         let mut place = hash as usize & mask;
-        while self.table[place] != 0 {
-            let index = self.table[place] as usize - 1;
-            let entry = &self.entries[index];
-            if entry.hash == hash && values_equal(self.kind, entry.key, key) {
-                return Some(index);
+        loop {
+            // Comparing objects can change the dict, so nothing is kept.
+            let now = dict(this);
+            let index = (now.table[place] as usize).checked_sub(1)?;
+            let entry = now.entries[index];
+            if entry.hash == hash {
+                let equal = values_equal(now.kind, entry.key, key);
+                let now = dict(this);
+                let same = now.table.len() == mask + 1
+                    && now.entries.get(index).is_some_and(|now| (now.hash, now.key) == (hash, entry.key));
+                if !same {
+                    return Self::find(this, hash, key);
+                }
+                if equal {
+                    return Some(index);
+                }
             }
             place = (place + 1) & mask;
         }
-        None
     }
 
     fn place(table: &mut [u32], hash: u64, index: usize) {
@@ -2634,7 +3255,7 @@ pub extern "C" fn py_dict_new(kind: i64, capacity: i64) -> *mut PyDict {
 unsafe fn release_entries(kind: i64, entries: &[Entry]) {
     let live = || entries.iter().filter(|entry| entry.hash != 0);
     release_values(kind, live().map(|entry| &entry.key));
-    release_values(kind >> 4, live().map(|entry| &entry.value));
+    release_values(kind >> 8, live().map(|entry| &entry.value));
 }
 
 #[no_mangle]
@@ -2670,20 +3291,24 @@ unsafe fn key_error(kind: i64, key: u64, line: i64) -> ! {
 /// The address of the value for a key that must exist.
 #[no_mangle]
 pub unsafe extern "C" fn py_dict_item(this: *const PyDict, key: u64, line: i64) -> *const u64 {
-    let this = dict(this);
-    match this.find(hash_key(this.kind, key), key) {
-        Some(index) => &this.entries[index].value,
-        None => guard(|| key_error(this.kind, key, line)),
-    }
+    with_key(this, || match PyDict::find(this, hash_key((*this).kind, key), key) {
+        Some(index) => &dict(this).entries[index].value as *const u64,
+        None => guard(|| key_error((*this).kind, key, line)),
+    })
 }
 
 /// The address of the value for a key, which is added if necessary. The caller
 /// must store a value there; a new one is 0.
 #[no_mangle]
 pub unsafe extern "C" fn py_dict_slot(this: *mut PyDict, key: u64) -> *mut u64 {
+    with_key(this, || dict_slot(this, key))
+}
+
+unsafe fn dict_slot(this: *mut PyDict, key: u64) -> *mut u64 {
+    let hash = hash_key((*this).kind, key);
+    let found = PyDict::find(this, hash, key);
     let this = dict_mut(this);
-    let hash = hash_key(this.kind, key);
-    if let Some(index) = this.find(hash, key) {
+    if let Some(index) = found {
         return &mut this.entries[index].value;
     }
     retain_values(this.kind, &[key]);
@@ -2714,8 +3339,7 @@ pub unsafe extern "C" fn py_dict_entry_value(this: *const PyDict, index: i64) ->
 
 #[no_mangle]
 pub unsafe extern "C" fn py_dict_contains(this: *const PyDict, key: u64) -> u8 {
-    let this = dict(this);
-    this.find(hash_key(this.kind, key), key).is_some() as u8
+    with_key(this, || PyDict::find(this, hash_key((*this).kind, key), key).is_some() as u8)
 }
 
 #[no_mangle]
@@ -2725,8 +3349,8 @@ pub unsafe extern "C" fn py_dict_equal(a: *const PyDict, b: *const PyDict) -> u8
 
 unsafe fn dicts_equal(a: *const PyDict, b: *const PyDict) -> bool {
     let (a, b) = (dict(a), dict(b));
-    let same = |entry: &Entry| match b.find(entry.hash, entry.key) {
-        Some(index) => values_equal(a.value_kind(), entry.value, b.entries[index].value),
+    let same = |entry: &Entry| match PyDict::find(b, entry.hash, entry.key) {
+        Some(index) => kinds_equal(a.value_kind(), entry.value, b.value_kind(), b.entries[index].value),
         None => false,
     };
     a.len == b.len && a.live().all(same)
@@ -2734,46 +3358,53 @@ unsafe fn dicts_equal(a: *const PyDict, b: *const PyDict) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn py_dict_get(this: *const PyDict, key: u64, default: u64) -> u64 {
-    let this = dict(this);
-    let found = this.find(hash_key(this.kind, key), key);
-    let value = found.map_or(default, |index| this.entries[index].value);
-    retain_values(this.value_kind(), &[value]);
-    value
+    with_key(this, || {
+        let found = PyDict::find(this, hash_key((*this).kind, key), key);
+        let this = dict(this);
+        let value = found.map_or(default, |index| this.entries[index].value);
+        retain_values(this.value_kind(), &[value]);
+        value
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn py_dict_pop(this: *mut PyDict, key: u64, line: i64) -> u64 {
-    let this = dict_mut(this);
-    match this.find(hash_key(this.kind, key), key) {
-        Some(index) => this.remove(index),
-        None => guard(|| key_error(this.kind, key, line)),
-    }
+    with_key(this, || match PyDict::find(this, hash_key((*this).kind, key), key) {
+        Some(index) => dict_mut(this).remove(index),
+        None => guard(|| key_error((*this).kind, key, line)),
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn py_dict_pop_or(this: *mut PyDict, key: u64, default: u64) -> u64 {
-    let this = dict_mut(this);
-    if let Some(index) = this.find(hash_key(this.kind, key), key) {
-        return this.remove(index);
-    }
-    retain_values(this.value_kind(), &[default]);
-    default
+    with_key(this, || {
+        let found = PyDict::find(this, hash_key((*this).kind, key), key);
+        let this = dict_mut(this);
+        if let Some(index) = found {
+            return this.remove(index);
+        }
+        retain_values(this.value_kind(), &[default]);
+        default
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn py_dict_set_default(this: *mut PyDict, key: u64, default: u64) -> u64 {
-    let this = dict_mut(this);
-    let hash = hash_key(this.kind, key);
-    let value = match this.find(hash, key) {
-        Some(index) => this.entries[index].value,
-        None => {
-            retain_values(this.kind, &[key]);
-            retain_values(this.value_kind(), &[default]);
-            this.insert(hash, key, default).value
-        }
-    };
-    retain_values(this.value_kind(), &[value]);
-    value
+    with_key(this, || {
+        let hash = hash_key((*this).kind, key);
+        let found = PyDict::find(this, hash, key);
+        let this = dict_mut(this);
+        let value = match found {
+            Some(index) => this.entries[index].value,
+            None => {
+                retain_values(this.kind, &[key]);
+                retain_values(this.value_kind(), &[default]);
+                this.insert(hash, key, default).value
+            }
+        };
+        retain_values(this.value_kind(), &[value]);
+        value
+    })
 }
 
 #[no_mangle]
@@ -2782,13 +3413,27 @@ pub unsafe extern "C" fn py_dict_update(this: *mut PyDict, other: *const PyDict)
         return;
     }
     let kind = (*this).kind;
-    for entry in dict(other).live() {
-        let slot = py_dict_slot(this, entry.key);
-        retain_values(kind >> 4, &[entry.value]);
-        let old = std::mem::replace(&mut *slot, entry.value);
-        // The value of a new key is 0, a null pointer.
-        release_values(kind >> 4, &[old]);
-    }
+    with_key(this, || {
+        let mut index = 0;
+        // Methods of the keys could change the other dict.
+        while let Some(entry) = dict(other).entries.get(index).copied() {
+            index += 1;
+            if entry.hash == 0 {
+                continue;
+            }
+            retain_values(kind, &[entry.key]);
+            retain_values(kind >> 8, &[entry.value]);
+            let slot = catch(|| dict_slot(this, entry.key));
+            release_values(kind, &[entry.key]);
+            let slot = slot.unwrap_or_else(|raised| {
+                release_values(kind >> 8, &[entry.value]);
+                resume_unwind(raised)
+            });
+            let old = std::mem::replace(&mut *slot, entry.value);
+            // The value of a new key is 0, a null pointer.
+            release_values(kind >> 8, &[old]);
+        }
+    })
 }
 
 #[no_mangle]
@@ -2806,7 +3451,7 @@ pub unsafe extern "C" fn py_dict_add_rest(this: *mut PyDict, other: *const PyDic
     for entry in dict(other).live() {
         if !text(names).split(',').any(|name| name == text(entry.key as *const PyStr)) {
             let slot = py_dict_slot(this, entry.key);
-            retain_values(kind >> 4, &[entry.value]);
+            retain_values(kind >> 8, &[entry.value]);
             *slot = entry.value;
         }
     }
@@ -2897,7 +3542,7 @@ pub unsafe extern "C" fn py_dict_keys(this: *const PyDict) -> *mut PyList {
     let this = dict(this);
     let keys: Vec<u64> = this.live().map(|entry| entry.key).collect();
     retain_values(this.kind, &keys);
-    new_list(this.kind & 15, keys)
+    new_list(this.kind & 255, keys)
 }
 
 #[no_mangle]
@@ -2936,6 +3581,617 @@ pub unsafe extern "C" fn py_dict_print(this: *const PyDict) {
     guard(|| {
         let mut out = String::new();
         dict_repr(this, &mut out);
+        write(&out);
+    })
+}
+
+// ---- Sets ----
+
+/// A set. The table works exactly as in CPython, so that sets of numbers have
+/// the same order. Compiled code reads `len` directly.
+#[repr(C)]
+pub struct PySet {
+    refs: i64,
+    /// The number of items.
+    len: usize,
+    /// The kind of the items.
+    kind: i64,
+    /// The size is a power of two.
+    table: Vec<Place>,
+    /// The number of places that are not free, which includes removed items.
+    fill: usize,
+    /// Where `pop` continues to search.
+    finger: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Place {
+    hash: u64,
+    key: u64,
+}
+
+/// Hashes that no key has: of a place that is free, and of a removed item.
+const FREE: u64 = 1 << 63;
+const REMOVED: u64 = u64::MAX;
+const FREE_PLACE: Place = Place { hash: FREE, key: 0 };
+
+unsafe fn set_hash(kind: i64, key: u64) -> u64 {
+    match hash_value(kind, key) as u64 {
+        FREE | REMOVED => 1,
+        hash => hash,
+    }
+}
+
+/// Whether comparing keys of this kind may run methods of the program. They can
+/// fail, and even change the container that is being searched.
+fn keys_call(kind: i64) -> bool {
+    matches!(kind & 255, KIND_OBJECT | KIND_TUPLE)
+}
+
+/// Keys that stay alive for as long as this does.
+struct Held {
+    kind: i64,
+    places: Vec<Place>,
+}
+
+impl Held {
+    unsafe fn new(kind: i64, places: Vec<Place>) -> Held {
+        retain_values(kind, places.iter().map(|place| &place.key));
+        Held { kind, places }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe { release_values(self.kind, self.places.iter().map(|place| &place.key)) }
+    }
+}
+
+/// A set that is released if making it fails.
+struct Unfinished(*mut PySet);
+
+impl Unfinished {
+    fn finish(self) -> *mut PySet {
+        let set = self.0;
+        std::mem::forget(self);
+        set
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        unsafe { py_set_release(self.0) }
+    }
+}
+
+/// Looks at the places for a hash in order until `found` returns something.
+#[inline]
+fn search<T>(size: usize, hash: u64, mut found: impl FnMut(usize) -> Option<T>) -> T {
+    let mask = size - 1;
+    let (mut start, mut rest) = (hash as usize & mask, hash);
+    loop {
+        // Neighbours come first, except near the end.
+        let last = if start + 9 <= mask { start + 9 } else { start };
+        for at in start..=last {
+            if let Some(result) = found(at) {
+                return result;
+            }
+        }
+        rest >>= 5;
+        start = start.wrapping_mul(5).wrapping_add(1).wrapping_add(rest as usize) & mask;
+    }
+}
+
+/// Where a key is, or else a place for it.
+enum Spot {
+    Found(usize),
+    Free(usize),
+    /// The set has changed during the search.
+    Changed,
+}
+
+impl PySet {
+    fn live(&self) -> impl Iterator<Item = &Place> {
+        self.table.iter().filter(|place| !matches!(place.hash, FREE | REMOVED))
+    }
+
+    unsafe fn spot(this: *const PySet, hash: u64, key: u64) -> Spot {
+        loop {
+            let (size, kind) = ((*this).table.len(), (*this).kind);
+            let mut removed = None;
+            let spot = search(size, hash, |at| {
+                let place = (&(*this).table)[at];
+                if place.hash == FREE {
+                    return Some(Spot::Free(removed.unwrap_or(at)));
+                }
+                if place.hash == REMOVED {
+                    removed = Some(at);
+                }
+                if place.hash != hash {
+                    return None;
+                }
+                if kind == KIND_INT {
+                    return (place.key == key).then_some(Spot::Found(at));
+                }
+                let equal = values_equal(kind, place.key, key);
+                if keys_call(kind) {
+                    let now = (&(*this).table).get(at).filter(|_| (*this).table.len() == size);
+                    if now.is_none_or(|now| (now.hash, now.key) != (hash, place.key)) {
+                        return Some(Spot::Changed);
+                    }
+                }
+                equal.then_some(Spot::Found(at))
+            });
+            if !matches!(spot, Spot::Changed) {
+                return spot;
+            }
+        }
+    }
+
+    unsafe fn find(this: *const PySet, hash: u64, key: u64) -> Option<usize> {
+        if let Spot::Found(at) = Self::spot(this, hash, key) { Some(at) } else { None }
+    }
+
+    /// Adds a key, unless it is there. The set then becomes an owner of it.
+    unsafe fn add(this: *mut PySet, hash: u64, key: u64) {
+        let Spot::Free(at) = Self::spot(this, hash, key) else { return };
+        let this = &mut *this;
+        retain_values(this.kind, &[key]);
+        this.len += 1;
+        let was_free = this.table[at].hash == FREE;
+        this.table[at] = Place { hash, key };
+        if was_free {
+            this.fill += 1;
+            if this.fill * 5 >= (this.table.len() - 1) * 3 {
+                this.resize(this.growth());
+            }
+        }
+    }
+
+    fn growth(&self) -> usize {
+        if self.len > 50000 { self.len * 2 } else { self.len * 4 }
+    }
+
+    /// Makes the table larger than `least` and forgets removed items.
+    fn resize(&mut self, least: usize) {
+        let size = (least + 1).next_power_of_two().max(8);
+        let old = std::mem::replace(&mut self.table, vec![FREE_PLACE; size]);
+        self.fill = self.len;
+        for place in old {
+            if !matches!(place.hash, FREE | REMOVED) {
+                self.put(place);
+            }
+        }
+    }
+
+    /// Adds a key that is certainly not there.
+    unsafe fn put_new(&mut self, place: Place) {
+        retain_values(self.kind, &[place.key]);
+        self.put(place);
+        (self.len, self.fill) = (self.len + 1, self.fill + 1);
+        if self.fill * 5 >= (self.table.len() - 1) * 3 {
+            self.resize(self.growth());
+        }
+    }
+
+    /// Uses the first free place for a key that is not there.
+    fn put(&mut self, place: Place) {
+        let at = search(self.table.len(), place.hash, |at| (self.table[at].hash == FREE).then_some(at));
+        self.table[at] = place;
+    }
+
+    unsafe fn discard(this: *mut PySet, hash: u64, key: u64) -> bool {
+        let Some(at) = Self::find(this, hash, key) else { return false };
+        let this = &mut *this;
+        let key = std::mem::replace(&mut this.table[at], Place { hash: REMOVED, key: 0 }).key;
+        this.len -= 1;
+        release_values(this.kind, &[key]);
+        true
+    }
+
+    /// Forgets removed items if there are many.
+    fn tidy(&mut self) {
+        if self.fill - self.len > (self.table.len() - 1) / 4 {
+            self.resize(self.growth());
+        }
+    }
+
+    /// Prepares for up to `more` items.
+    fn reserve(&mut self, more: usize) {
+        if (self.fill + more) * 5 >= (self.table.len() - 1) * 3 {
+            self.resize((self.len + more) * 2);
+        }
+    }
+
+    /// Adds the items of another set.
+    unsafe fn merge(this: *mut PySet, source: *const PySet) {
+        let other = set(source);
+        if other.len == 0 {
+            return;
+        }
+        (*this).reserve(other.len);
+        if (*this).fill > 0 {
+            each_item(source, 0, |place| {
+                PySet::add(this, place.hash, place.key);
+                true
+            });
+            return;
+        }
+        let this = &mut *this;
+        retain_values(this.kind, other.live().map(|place| &place.key));
+        (this.fill, this.len) = (other.len, other.len);
+        if this.table.len() == other.table.len() && other.fill == other.len {
+            this.table.copy_from_slice(&other.table);
+        } else {
+            other.live().for_each(|place| this.put(*place));
+        }
+    }
+
+    fn clear(&mut self) -> Vec<Place> {
+        (self.len, self.fill, self.finger) = (0, 0, 0);
+        std::mem::replace(&mut self.table, vec![FREE_PLACE; 8])
+    }
+}
+
+unsafe fn set<'a>(set: *const PySet) -> &'a PySet {
+    check_alive(set);
+    &*set
+}
+
+unsafe fn set_mut<'a>(set: *mut PySet) -> &'a mut PySet {
+    check_alive(set);
+    &mut *set
+}
+
+fn new_set(kind: i64) -> *mut PySet {
+    #[cfg(rustpy_check)]
+    LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Box::into_raw(Box::new(PySet { refs: 1, len: 0, kind, table: vec![FREE_PLACE; 8], fill: 0, finger: 0 }))
+}
+
+unsafe fn copy_set(other: *const PySet) -> *mut PySet {
+    let result = new_set(set(other).kind);
+    PySet::merge(result, other);
+    result
+}
+
+const FROM_CONSTANTS: i64 = 1;
+const FROM_DICT: i64 = 2;
+const CONSTANT_IN_LOOP: i64 = 3;
+
+/// Makes a set of a list's items. `source` says where they are from.
+#[no_mangle]
+pub unsafe extern "C" fn py_set_new(list: *const PyList, source: i64) -> *mut PySet {
+    guard_keys((*list).kind, || set_of_list(list, source))
+}
+
+unsafe fn set_of_list(list: *const PyList, source: i64) -> *mut PySet {
+    let kind = (*list).kind;
+    let result = Unfinished(new_set(kind));
+    if source == FROM_DICT {
+        set_mut(result.0).reserve(items(list).len());
+    }
+    each_item(list as *const PySet, WITH_LIST, |place| {
+        PySet::add(result.0, place.hash, place.key);
+        true
+    });
+    let result = result.finish();
+    if !matches!(source, FROM_CONSTANTS | CONSTANT_IN_LOOP) {
+        return result;
+    }
+    // CPython's compiler makes a set of constants, then another one from its
+    // items, and copies that when the program runs, unless a loop uses it.
+    let second = new_set(kind);
+    set(result).live().for_each(|place| set_mut(second).put_new(*place));
+    py_set_release(result);
+    if source == CONSTANT_IN_LOOP {
+        return second;
+    }
+    let third = copy_set(second);
+    py_set_release(second);
+    third
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_release(this: *mut PySet) {
+    if this.is_null() {
+        return;
+    }
+    check_alive(this);
+    (*this).refs -= 1;
+    if (*this).refs == 0 {
+        release_places((*this).kind, &std::mem::take(&mut (*this).table));
+        #[cfg(not(rustpy_check))]
+        drop(Box::from_raw(this));
+        #[cfg(rustpy_check)]
+        {
+            // Kept, marked as dead, so that later use is noticed.
+            (*this).refs = DEAD;
+            LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+unsafe fn release_places(kind: i64, table: &[Place]) {
+    let live = table.iter().filter(|place| !matches!(place.hash, FREE | REMOVED));
+    release_values(kind, live.map(|place| &place.key));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_add(this: *mut PySet, key: u64) {
+    let kind = set(this).kind;
+    guard_keys(kind, || PySet::add(this, set_hash(kind, key), key))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_discard(this: *mut PySet, key: u64) {
+    let kind = set(this).kind;
+    guard_keys(kind, || PySet::discard(this, set_hash(kind, key), key));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_remove(this: *mut PySet, key: u64, line: i64) {
+    let kind = set(this).kind;
+    guard_keys(kind, || {
+        if !PySet::discard(this, set_hash(kind, key), key) {
+            guard(|| key_error(kind, key, line))
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_pop(this: *mut PySet, line: i64) -> u64 {
+    let this = set_mut(this);
+    if this.len == 0 {
+        return raise(line, "KeyError: 'pop from an empty set'");
+    }
+    let mask = this.table.len() - 1;
+    let mut at = this.finger & mask;
+    while matches!(this.table[at].hash, FREE | REMOVED) {
+        at = (at + 1) & mask;
+    }
+    this.finger = at + 1;
+    this.len -= 1;
+    std::mem::replace(&mut this.table[at], Place { hash: REMOVED, key: 0 }).key
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_clear(this: *mut PySet) {
+    let kind = set(this).kind;
+    let table = set_mut(this).clear();
+    release_places(kind, &table);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_copy(this: *const PySet) -> *mut PySet {
+    copy_set(this)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_contains(this: *const PySet, key: u64) -> u8 {
+    let kind = set(this).kind;
+    guard_keys(kind, || PySet::find(this, set_hash(kind, key), key).is_some() as u8)
+}
+
+/// The index of the next item, or -1 at the end.
+#[no_mangle]
+pub unsafe extern "C" fn py_set_next(this: *const PySet, from: i64, len: i64, line: i64) -> i64 {
+    let this = set(this);
+    if this.len as i64 != len {
+        return raise(line, "RuntimeError: Set changed size during iteration");
+    }
+    let rest = this.table.get(from as usize..).unwrap_or(&[]);
+    match rest.iter().position(|place| !matches!(place.hash, FREE | REMOVED)) {
+        Some(offset) => from + offset as i64,
+        None => -1,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_entry(this: *const PySet, index: i64) -> u64 {
+    set(this).table[index as usize].key
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_items(this: *const PySet) -> *mut PyList {
+    let this = set(this);
+    let items: Vec<u64> = this.live().map(|place| place.key).collect();
+    retain_values(this.kind, &items);
+    new_list(this.kind, items)
+}
+
+/// What to do with two sets. The second one can also be a list.
+const UNION: i64 = 0;
+const INTERSECTION: i64 = 1;
+const DIFFERENCE: i64 = 2;
+const SYMMETRIC: i64 = 3;
+const WITH_LIST: i64 = 8;
+
+/// Goes through the items of a set or list with their hashes, until `run` says
+/// that it has seen enough. Returns whether it never did.
+#[inline]
+unsafe fn each_item(other: *const PySet, code: i64, mut run: impl FnMut(Place) -> bool) -> bool {
+    if code & WITH_LIST != 0 {
+        let list = other as *const PyList;
+        let kind = (*list).kind;
+        let mut index = 0;
+        while let Some(key) = items(list).get(index).copied() {
+            index += 1;
+            let _held = keys_call(kind).then(|| Held::new(kind, vec![Place { hash: 0, key }]));
+            if !run(Place { hash: set_hash(kind, key), key }) {
+                return false;
+            }
+        }
+        return true;
+    }
+    let kind = set(other).kind;
+    if keys_call(kind) {
+        let held = Held::new(kind, set(other).live().copied().collect());
+        return held.places.iter().all(|place| run(*place));
+    }
+    set(other).live().all(|place| run(*place))
+}
+
+/// Changes a set. The other one is a different object.
+unsafe fn change_set(this: *mut PySet, other: *const PySet, code: i64) {
+    match code {
+        UNION => PySet::merge(this, other),
+        _ if code == UNION | WITH_LIST => {
+            each_item(other, code, |place| {
+                PySet::add(this, place.hash, place.key);
+                true
+            });
+        }
+        _ if code & 3 == DIFFERENCE => {
+            each_item(other, code, |place| {
+                PySet::discard(this, place.hash, place.key);
+                true
+            });
+            set_mut(this).tidy();
+        }
+        SYMMETRIC => {
+            each_item(other, code, |place| {
+                if !PySet::discard(this, place.hash, place.key) {
+                    PySet::add(this, place.hash, place.key);
+                }
+                true
+            });
+        }
+        _ if code & 3 == SYMMETRIC => {
+            let other = Unfinished(set_of_list(other as *const PyList, 0));
+            change_set(this, other.0, SYMMETRIC);
+        }
+        _ => {
+            let result = combine_sets(this, other, code);
+            std::mem::swap(set_mut(this), set_mut(result));
+            // The number of owners stays with the object.
+            std::mem::swap(&mut (*this).refs, &mut (*result).refs);
+            py_set_release(result);
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_update(this: *mut PySet, other: *const PySet, code: i64) {
+    match code {
+        UNION | INTERSECTION if this as *const PySet == other => {}
+        DIFFERENCE | SYMMETRIC if this as *const PySet == other => py_set_clear(this),
+        _ => guard_keys(set(this).kind, || change_set(this, other, code)),
+    }
+}
+
+/// Makes a new set.
+#[no_mangle]
+pub unsafe extern "C" fn py_set_combine(this: *const PySet, other: *const PySet, code: i64) -> *mut PySet {
+    guard_keys(set(this).kind, || combine_sets(this, other, code))
+}
+
+unsafe fn combine_sets(this: *const PySet, other: *const PySet, code: i64) -> *mut PySet {
+    let is_set = code & WITH_LIST == 0;
+    let same = this == other;
+    match code & 3 {
+        INTERSECTION if same => copy_set(this),
+        INTERSECTION => {
+            // Go through the smaller one.
+            let swap = is_set && set(other).len > set(this).len;
+            let (large, small) = if swap { (other, this) } else { (this, other) };
+            let result = Unfinished(new_set(set(this).kind));
+            each_item(small, code, |place| {
+                if PySet::find(large, place.hash, place.key).is_some() {
+                    PySet::add(result.0, place.hash, place.key);
+                }
+                true
+            });
+            result.finish()
+        }
+        DIFFERENCE if is_set && set(this).len >> 2 <= set(other).len => {
+            let result = Unfinished(new_set(set(this).kind));
+            each_item(this, 0, |place| {
+                if PySet::find(other, place.hash, place.key).is_none() {
+                    PySet::add(result.0, place.hash, place.key);
+                }
+                true
+            });
+            result.finish()
+        }
+        SYMMETRIC => {
+            let result = Unfinished(if is_set { copy_set(other) } else { set_of_list(other as *const PyList, 0) });
+            if same {
+                py_set_clear(result.0);
+            } else {
+                change_set(result.0, this, SYMMETRIC);
+            }
+            result.finish()
+        }
+        _ => {
+            let result = Unfinished(copy_set(this));
+            if !same {
+                change_set(result.0, other, code);
+            }
+            result.finish()
+        }
+    }
+}
+
+/// Which question about two sets to answer.
+const SUBSET: i64 = 0;
+const PROPER_SUBSET: i64 = 1;
+const SUPERSET: i64 = 2;
+const PROPER_SUPERSET: i64 = 3;
+const EQUAL: i64 = 5;
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_compare(this: *const PySet, other: *const PySet, code: i64) -> u8 {
+    guard_keys(set(this).kind, || compare_sets(this, other, code) as u8)
+}
+
+unsafe fn compare_sets(a: *const PySet, b: *const PySet, code: i64) -> bool {
+    if code & WITH_LIST != 0 {
+        let b = Unfinished(set_of_list(b as *const PyList, 0));
+        return compare_sets(a, b.0, code & !WITH_LIST);
+    }
+    let (a_len, b_len) = (set(a).len, set(b).len);
+    let within = |a, b| each_item(a, 0, |place| PySet::find(b, place.hash, place.key).is_some());
+    match code {
+        SUBSET => a_len <= b_len && within(a, b),
+        PROPER_SUBSET => a_len < b_len && within(a, b),
+        SUPERSET => b_len <= a_len && within(b, a),
+        PROPER_SUPERSET => b_len < a_len && within(b, a),
+        EQUAL => a_len == b_len && within(a, b),
+        // Whether they have nothing in common.
+        _ => each_item(a, 0, |place| PySet::find(b, place.hash, place.key).is_none()),
+    }
+}
+
+unsafe fn set_repr(this: *const PySet, out: &mut String) {
+    let this = set(this);
+    if this.len == 0 {
+        return out.push_str("set()");
+    }
+    out.push('{');
+    for (i, place) in this.live().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        value_repr(this.kind, place.key, out);
+    }
+    out.push('}');
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_to_str(this: *const PySet) -> *const PyStr {
+    guard(|| {
+        let mut out = String::new();
+        set_repr(this, &mut out);
+        new_str(&out)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_set_print(this: *const PySet) {
+    guard(|| {
+        let mut out = String::new();
+        set_repr(this, &mut out);
         write(&out);
     })
 }
@@ -3041,6 +4297,7 @@ impl Spec {
         let known = match type_name {
             "str" => " s",
             "float" => " eEfFgGn%",
+            "complex" => " eEfFgGn",
             _ => " bcdoxXneEfFgG%",
         };
         if !known.contains(kind) {
@@ -3313,15 +4570,24 @@ pub unsafe extern "C" fn py_format_str(s: *const PyStr, spec: *const PyStr, line
 
 /// What Python calls the type of a value.
 unsafe fn type_name(kind: i64, value: u64) -> &'static str {
-    match kind & 15 {
-        KIND_INT => "int",
+    let (kind, value) = resolve(kind, value);
+    match kind {
+        KIND_INT | KIND_BIG => "int",
         KIND_FLOAT => "float",
+        KIND_COMPLEX => "complex",
         KIND_BOOL => "bool",
         KIND_STR => "str",
+        KIND_BYTES => "bytes",
         KIND_LIST => "list",
         KIND_DICT => "dict",
         KIND_TUPLE => "tuple",
+        KIND_SET => "set",
         KIND_OBJECT => class_name(value as *const PyObject),
+        KIND_ITEMS => "dict_items",
+        KIND_KEYS => "dict_keys",
+        KIND_VALUES => "dict_values",
+        KIND_GENERATOR => generator_type_name(value as *const PyGenerator),
+        KIND_TASK => "Task",
         _ => "NoneType",
     }
 }
@@ -3331,18 +4597,18 @@ unsafe fn type_name(kind: i64, value: u64) -> &'static str {
 pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyTuple, line: i64) -> *const PyStr {
     guard(|| {
         let chars: Vec<char> = text(format).chars().collect();
-        let (kinds, values) = ((*values).kind, tuple_items(values));
+        let (tuple, values) = (values, tuple_items(values));
         let mut out = String::new();
         let (mut at, mut used) = (0, 0);
         // Only a dict has values with names, and then it is the only value.
         let mapping = match values {
-            [value] if kinds & 15 == KIND_DICT => Some(dict(*value as *const PyDict)),
+            [value] if tuple_kind(tuple, 0) == KIND_DICT && *value != 0 => Some(dict(*value as *const PyDict)),
             _ => None,
         };
         let mut next = || {
             let Some(value) = values.get(used) else { fail(line, "TypeError: not enough arguments for format string") };
             used += 1;
-            (kinds >> (4 * (used - 1)) & 15, *value)
+            resolve(tuple_kind(tuple, used - 1), *value)
         };
         while at < chars.len() {
             let c = chars[at];
@@ -3370,8 +4636,8 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
                 }
                 let key = new_str(&chars[start..at].iter().collect::<String>());
                 at += 1;
-                let is_str = mapping.kind & 15 == KIND_STR;
-                let found = if is_str { mapping.find(hash_key(KIND_STR, key as u64), key as u64) } else { None };
+                let is_str = mapping.kind & 255 == KIND_STR;
+                let found = if is_str { PyDict::find(mapping, hash_key(KIND_STR, key as u64), key as u64) } else { None };
                 let Some(index) = found else {
                     let mut message = "KeyError: ".to_string();
                     str_repr(text(key), &mut message);
@@ -3379,7 +4645,7 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
                     fail(line, &message);
                 };
                 py_release(key as *mut PyStr);
-                named = Some((mapping.value_kind() & 15, mapping.entries[index].value));
+                named = Some(resolve(mapping.value_kind(), mapping.entries[index].value));
             }
             let (mut left, mut zeros, mut alternate, mut sign) = (false, false, false, "");
             loop {
@@ -3460,12 +4726,26 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
                 'c' => {
                     let c = match kind {
                         KIND_INT | KIND_BOOL => u32::try_from(value as i64).ok().and_then(char::from_u32),
+                        KIND_BIG => None,
                         KIND_STR if (*(value as *const PyStr)).chars == 1 => text(value as *const PyStr).chars().next(),
                         _ => fail(line, "TypeError: %c requires int or char"),
                     };
                     let Some(c) = c else { fail(line, "OverflowError: %c arg not in range(0x110000)") };
                     zeros = false;
                     (String::new(), c.to_string())
+                }
+                'd' | 'i' | 'u' | 'o' | 'x' | 'X' if kind == KIND_BIG => {
+                    let (negative, digits) = big_digits(value, code);
+                    let prefix = match code {
+                        'o' => "0o",
+                        'x' => "0x",
+                        'X' => "0X",
+                        _ => "",
+                    };
+                    let sign = if negative { "-" } else { sign };
+                    let prefix = if alternate { prefix } else { "" };
+                    let missing = precision.unwrap_or(0).saturating_sub(digits.len());
+                    (format!("{sign}{prefix}"), "0".repeat(missing) + &digits)
                 }
                 'd' | 'i' | 'u' | 'o' | 'x' | 'X' => {
                     let is_decimal = matches!(code, 'd' | 'i' | 'u');
@@ -3498,6 +4778,7 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
                     let n = match kind {
                         KIND_INT | KIND_BOOL => value as i64 as f64,
                         KIND_FLOAT => f64::from_bits(value),
+                        KIND_BIG => big_float(value, line),
                         _ => fail(line, &format!("TypeError: must be real number, not {}", type_name(kind, value))),
                     };
                     let negative = n.is_sign_negative() && !n.is_nan();
@@ -3536,7 +4817,7 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
             }
         }
         // Python accepts a single list or dict that is not used.
-        if used < values.len() && !(values.len() == 1 && matches!(kinds & 15, KIND_LIST | KIND_DICT)) {
+        if used < values.len() && !(values.len() == 1 && matches!(resolve(tuple_kind(tuple, 0), values[0]).0, KIND_LIST | KIND_DICT)) {
             fail(line, "TypeError: not all arguments converted during string formatting");
         }
         new_str(&out)
@@ -3623,11 +4904,15 @@ pub extern "C" fn py_range_last(start: i64, step: i64, count: i64) -> i64 {
     start.wrapping_add(step.wrapping_mul(count.wrapping_sub(1)))
 }
 
-/// Compares exactly; converting the int to a float first could round it.
 #[no_mangle]
 pub extern "C" fn py_int_float_compare(a: i64, b: f64, op: i64) -> u8 {
+    satisfies(int_float_order(a, b), op)
+}
+
+/// Compares exactly; converting the int to a float first could round it.
+fn int_float_order(a: i64, b: f64) -> Option<Ordering> {
     const LIMIT: f64 = 9223372036854775808.0; // 2**63
-    let order = if b.is_nan() {
+    if b.is_nan() {
         None
     } else if b >= LIMIT {
         Some(Ordering::Less)
@@ -3636,8 +4921,7 @@ pub extern "C" fn py_int_float_compare(a: i64, b: f64, op: i64) -> u8 {
     } else {
         let fraction = 0.0f64.partial_cmp(&b.fract()).unwrap();
         Some(a.cmp(&(b.trunc() as i64)).then(fraction))
-    };
-    satisfies(order, op)
+    }
 }
 
 /// Whether the outcome of a comparison makes the given `CompareOp` true.
@@ -3861,4 +5145,763 @@ pub extern "C" fn py_float_to_int(n: f64, line: i64) -> i64 {
         return overflow(line);
     }
     n as i64
+}
+
+// ---- Generators ----
+
+/// A generator, coroutine or other iterator. Compiled code reads and writes the
+/// fields from `state` to `has_value`, and the places for variables after the
+/// header, see `ir::generators`.
+#[repr(C)]
+pub struct PyGenerator {
+    refs: i64,
+    /// The number of places for variables.
+    len: usize,
+    /// Runs the body from where it stopped. Returns whether it yielded a value.
+    /// Otherwise it has ended, by itself or with an exception.
+    resume: unsafe extern "C" fn(*mut PyGenerator) -> u8,
+    /// Where the body goes on: 0 at the start, or the number of a `yield`.
+    state: i64,
+    /// The latest value yielded, or the one returned. The generator owns it
+    /// until somebody takes it.
+    value: u64,
+    has_value: i64,
+    /// What `send` passes to the body, which takes it.
+    sent: u64,
+    has_sent: i64,
+    description: *const PyStr,
+    item_kind: i64,
+    sent_kind: i64,
+    result_kind: i64,
+    is_coroutine: u64,
+    running: u64,
+}
+
+const FINISHED: i64 = -1;
+
+fn generator_size(places: usize) -> usize {
+    (size_of::<PyGenerator>() + 8 * places).next_multiple_of(16)
+}
+
+/// The caller must store the arguments in the first places at once.
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_new(
+    resume: unsafe extern "C" fn(*mut PyGenerator) -> u8,
+    description: *const PyStr,
+    places: i64,
+    item_kind: i64,
+    sent_kind: i64,
+    result_kind: i64,
+    is_coroutine: u8,
+) -> *mut PyGenerator {
+    #[cfg(rustpy_check)]
+    LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let this = heap::allocate_block(generator_size(places as usize)) as *mut PyGenerator;
+    this.write(PyGenerator {
+        refs: 1,
+        len: places as usize,
+        resume,
+        state: 0,
+        value: 0,
+        has_value: 0,
+        sent: 0,
+        has_sent: 0,
+        description,
+        item_kind,
+        sent_kind,
+        result_kind,
+        is_coroutine: is_coroutine as u64,
+        running: 0,
+    });
+    this
+}
+
+/// Releases what a generator owns outside its body.
+unsafe fn drop_values(this: *mut PyGenerator) {
+    if std::mem::take(&mut (*this).has_value) != 0 {
+        let kind = if (*this).state == FINISHED { (*this).result_kind } else { (*this).item_kind };
+        release_values(kind, [&(*this).value]);
+    }
+    py_generator_drop_sent(this);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_drop_sent(this: *mut PyGenerator) {
+    if std::mem::take(&mut (*this).has_sent) != 0 {
+        release_values((*this).sent_kind, [&(*this).sent]);
+    }
+}
+
+/// Runs the body up to the next `yield`. There can be a pending exception
+/// before, which is raised in the body, and afterwards.
+unsafe fn resume(this: *mut PyGenerator) -> bool {
+    (*this).running = 1;
+    // The body can drop the last reference to its own generator.
+    (*this).refs += 1;
+    // If there is not enough stack to begin, the state does not change.
+    let more = ((*this).resume)(this) != 0;
+    (*this).running = 0;
+    py_generator_release(this);
+    more
+}
+
+/// Prepares to resume a generator. Fails if it is running already.
+unsafe fn enter_generator(this: *mut PyGenerator, line: i64) -> bool {
+    check_alive(this);
+    if (*this).running != 0 {
+        let what = if (*this).is_coroutine != 0 { "coroutine" } else { "generator" };
+        return raise::<u8>(line, &format!("ValueError: {what} already executing")) != 0;
+    }
+    if (*this).has_value != 0 {
+        // What it returned, which nobody wanted.
+        drop_values(this);
+    }
+    true
+}
+
+/// Reports the end of a generator to code that needs another value.
+unsafe fn stop_iteration(this: *mut PyGenerator, line: i64) {
+    if py_raised.is_null() {
+        drop_values(this);
+        raise::<()>(line, "StopIteration");
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_next(this: *mut PyGenerator, must: u8, line: i64) -> u8 {
+    if !enter_generator(this, line) {
+        return 0;
+    }
+    let more = (*this).state != FINISHED && resume(this);
+    if !more && must != 0 {
+        stop_iteration(this, line);
+    }
+    more as u8
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_send(this: *mut PyGenerator, value: u64, line: i64) -> u8 {
+    let ready = enter_generator(this, line);
+    if ready && (*this).state > 0 {
+        ((*this).sent, (*this).has_sent) = (value, 1);
+        let more = resume(this);
+        if !more {
+            stop_iteration(this, line);
+        }
+        return more as u8;
+    }
+    release_values((*this).sent_kind, [&value]);
+    if ready && (*this).state == 0 {
+        raise::<()>(line, "TypeError: can't send non-None value to a just-started generator");
+    } else if ready {
+        stop_iteration(this, line);
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_throw(this: *mut PyGenerator, exception: *mut PyObject, line: i64) -> u8 {
+    if !enter_generator(this, line) {
+        py_object_release(exception);
+        return 0;
+    }
+    py_raise(exception, line);
+    if (*this).state == FINISHED || !py_raised.eq(&exception) {
+        return 0;
+    }
+    let more = resume(this);
+    if !more {
+        stop_iteration(this, line);
+    }
+    more as u8
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_close(this: *mut PyGenerator, line: i64) {
+    if !enter_generator(this, line) || (*this).state == FINISHED {
+        return;
+    }
+    raise::<()>(0, "GeneratorExit");
+    if resume(this) {
+        drop_values(this);
+        let what = if (*this).is_coroutine != 0 { "coroutine" } else { "generator" };
+        return raise(line, &format!("RuntimeError: {what} ignored GeneratorExit"));
+    }
+    drop_values(this);
+    if !py_raised.is_null() && (*py_raised).class == find_class("GeneratorExit") {
+        py_object_release(py_take_raised());
+    }
+}
+
+/// Runs something that must not disturb a pending exception. An exception that
+/// it raises cannot be passed on, so it is only reported.
+unsafe fn aside(what: impl Fn() -> String, run: impl FnOnce()) {
+    let pending = py_take_raised();
+    run();
+    let raised = py_take_raised();
+    if !raised.is_null() {
+        flush();
+        eprintln!("Exception ignored in: {}", what());
+        report(raised);
+        py_object_release(raised);
+    }
+    py_raised = pending;
+}
+
+/// The one place where the parts of a generator are released. A body that has
+/// not ended releases its variables itself.
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_release(this: *mut PyGenerator) {
+    if this.is_null() {
+        return;
+    }
+    check_alive(this);
+    (*this).refs -= 1;
+    if (*this).refs > 0 {
+        return;
+    }
+    if (*this).state != FINISHED {
+        (*this).refs = 1;
+        let shown = || {
+            let mut out = String::new();
+            value_repr(KIND_GENERATOR, this as u64, &mut out);
+            out
+        };
+        let mut postponed = false;
+        aside(shown, || {
+            py_generator_close(this, 0);
+            // Without any stack left, the body did not run at all.
+            postponed = (*this).state != FINISHED && !py_raised.is_null() && (*py_raised).class == find_class("RecursionError");
+            if postponed {
+                py_object_release(py_take_raised());
+            }
+        });
+        if postponed {
+            return (*POSTPONED.0.get()).push(this);
+        }
+        (*this).refs -= 1;
+        if (*this).refs > 0 {
+            return;
+        }
+    }
+    (*this).refs = 1;
+    drop_values(this);
+    (*this).refs = 0;
+    #[cfg(not(rustpy_check))]
+    heap::free_block(this as *mut u8, generator_size((*this).len));
+    #[cfg(rustpy_check)]
+    {
+        (*this).refs = DEAD;
+        LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    release_postponed();
+}
+
+/// Generators that nobody uses any more, but that still have to be closed.
+static POSTPONED: Single<Vec<*mut PyGenerator>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+
+unsafe fn release_postponed() {
+    if !(*POSTPONED.0.get()).is_empty() {
+        for generator in std::mem::take(&mut *POSTPONED.0.get()) {
+            py_generator_release(generator);
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_sent(this: *mut PyGenerator, optional: u8, line: i64) -> u64 {
+    if std::mem::take(&mut (*this).has_sent) != 0 {
+        return (*this).sent;
+    }
+    if optional == 0 {
+        let message = "TypeError: 'yield' received None here, because of next() or a loop, but its value has another type";
+        return raise(line, message);
+    }
+    convert(KIND_NONE, 0, (*this).sent_kind, line)
+}
+
+/// Ends a body with the pending exception.
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_failed(this: *mut PyGenerator) {
+    (*this).state = FINISHED;
+    if is_subclass((*py_raised).class, find_class("StopIteration")) {
+        let raised = py_take_raised();
+        let line = *attributes(raised).add(LINE) as i64;
+        py_object_release(raised);
+        let what = if (*this).is_coroutine != 0 { "coroutine" } else { "generator" };
+        raise::<()>(line, &format!("RuntimeError: {what} raised StopIteration"));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_delegate(outer: *mut PyGenerator, inner: *mut PyGenerator, needed: u8, line: i64) -> u8 {
+    let more = if !py_raised.is_null() {
+        // Raised where the outer generator stopped, so it is for the inner one.
+        if (*inner).state == FINISHED || (*inner).running != 0 {
+            return 0;
+        }
+        if (*py_raised).class == find_class("GeneratorExit") {
+            let exit = py_take_raised();
+            py_generator_close(inner, line);
+            if py_raised.is_null() {
+                py_raised = exit;
+            } else {
+                py_object_release(exit);
+            }
+            return 0;
+        }
+        resume(inner)
+    } else {
+        if !enter_generator(inner, line) {
+            return 0;
+        }
+        if (*inner).state == FINISHED {
+            if (*inner).is_coroutine != 0 {
+                return raise(line, "RuntimeError: cannot reuse already awaited coroutine");
+            }
+            if needed != 0 {
+                return raise(line, "TypeError: this iterator has ended before, so 'yield from' gives None, but its value has another type");
+            }
+            return 0;
+        }
+        if std::mem::take(&mut (*outer).has_sent) != 0 {
+            if (*inner).state == 0 {
+                py_generator_drop_sent(outer);
+            } else {
+                ((*inner).sent, (*inner).has_sent) = ((*outer).sent, 1);
+            }
+        }
+        resume(inner)
+    };
+    if more && (*inner).is_coroutine == 0 {
+        ((*outer).value, (*outer).has_value) = ((*inner).value, 1);
+        (*inner).has_value = 0;
+    }
+    more as u8
+}
+
+unsafe fn generator_type_name(this: *const PyGenerator) -> &'static str {
+    let description = text((*this).description);
+    description.split(' ').next().unwrap_or(description)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_generator_type_name(this: *const PyGenerator) -> *const PyStr {
+    new_str(generator_type_name(this))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_value_repr(value: u64, kind: i64) -> *const PyStr {
+    guard(|| {
+        let mut out = String::new();
+        value_repr(kind, value, &mut out);
+        new_str(&out)
+    })
+}
+
+unsafe fn view_repr(kind: i64, this: *const PyDict, out: &mut String) {
+    let this = dict(this);
+    // The value only matters for objects, but must not look like None.
+    out.push_str(type_name(kind, 1));
+    out.push_str("([");
+    for (i, entry) in this.live().enumerate() {
+        out.push_str(match (i, kind) {
+            (0, KIND_ITEMS) => "(",
+            (0, _) => "",
+            (_, KIND_ITEMS) => ", (",
+            _ => ", ",
+        });
+        if kind != KIND_VALUES {
+            value_repr(this.kind, entry.key, out);
+        }
+        if kind == KIND_ITEMS {
+            out.push_str(", ");
+        }
+        if kind != KIND_KEYS {
+            value_repr(this.value_kind(), entry.value, out);
+        }
+        if kind == KIND_ITEMS {
+            out.push(')');
+        }
+    }
+    out.push_str("])");
+}
+
+// ---- asyncio ----
+
+/// Something that a coroutine can wait for.
+#[repr(C)]
+pub struct PyTask {
+    refs: i64,
+    work: Work,
+    done: bool,
+    result: u64,
+    result_kind: i64,
+    /// Null unless the task has failed.
+    exception: *mut PyObject,
+    /// Whether anybody has asked for the exception.
+    retrieved: bool,
+    /// Tasks to go on with once this one is done. They are owned.
+    waiters: Vec<*mut PyTask>,
+}
+
+enum Work {
+    /// Null once it has ended.
+    Coroutine(*mut PyGenerator),
+    /// The seconds, until somebody waits for it.
+    Sleep(Option<f64>),
+    /// The tasks, which are owned, and the number of those not done yet.
+    Gather(Vec<*mut PyTask>, usize),
+}
+
+enum Event {
+    Step(*mut PyTask),
+    /// A `gather` learns that one of its tasks is done.
+    Gathered(*mut PyTask, *mut PyTask),
+    /// A `sleep` is over.
+    Awake(*mut PyTask),
+    /// The main coroutine is done.
+    Stop,
+}
+
+struct EventLoop {
+    ready: std::collections::VecDeque<Event>,
+    /// When to wake up which `sleep`, in order.
+    timers: Vec<(std::time::Instant, *mut PyTask)>,
+    /// The task whose coroutine runs right now. The queue has given it up, so
+    /// `run` owns it.
+    current: *mut PyTask,
+}
+
+static LOOP: Single<Option<EventLoop>> = Single(std::cell::UnsafeCell::new(None));
+
+/// The event loop, or a RuntimeError.
+unsafe fn event_loop(line: i64) -> Option<&'static mut EventLoop> {
+    let this = (*LOOP.0.get()).as_mut();
+    if this.is_none() {
+        raise::<()>(line, "RuntimeError: no running event loop");
+    }
+    this
+}
+
+unsafe fn new_task(work: Work, result_kind: i64) -> *mut PyTask {
+    #[cfg(rustpy_check)]
+    LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Box::into_raw(Box::new(PyTask {
+        refs: 1,
+        work,
+        done: false,
+        result: 0,
+        result_kind,
+        exception: std::ptr::null_mut(),
+        retrieved: false,
+        waiters: Vec::new(),
+    }))
+}
+
+unsafe fn retain_task(this: *mut PyTask) -> *mut PyTask {
+    check_alive(this);
+    (*this).refs += 1;
+    this
+}
+
+/// Adds an owner to a value.
+unsafe fn retain_value(kind: i64, value: u64) {
+    retain_values(kind, [&value]);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_task_release(this: *mut PyTask) {
+    if this.is_null() {
+        return;
+    }
+    check_alive(this);
+    (*this).refs -= 1;
+    if (*this).refs > 0 {
+        return;
+    }
+    if !(*this).exception.is_null() && !(*this).retrieved && matches!((*this).work, Work::Coroutine(_)) {
+        flush();
+        eprintln!("Task exception was never retrieved");
+        aside(|| "a task".to_string(), || {
+            report((*this).exception);
+        });
+    }
+    let waiters = std::mem::take(&mut (*this).waiters);
+    waiters.into_iter().for_each(|task| py_task_release(task));
+    match std::mem::replace(&mut (*this).work, Work::Sleep(None)) {
+        Work::Coroutine(coroutine) if !coroutine.is_null() => py_generator_release(coroutine),
+        Work::Gather(tasks, _) => tasks.into_iter().for_each(|task| py_task_release(task)),
+        _ => {}
+    }
+    py_object_release((*this).exception);
+    if (*this).done {
+        release_values((*this).result_kind, [&(*this).result]);
+    }
+    #[cfg(not(rustpy_check))]
+    drop(Box::from_raw(this));
+    #[cfg(rustpy_check)]
+    {
+        (*this).refs = DEAD;
+        LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+unsafe fn task_repr(this: *const PyTask) -> String {
+    let state = if (*this).done { "finished" } else { "pending" };
+    let what = if let Work::Coroutine(_) = (*this).work { "Task" } else { "Future" };
+    format!("<{what} {state} at 0x{:016X}>", this as u64)
+}
+
+/// Ends a task. `result` and `exception` get a new owner.
+unsafe fn finish_task(this: *mut PyTask, result: u64, exception: *mut PyObject) {
+    ((*this).done, (*this).result, (*this).exception) = (true, result, exception);
+    let Some(events) = &mut *LOOP.0.get() else { return };
+    for waiter in std::mem::take(&mut (*this).waiters) {
+        events.ready.push_back(match (*waiter).work {
+            Work::Gather(..) => Event::Gathered(waiter, retain_task(this)),
+            _ => Event::Step(waiter),
+        });
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_task_done(this: *const PyTask) -> u8 {
+    check_alive(this);
+    (*this).done as u8
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_task_result(this: *mut PyTask, line: i64) -> u64 {
+    check_alive(this);
+    if !(*this).done {
+        return raise(line, "RuntimeError: InvalidStateError: Result is not set.");
+    }
+    if !(*this).exception.is_null() {
+        (*this).retrieved = true;
+        py_object_retain((*this).exception);
+        py_raise((*this).exception, line);
+        return 0;
+    }
+    retain_value((*this).result_kind, (*this).result);
+    (*this).result
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_task_await(_outer: *mut PyGenerator, this: *mut PyTask, line: i64) -> u8 {
+    check_alive(this);
+    if !py_raised.is_null() || (*this).done {
+        return 0;
+    }
+    let Some(events) = event_loop(line) else { return 0 };
+    if this == events.current {
+        return raise(line, "RuntimeError: Task cannot await on itself");
+    }
+    if let Work::Sleep(seconds) = &mut (*this).work {
+        if let Some(seconds) = seconds.take() {
+            if seconds.is_nan() {
+                return raise(line, "ValueError: Invalid delay: NaN (not a number)");
+            }
+            if seconds <= 0.0 {
+                // Lets everything else run once.
+                (*this).done = true;
+                events.ready.push_back(Event::Step(retain_task(events.current)));
+                return 1;
+            }
+            let seconds = std::time::Duration::from_secs_f64(seconds.min(1e9));
+            let when = std::time::Instant::now() + seconds;
+            let at = events.timers.partition_point(|(other, _)| *other <= when);
+            events.timers.insert(at, (when, retain_task(this)));
+        }
+    }
+    (*this).waiters.push(retain_task(events.current));
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_async_start(coroutine: *mut PyGenerator, line: i64) -> *mut PyTask {
+    let Some(events) = event_loop(line) else { return std::ptr::null_mut() };
+    check_alive(coroutine);
+    (*coroutine).refs += 1;
+    let task = new_task(Work::Coroutine(coroutine), (*coroutine).result_kind);
+    events.ready.push_back(Event::Step(retain_task(task)));
+    task
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_async_sleep(seconds: f64) -> *mut PyTask {
+    new_task(Work::Sleep(Some(seconds)), 4)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_async_gather(tasks: *const PyList, line: i64) -> *mut PyTask {
+    let Some(_) = event_loop(line) else { return std::ptr::null_mut() };
+    let tasks: Vec<*mut PyTask> = items(tasks).iter().map(|task| retain_task(*task as *mut PyTask)).collect();
+    let this = new_task(Work::Gather(tasks.clone(), tasks.len()), KIND_LIST);
+    if tasks.is_empty() {
+        finish_task(this, new_list(0, Vec::new()) as u64, std::ptr::null_mut());
+    }
+    let mut seen: Vec<*mut PyTask> = Vec::new();
+    for task in tasks {
+        if seen.contains(&task) {
+            // The same task twice is waited for once.
+            if let Work::Gather(_, left) = &mut (*this).work {
+                *left -= 1;
+            }
+            continue;
+        }
+        seen.push(task);
+        if (*task).done {
+            let events = (*LOOP.0.get()).as_mut().expect("checked above");
+            events.ready.push_back(Event::Gathered(retain_task(this), retain_task(task)));
+        } else {
+            (*task).waiters.push(retain_task(this));
+        }
+    }
+    this
+}
+
+unsafe fn gathered(this: *mut PyTask, task: *mut PyTask) {
+    if (*this).done {
+        // Another task has failed before, so nobody gets to see this one.
+        (*task).retrieved = true;
+        return;
+    }
+    if !(*task).exception.is_null() {
+        (*task).retrieved = true;
+        py_object_retain((*task).exception);
+        return finish_task(this, 0, (*task).exception);
+    }
+    let Work::Gather(tasks, left) = &mut (*this).work else { return };
+    *left -= 1;
+    if *left == 0 {
+        let kind = (*tasks[0]).result_kind;
+        let results: Vec<u64> = tasks.iter().map(|task| (**task).result).collect();
+        results.iter().for_each(|result| retain_value(kind, *result));
+        finish_task(this, new_list(kind, results) as u64, std::ptr::null_mut());
+    }
+}
+
+/// Ends a task that never will by itself, and those that wait for it. Tasks and
+/// what they wait for own each other, so nothing else would release them.
+unsafe fn abandon(this: *mut PyTask) {
+    if let Work::Coroutine(coroutine) = &mut (*this).work {
+        let coroutine = std::mem::replace(coroutine, std::ptr::null_mut());
+        if !coroutine.is_null() {
+            aside(|| "a task that was not done when asyncio.run() ended".to_string(), || py_generator_close(coroutine, 0));
+            py_generator_release(coroutine);
+        }
+    }
+    for waiter in std::mem::take(&mut (*this).waiters) {
+        abandon(waiter);
+        py_task_release(waiter);
+    }
+}
+
+/// Runs the coroutine of a task up to where it has to wait.
+unsafe fn step_task(this: *mut PyTask) {
+    let Work::Coroutine(coroutine) = (*this).work else { return };
+    if (*this).done || coroutine.is_null() {
+        return;
+    }
+    let more = if (*coroutine).state == FINISHED {
+        raise::<u8>(0, "RuntimeError: cannot reuse already awaited coroutine") != 0
+    } else {
+        enter_generator(coroutine, 0) && resume(coroutine)
+    };
+    if more {
+        return;
+    }
+    let exception = py_take_raised();
+    let result = if exception.is_null() { (*coroutine).value } else { 0 };
+    if exception.is_null() {
+        (*coroutine).has_value = 0;
+    }
+    (*this).work = Work::Coroutine(std::ptr::null_mut());
+    py_generator_release(coroutine);
+    finish_task(this, result, exception);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_async_run(coroutine: *mut PyGenerator, line: i64) -> u64 {
+    if (*LOOP.0.get()).is_some() {
+        return raise(line, "RuntimeError: asyncio.run() cannot be called from a running event loop");
+    }
+    *LOOP.0.get() = Some(EventLoop { ready: Default::default(), timers: Vec::new(), current: std::ptr::null_mut() });
+    let events = || (*LOOP.0.get()).as_mut().expect("it was made above");
+    let main = py_async_start(coroutine, line);
+    let (mut stopping, mut told) = (false, false);
+    while !stopping {
+        if events().ready.is_empty() {
+            let Some((when, _)) = events().timers.first() else {
+                // Every task waits for another one.
+                raise::<()>(line, "RuntimeError: all tasks are waiting for each other");
+                break;
+            };
+            let now = std::time::Instant::now();
+            if *when > now {
+                flush();
+                std::thread::sleep(*when - now);
+            }
+        }
+        let now = std::time::Instant::now();
+        let due = events().timers.partition_point(|(when, _)| *when <= now);
+        for (_, task) in events().timers.drain(..due).collect::<Vec<_>>() {
+            events().ready.push_back(Event::Awake(task));
+        }
+        // What is added meanwhile waits for the next round.
+        for _ in 0..events().ready.len() {
+            match events().ready.pop_front().expect("counted") {
+                Event::Step(task) => {
+                    events().current = task;
+                    step_task(task);
+                    events().current = std::ptr::null_mut();
+                    if (*main).done && !told {
+                        told = true;
+                        events().ready.push_back(Event::Stop);
+                    }
+                    py_task_release(task);
+                }
+                Event::Gathered(gather, task) => {
+                    gathered(gather, task);
+                    py_task_release(task);
+                    py_task_release(gather);
+                }
+                Event::Awake(task) => {
+                    finish_task(task, 0, std::ptr::null_mut());
+                    py_task_release(task);
+                }
+                Event::Stop => stopping = true,
+            }
+        }
+    }
+    // Whatever has not ended by now never will. Closing it can run code that
+    // tries to start more, which fails without an event loop.
+    let left = (*LOOP.0.get()).take().expect("only taken here");
+    for event in left.ready {
+        match event {
+            Event::Step(task) | Event::Awake(task) => {
+                abandon(task);
+                py_task_release(task);
+            }
+            Event::Gathered(gather, task) => {
+                abandon(gather);
+                py_task_release(task);
+                py_task_release(gather);
+            }
+            Event::Stop => {}
+        }
+    }
+    for (_, task) in left.timers {
+        abandon(task);
+        py_task_release(task);
+    }
+    let result = if (*main).done {
+        py_task_result(main, line)
+    } else {
+        abandon(main);
+        0
+    };
+    py_task_release(main);
+    result
 }

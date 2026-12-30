@@ -1,0 +1,28 @@
+one1
+ValueError hash 7
+no
+ValueError hash 9
+ValueError hash 8
+ValueError hash 8
+ValueError hash 9
+ValueError hash 9
+ValueError hash 6
+two2
+False
+stored
+ValueError hash 11
+3 one1!
+n3 n1
+n1 n1
+done
+['n3n2', 'n2n1', 'xn4', 'yn3']
+ValueError below
+n4
+fin n3
+fin n2
+[1, 5] 5
+ValueError long
+[1, 2, 3, 4] 3 4
+[1, 2, 3, 9] 15
+6 True True 7 {'a': 6}
+1 True False

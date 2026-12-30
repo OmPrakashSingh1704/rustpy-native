@@ -35,7 +35,15 @@ pub struct Module {
     /// `functions[0]` is the program's top-level code.
     pub functions: Vec<Function>,
     pub globals: Vec<Ty>,
-    pub strings: Vec<String>,
+    pub strings: Vec<Constant>,
+}
+
+/// Data that is part of the program.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Constant {
+    Text(String),
+    /// A big integer, as digits in base 2^64, starting with the lowest one.
+    Number(Vec<u64>),
 }
 
 pub struct Function {
@@ -49,6 +57,9 @@ pub struct Function {
     /// Where to go if there is no stack left for the function. Only set in
     /// programs that can catch errors.
     pub unwind: Option<BlockId>,
+    /// Whether it calls nothing but runtime functions, which have some stack of
+    /// their own.
+    pub is_leaf: bool,
 }
 
 pub struct Block {
@@ -130,7 +141,64 @@ pub enum Terminator {
     Jump(BlockId),
     Branch { condition: Reg, then_block: BlockId, else_block: BlockId },
     Return(Reg),
+    /// Hands a value of a generator to its user, and goes on at the block when
+    /// the next one is wanted. Only exists until `suspend::split`.
+    Yield(BlockId),
     Unreachable,
+}
+
+impl Terminator {
+    /// The register that is used.
+    pub fn register(&mut self) -> Option<&mut Reg> {
+        match self {
+            Terminator::Branch { condition, .. } => Some(condition),
+            Terminator::Return(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Where control can go within the function without leaving it.
+    pub fn successors(&self) -> Vec<BlockId> {
+        match *self {
+            Terminator::Jump(to) => vec![to],
+            Terminator::Branch { then_block, else_block, .. } => vec![then_block, else_block],
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Instruction {
+    /// The register that is defined, and those that are used.
+    pub fn registers(&mut self) -> (Option<Reg>, Vec<&mut Reg>) {
+        use Instruction::*;
+        match self {
+            ConstInt { dst, .. } | ConstFloat { dst, .. } | ConstBool { dst, .. } | ConstStr { dst, .. }
+            | ConstNull { dst } | LoadLocal { dst, .. } | LoadGlobal { dst, .. } | FunctionAddress { dst, .. } => {
+                (Some(*dst), vec![])
+            }
+            StoreLocal { src, .. } | StoreGlobal { src, .. } => (None, vec![src]),
+            IntChecked { dst, lhs, rhs, .. } | IntBits { dst, lhs, rhs, .. } | IntAddWrap { dst, lhs, rhs }
+            | FloatArith { dst, lhs, rhs, .. } | IntCompare { dst, lhs, rhs, .. } | FloatCompare { dst, lhs, rhs, .. }
+            | ListItem { dst, list: lhs, index: rhs, .. } => (Some(*dst), vec![lhs, rhs]),
+            IntFloorDivConst { dst, lhs: src, .. } | IntModConst { dst, lhs: src, .. } | FloatNeg { dst, src }
+            | FloatAbs { dst, src } | ListLen { dst, list: src } | TupleItem { dst, tuple: src, .. }
+            | LoadItem { dst, address: src, .. } | ToItem { dst, src } | FromItem { dst, src, .. } | BoolNot { dst, src }
+            | BoolToInt { dst, src } | IntToFloat { dst, src } => (Some(*dst), vec![src]),
+            StoreItem { address, src } => (None, vec![address, src]),
+            Call { dst, args, .. } => (Some(*dst), args.iter_mut().collect()),
+            CallRuntime { dst, args, .. } => (*dst, args.iter_mut().collect()),
+            CheckRaised { .. } => (None, vec![]),
+        }
+    }
+
+    /// Where control goes if there is an error.
+    pub fn error_target(&self) -> Option<BlockId> {
+        match self {
+            Instruction::IntChecked { target, .. } | Instruction::ListItem { target, .. } => *target,
+            Instruction::CheckRaised { target } => Some(*target),
+            _ => None,
+        }
+    }
 }
 
 // ---- Printing, for `rustpy emit ir` ----
@@ -153,7 +221,10 @@ fn list(regs: &[Reg]) -> String {
 impl fmt::Display for Module {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, text) in self.strings.iter().enumerate() {
-            writeln!(f, "str{i} = {text:?}")?;
+            match text {
+                Constant::Text(text) => writeln!(f, "str{i} = {text:?}")?,
+                Constant::Number(digits) => writeln!(f, "str{i} = {digits:x?}")?,
+            }
         }
         for (i, ty) in self.globals.iter().enumerate() {
             writeln!(f, "@{i}: {ty:?}")?;
@@ -252,6 +323,7 @@ impl fmt::Display for Terminator {
                 write!(f, "BRANCH {condition}, {then_block}, {else_block}")
             }
             Terminator::Return(value) => write!(f, "RETURN {value}"),
+            Terminator::Yield(next) => write!(f, "YIELD {next}"),
             Terminator::Unreachable => f.write_str("UNREACHABLE"),
         }
     }

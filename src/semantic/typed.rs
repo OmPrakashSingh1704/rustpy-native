@@ -1,29 +1,83 @@
 //! The typed tree: names are resolved and every expression has a static type.
 
+use crate::runtime::Native;
 use crate::error::Pos;
 use crate::parser::ast::{BinaryOp, CompareOp};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
+    /// An integer with 64 bits.
     Int,
+    /// An integer of any size.
+    Big,
     Float,
+    Complex,
     Bool,
     Str,
+    Bytes,
     None,
     /// A list whose items all have the given type.
     List(&'static Type),
     /// A dict's key and value types.
     Dict(&'static Type, &'static Type),
+    /// The type of a set's items.
+    Set(&'static Type),
     /// The types of a tuple's items.
     Tuple(&'static [Type]),
     /// An object of a class or one of its subclasses, or `None`.
     Class(Class),
     /// One of some functions, or `None`.
     Function(Functions),
+    /// A number, text or container, or `None`.
+    Optional(&'static Type),
+    /// A generator, or what `iter`, `enumerate` and the like return.
+    Iterator(&'static Steps),
+    /// What calling an `async` function returns, with the type of its result.
+    Coroutine(&'static Type),
+    /// What `asyncio` runs or waits for, with the type of its result.
+    Task(&'static Type),
+    /// `d.keys()` and the like. The value is the dict, whose key and value types
+    /// follow.
+    View(View, &'static Type, &'static Type),
     /// Not inferred yet. In a finished [`Program`] it only appears as the item
     /// type of lists and dicts that are always empty.
     Unknown,
+}
+
+/// The types of what goes in and out of an iterator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Steps {
+    pub item: Type,
+    /// What `send` passes, which is then the value of `yield`.
+    pub sent: Type,
+    /// What the generator returns, which is the value of `yield from`.
+    pub result: Type,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum View {
+    Keys,
+    Values,
+    Items,
+}
+
+impl View {
+    pub fn keys(self) -> bool {
+        self != View::Values
+    }
+
+    pub fn values(self) -> bool {
+        self != View::Keys
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Keys => "keys",
+            View::Values => "values",
+            View::Items => "items",
+        }
+    }
 }
 
 /// What is known about a class before types are inferred. Lives as long as the
@@ -31,17 +85,23 @@ pub enum Type {
 #[derive(Debug)]
 pub struct ClassInfo {
     pub id: usize,
+    /// With those of the classes around it, as in `Outer.Inner`.
     pub name: String,
-    pub parent: Option<Class>,
+    /// The classes it derives from, in the order of a search.
+    pub order: Vec<Class>,
+    /// The same for all classes that have a common base class or subclass.
+    pub group: usize,
     /// The attributes of its objects with their indexes in
-    /// [`Program::fields`], those of the parent first. The position is where
-    /// the attribute is stored.
+    /// [`Program::fields`]. The position is where the attribute is stored.
+    /// Unused positions have an empty name.
     pub fields: Vec<(String, usize)>,
     /// Whether the class, or any class it is related to, defines methods that
     /// printing or comparing calls, such as `__eq__`.
     pub has_hooks: bool,
-    /// Whether a related class defines `__eq__`.
-    pub has_equality: bool,
+    /// Whether objects of exactly this class can be dict keys.
+    pub is_hashable: bool,
+    /// Whether objects of this class or some subclass can.
+    pub can_hash: bool,
     /// Whether objects can be compared with `<`.
     pub is_ordered: bool,
     /// Whether the class derives from `BaseException`.
@@ -120,9 +180,10 @@ impl Functions {
 }
 
 impl Class {
-    /// The class itself, its parent, and so on.
+    /// The class itself and those it derives from, in the order in which they
+    /// are searched for methods.
     pub fn ancestors(self) -> impl Iterator<Item = Class> {
-        std::iter::successors(Some(self), |class| class.0.parent)
+        std::iter::once(self).chain(self.0.order.iter().copied())
     }
 
     pub fn is_a(self, other: Class) -> bool {
@@ -131,7 +192,7 @@ impl Class {
 
     /// Where an attribute is, if objects of the class can have it.
     pub fn field(self, name: &str) -> Option<Field> {
-        let slot = self.0.fields.iter().position(|(n, _)| n == name)?;
+        let slot = self.0.fields.iter().position(|(n, _)| !n.is_empty() && n == name)?;
         Some(Field { slot, id: self.0.fields[slot].1 })
     }
 }
@@ -148,15 +209,38 @@ pub const MAX_DEPTH: u32 = 8;
 
 impl Type {
     pub fn is_numeric(self) -> bool {
-        matches!(self, Type::Int | Type::Float | Type::Bool)
+        matches!(self, Type::Int | Type::Big | Type::Float | Type::Bool)
     }
 
     /// Whether values are pointers to reference-counted objects.
     pub fn is_heap(self) -> bool {
-        matches!(self, Type::Str | Type::List(_) | Type::Dict(..) | Type::Tuple(_)) || self.is_nullable()
+        matches!(self, Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_))
+            || matches!(self, Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..))
+            || self.is_nullable()
+            || matches!(self, Type::Optional(inner) if inner.is_heap())
     }
 
-    /// Whether values can also be `None`, which is then a null pointer.
+    /// The type of the values other than `None`. Classes keep their type.
+    pub fn some(self) -> Type {
+        if let Type::Optional(inner) = self { *inner } else { self }
+    }
+
+    /// The type of values that can also be `None`.
+    pub fn or_none(self) -> Type {
+        match self {
+            Type::Unknown | Type::None => Type::None,
+            Type::Class(_) | Type::Function(_) | Type::Optional(_) => self,
+            _ => Type::Optional(self.leak()),
+        }
+    }
+
+    /// Whether `None` is a value of the type.
+    pub fn can_be_none(self) -> bool {
+        matches!(self, Type::None | Type::Optional(_)) || self.is_nullable()
+    }
+
+    /// Whether values are objects or functions, or else `None`, which is then a
+    /// null pointer.
     pub fn is_nullable(self) -> bool {
         matches!(self, Type::Class(_) | Type::Function(_))
     }
@@ -165,12 +249,15 @@ impl Type {
     fn leak(self) -> &'static Type {
         match self {
             Type::Int => &Type::Int,
+            Type::Big => &Type::Big,
             Type::Float => &Type::Float,
+            Type::Complex => &Type::Complex,
             Type::Bool => &Type::Bool,
             Type::Str => &Type::Str,
+            Type::Bytes => &Type::Bytes,
             Type::None => &Type::None,
             Type::Unknown => &Type::Unknown,
-            Type::List(_) | Type::Dict(..) | Type::Tuple(_) | Type::Class(_) | Type::Function(_) => {
+            _ => {
                 Box::leak(Box::new(self))
             }
         }
@@ -181,12 +268,81 @@ impl Type {
         Type::List(self.leak())
     }
 
+    /// The type of a set of `self`.
+    pub fn set(self) -> Type {
+        Type::Set(self.leak())
+    }
+
     pub fn dict(key: Type, value: Type) -> Type {
         Type::Dict(key.leak(), value.leak())
     }
 
     pub fn tuple(items: Vec<Type>) -> Type {
         Type::Tuple(items.leak())
+    }
+
+    pub fn iterator(item: Type, sent: Type, result: Type) -> Type {
+        Type::Iterator(Box::leak(Box::new(Steps { item, sent, result })))
+    }
+
+    /// An iterator of which only the items matter.
+    pub fn yields(item: Type) -> Type {
+        Type::iterator(item, Type::Unknown, Type::Unknown)
+    }
+
+    pub fn coroutine(result: Type) -> Type {
+        Type::Coroutine(result.leak())
+    }
+
+    pub fn task(result: Type) -> Type {
+        Type::Task(result.leak())
+    }
+
+    /// A view of a dict with the given type.
+    pub fn view(view: View, dict: Type) -> Type {
+        Type::View(view, dict.key().leak(), dict.item().leak())
+    }
+
+    /// The type of the dict of a view.
+    pub fn viewed(self) -> Type {
+        if let Type::View(_, key, value) = self { Type::Dict(key, value) } else { self }
+    }
+
+    /// The types in one of the types for iterators, tasks and views. The flags
+    /// say which of them can stay unknown.
+    pub fn parts(self) -> Option<Vec<(Type, bool)>> {
+        Some(match self {
+            Type::Iterator(steps) => vec![(steps.item, false), (steps.sent, true), (steps.result, true)],
+            Type::Coroutine(result) | Type::Task(result) => vec![(*result, false)],
+            Type::View(_, key, value) => vec![(*key, false), (*value, false)],
+            _ => return None,
+        })
+    }
+
+    /// Merges the parts of two types of the same form.
+    fn merge_parts(self, other: Type) -> Option<Type> {
+        Some(match (self, other) {
+            (Type::Iterator(a), Type::Iterator(b)) => {
+                Type::iterator(a.item.merge(b.item)?, a.sent.merge(b.sent)?, a.result.merge(b.result)?)
+            }
+            (Type::Coroutine(a), Type::Coroutine(b)) => Type::coroutine(a.merge(*b)?),
+            (Type::Task(a), Type::Task(b)) => Type::task(a.merge(*b)?),
+            (Type::View(view, k, v), Type::View(other, l, w)) if view == other => {
+                Type::View(view, k.merge(*l)?.leak(), v.merge(*w)?.leak())
+            }
+            _ => return None,
+        })
+    }
+
+    /// Whether two types have the same form, and `test` holds for their parts.
+    fn same_form(self, other: Type, test: fn(Type, Type) -> bool) -> bool {
+        let same = std::mem::discriminant(&self) == std::mem::discriminant(&other);
+        let view = |ty| if let Type::View(view, ..) = ty { Some(view) } else { None };
+        let (Some(a), Some(b)) = (self.parts(), other.parts()) else { return false };
+        same && view(self) == view(other)
+            && a.into_iter().zip(b).all(|((a, optional), (b, _))| {
+                (optional && (a == Type::Unknown || b == Type::Unknown)) || test(a, b)
+            })
     }
 
     /// The common type of a tuple's items, if there is one.
@@ -198,19 +354,30 @@ impl Type {
     /// Whether values can be dict keys: what they are equal to must never change.
     pub fn is_hashable(self) -> bool {
         match self {
-            Type::List(_) | Type::Dict(..) => false,
+            Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::View(..) => false,
             Type::Tuple(items) => items.iter().all(|item| item.is_hashable()),
-            Type::Class(class) => !class.0.has_equality,
+            Type::Optional(inner) => inner.is_hashable(),
+            Type::Class(class) => class.0.can_hash,
             _ => true,
         }
+    }
+
+    /// Why values cannot be dict keys, if so.
+    pub fn unhashable(self) -> Option<&'static str> {
+        let reason = if let Type::Class(_) = self.some() { "its class defines __eq__ but not __hash__" } else { "it can change" };
+        (!self.is_hashable()).then_some(reason)
     }
 
     /// Whether values can be compared with `<`.
     pub fn is_ordered(self) -> bool {
         match self {
-            Type::None | Type::Dict(..) | Type::Function(_) => false,
+            Type::None | Type::Complex | Type::Dict(..) | Type::Set(_) | Type::Function(_) => false,
+            Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) => false,
             Type::List(item) => item.is_ordered(),
-            Type::Tuple(items) => items.iter().all(|item| item.is_ordered()),
+            // Items that are both None are equal, so the others can decide.
+            Type::Tuple(items) => items.iter().all(|item| *item == Type::None || item.is_ordered()),
+            // Fails when it meets None.
+            Type::Optional(inner) => inner.is_ordered(),
             Type::Class(class) => class.0.is_ordered,
             _ => true,
         }
@@ -220,9 +387,11 @@ impl Type {
     pub fn has_hooks(self) -> bool {
         match self {
             Type::Class(class) => class.0.has_hooks,
-            Type::List(item) => item.has_hooks(),
+            Type::List(item) | Type::Set(item) => item.has_hooks(),
             Type::Dict(key, value) => key.has_hooks() || value.has_hooks(),
             Type::Tuple(items) => items.iter().any(|item| item.has_hooks()),
+            Type::Optional(inner) => inner.has_hooks(),
+            Type::View(_, key, value) => key.has_hooks() || value.has_hooks(),
             _ => false,
         }
     }
@@ -230,32 +399,36 @@ impl Type {
     /// The type of `x[...]` if `x` has this type.
     pub fn item(self) -> Type {
         match self {
-            Type::List(item) | Type::Dict(_, item) => *item,
+            Type::List(item) | Type::Set(item) | Type::Dict(_, item) => *item,
             Type::Str => Type::Str,
+            Type::Bytes => Type::Int,
+            Type::Iterator(steps) => steps.item,
             _ => Type::Unknown,
         }
     }
 
-    /// The key type of a dict.
+    /// The key type of a dict, or the type of a set's items.
     pub fn key(self) -> Type {
-        if let Type::Dict(key, _) = self { *key } else { Type::Unknown }
+        if let Type::Dict(key, _) | Type::Set(key) = self { *key } else { Type::Unknown }
     }
 
     pub fn has_unknown(self) -> bool {
         match self {
             Type::Unknown => true,
-            Type::List(item) => item.has_unknown(),
+            Type::List(item) | Type::Set(item) => item.has_unknown(),
             Type::Dict(key, value) => key.has_unknown() || value.has_unknown(),
             Type::Tuple(items) => items.iter().any(|item| item.has_unknown()),
-            _ => false,
+            Type::Optional(inner) => inner.has_unknown(),
+            _ => self.parts().is_some_and(|parts| parts.iter().any(|(ty, optional)| !optional && ty.has_unknown())),
         }
     }
 
     pub fn depth(self) -> u32 {
         match self {
             Type::Tuple(items) => 1 + items.iter().map(|item| item.depth()).max().unwrap_or(0),
-            Type::List(item) | Type::Dict(_, item) => 1 + item.depth(),
-            _ => 0,
+            Type::List(item) | Type::Set(item) | Type::Dict(_, item) => 1 + item.depth(),
+            Type::Optional(inner) => inner.depth(),
+            _ => self.parts().map_or(0, |parts| 1 + parts.iter().map(|(ty, _)| ty.depth()).max().unwrap_or(0)),
         }
     }
 
@@ -265,32 +438,52 @@ impl Type {
         let merged = match (self, other) {
             (a, b) if a == b => a,
             (Type::Unknown, known) | (known, Type::Unknown) => known,
+            (Type::Int, Type::Big) | (Type::Big, Type::Int) => Type::Big,
             (Type::List(a), Type::List(b)) => a.merge(*b)?.list(),
+            (Type::Set(a), Type::Set(b)) => a.merge(*b)?.set(),
             // These types include None.
             (Type::None, ty) | (ty, Type::None) if ty.is_nullable() => ty,
             (Type::Function(a), Type::Function(b)) => Type::Function(a.union(b)),
-            (Type::Class(a), Type::Class(b)) => Type::Class(a.ancestors().find(|class| b.is_a(*class))?),
+            (Type::Class(a), Type::Class(b)) => {
+                // The last one is the most special one.
+                Type::Class(a.ancestors().filter(|class| b.is_a(*class)).max_by_key(|class| class.0.id)?)
+            }
             (Type::Dict(k, v), Type::Dict(l, w)) => Type::dict(k.merge(*l)?, v.merge(*w)?),
             (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
                 Type::tuple(a.iter().zip(b).map(|(a, b)| a.merge(*b)).collect::<Option<_>>()?)
             }
-            _ => return None,
+            (Type::None, ty) | (ty, Type::None) => ty.or_none(),
+            (Type::Optional(a), Type::Optional(b)) => a.merge(*b)?.or_none(),
+            (Type::Optional(a), b) | (b, Type::Optional(a)) => a.merge(b)?.or_none(),
+            (a, b) => a.merge_parts(b)?,
         };
         (merged.depth() <= MAX_DEPTH).then_some(merged)
     }
 }
 
 impl Type {
+    /// What Python calls the type of a value that is not None.
+    pub fn python_name(self) -> String {
+        let name = self.some().to_string();
+        let name = name.split('[').next().expect("there is always a first part");
+        match name {
+            "None" => "NoneType".into(),
+            "big int" => "int".into(),
+            name => name.into(),
+        }
+    }
+
     /// Whether `merge` would only have to widen object types, so that values of
     /// both types look the same to compiled code. Function types must be the
     /// same, so that every function gets its own copy of what it is passed to.
     pub fn is_compatible(self, other: Type) -> bool {
         match (self, other) {
             (Type::None | Type::Class(_), Type::None | Type::Class(_)) => self.merge(other).is_some(),
-            (Type::List(a), Type::List(b)) => a.is_compatible(*b),
+            (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) => a.is_compatible(*b),
             (Type::Dict(k, v), Type::Dict(l, w)) => k.is_compatible(*l) && v.is_compatible(*w),
             (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.is_compatible(*b)),
-            _ => self == other,
+            (Type::Optional(a), Type::Optional(b)) => a.is_compatible(*b),
+            _ => self == other || self.same_form(other, Type::is_compatible),
         }
     }
 
@@ -303,10 +496,11 @@ impl Type {
                 some.0.iter().all(|info| all.0.iter().any(|known| known.id == info.id))
             }
             (Type::Function(_), Type::None) => true,
-            (Type::List(a), Type::List(b)) => a.accepts(*b),
+            (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) => a.accepts(*b),
             (Type::Dict(k, v), Type::Dict(l, w)) => k.accepts(*l) && v.accepts(*w),
             (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.accepts(*b)),
-            _ => self.is_compatible(other),
+            (Type::Optional(a), Type::Optional(b)) => a.accepts(*b),
+            _ => self.is_compatible(other) || self.same_form(other, Type::accepts),
         }
     }
 }
@@ -315,17 +509,26 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Type::List(item) => return write!(f, "list[{item}]"),
+            Type::Set(item) => return write!(f, "set[{item}]"),
             Type::Dict(key, value) => return write!(f, "dict[{key}, {value}]"),
             Type::Tuple(items) => {
                 let items: Vec<String> = items.iter().map(Type::to_string).collect();
                 return write!(f, "tuple[{}]", items.join(", "));
             }
+            Type::Optional(inner) => return write!(f, "{inner} or None"),
             Type::Class(class) => class.0.name.trim_start_matches('@'),
             Type::Function(_) => "function",
+            Type::Iterator(steps) => return write!(f, "iterator[{}]", steps.item),
+            Type::Coroutine(result) => return write!(f, "coroutine[{result}]"),
+            Type::Task(result) => return write!(f, "Task[{result}]"),
+            Type::View(view, key, value) => return write!(f, "dict_{}[{key}, {value}]", view.name()),
             Type::Int => "int",
+            Type::Big => "big int",
             Type::Float => "float",
+            Type::Complex => "complex",
             Type::Bool => "bool",
             Type::Str => "str",
+            Type::Bytes => "bytes",
             Type::None => "None",
             Type::Unknown => "unknown",
         })
@@ -372,8 +575,6 @@ pub struct Captured {
 
 #[derive(Debug, Clone)]
 pub struct FieldInfo {
-    /// The class that introduces the attribute.
-    pub owner: usize,
     pub ty: Type,
     /// Objects may exist without the attribute, so reading it needs a check.
     pub checked: bool,
@@ -381,7 +582,7 @@ pub struct FieldInfo {
 
 /// Methods that the runtime calls, with their results. All take the object,
 /// and the comparisons a second one. The runtime knows them by position.
-pub const HOOKS: [(&str, Type); 9] = [
+pub const HOOKS: [(&str, Type); 10] = [
     ("__repr__", Type::Str),
     ("__str__", Type::Str),
     ("__eq__", Type::Bool),
@@ -391,12 +592,18 @@ pub const HOOKS: [(&str, Type); 9] = [
     ("__ge__", Type::Bool),
     ("__len__", Type::Int),
     ("__bool__", Type::Bool),
+    ("__hash__", Type::Int),
 ];
 
 /// One specialization of a source function for particular argument types.
 #[derive(Debug)]
 pub struct Function {
     pub name: String,
+    pub kind: FunctionKind,
+    /// How its generators or coroutines are printed, without the address.
+    pub description: String,
+    /// Whether it belongs to a module that comes with the compiler.
+    pub library: bool,
     /// The first `params` locals are the parameters. The last `captures` of
     /// these are the variables captured from functions around this one.
     pub params: usize,
@@ -404,6 +611,32 @@ pub struct Function {
     pub locals: Vec<Variable>,
     pub ret: Type,
     pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionKind {
+    Plain,
+    /// Calls return an iterator, which runs the body.
+    Generator,
+    /// Calls return a coroutine.
+    Async,
+}
+
+impl Function {
+    /// The type of what `return` returns, which is not that of calls if the
+    /// function is a generator.
+    pub fn result(&self) -> Type {
+        match (self.kind, self.ret) {
+            (FunctionKind::Generator, Type::Iterator(steps)) => steps.result,
+            (FunctionKind::Async, Type::Coroutine(result)) => *result,
+            _ => self.ret,
+        }
+    }
+
+    /// The type of what its `yield` can receive.
+    pub fn sent(&self) -> Type {
+        if let (FunctionKind::Generator, Type::Iterator(steps)) = (self.kind, self.ret) { steps.sent } else { Type::None }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -491,10 +724,18 @@ pub enum Iterable {
     Range(Box<Range>),
     /// The items of a list, or the characters of a string.
     Sequence(Expr),
-    /// The keys or values of a dict, or tuples of both.
+    /// The keys or values of a dict, or tuples of both. Or the items of a set,
+    /// which count as keys.
     Dict { dict: Expr, keys: bool, values: bool },
     Enumerate { inner: Box<Iterable>, start: Expr },
     Zip(Vec<Iterable>),
+    /// What `next` gives until it raises the exception class `stop`. The
+    /// variables that it needs are assigned first.
+    Object { setup: Vec<(VarRef, Expr)>, next: Box<Expr>, stop: usize },
+    /// What is left in an iterator.
+    Iterator(Expr),
+    /// The lines of a file, which are read one by one.
+    Lines(Expr),
     /// `map`, or `filter` if `filter` is set. The items go to `pattern`, then
     /// `call` gives the result, or whether to keep the item.
     Map { function: Option<(VarRef, Expr)>, inner: Box<Iterable>, pattern: Pattern, call: Expr, result: VarRef, filter: bool },
@@ -559,6 +800,8 @@ pub enum Passed {
 #[derive(Debug)]
 pub enum ExprKind {
     Int(i64),
+    /// Digits in base 2^64, starting with the lowest one.
+    BigInt(Vec<u64>),
     Float(f64),
     Bool(bool),
     Str(String),
@@ -598,9 +841,16 @@ pub enum ExprKind {
     Keep { var: VarRef, value: Box<Expr> },
     /// Assigns a value to a variable, and is None.
     Store { var: VarRef, value: Box<Expr> },
+    /// The value of an `Optional` type, as the type without `None`. If it is None
+    /// after all, that is an error with this text.
+    Unwrap { value: Box<Expr>, message: String },
+    /// A value that is evaluated already. Only the lowering makes these.
+    Evaluated(u32),
     /// Fails if a list or dict cannot be unpacked into the parameters of a
     /// function. The rule is described at `py_check_items` in the runtime.
     Check { value: Box<Expr>, rule: String },
+    /// `value`, or `otherwise` if that raises an exception of the class.
+    Catch { value: Box<Expr>, class: usize, otherwise: Box<Expr> },
     /// Reads an attribute. Without a `field`, or if the object does not have the
     /// attribute, the class of the object selects a class variable.
     Attribute { object: Box<Expr>, name: String, field: Option<Field>, defaults: Vec<(Vec<usize>, Expr)> },
@@ -622,8 +872,32 @@ pub enum ExprKind {
     Format { value: Box<Expr>, spec: Box<Expr> },
     /// Builds a list, or a dict if there is a `value`.
     Comprehension { element: Box<Expr>, value: Option<Box<Expr>>, clauses: Vec<Clause> },
+    /// `sum`, `any` or `all` of what the loops yield.
+    Fold { fold: Fold, element: Box<Expr>, clauses: Vec<Clause> },
+    /// `used` tells whether the program looks at what is sent.
+    Yield { value: Box<Expr>, used: bool },
+    /// Yields every item of something that is not an iterator. The loop assigns
+    /// the item to a variable, which `item` reads.
+    YieldEach { clause: Box<Clause>, item: Box<Expr> },
+    /// Runs an iterator, coroutine or task to the end, and passes on what it
+    /// yields. The value is what it returns.
+    Delegate(Box<Expr>),
+    /// The next item of an iterator, or if there is none, the default.
+    Next { iterator: Box<Expr>, default: Option<Box<Expr>> },
+    /// `iterator.send(value)`
+    Send { iterator: Box<Expr>, value: Box<Expr> },
+    /// `iterator.throw(exception)`
+    Throw { iterator: Box<Expr>, exception: Box<Expr> },
+    /// `iterator.close()`
+    Close(Box<Expr>),
+    /// The same value with another type that looks the same to compiled code: a
+    /// dict and its views.
+    Same(Box<Expr>),
+    Async { operation: AsyncOp, arg: Box<Expr> },
     /// An operation that one runtime function carries out.
     Method { method: Method, object: Box<Expr>, args: Vec<Expr> },
+    /// Calls a function of the runtime for a library module.
+    Native { native: &'static Native, args: Vec<Expr> },
     /// `min` or `max` of several arguments.
     Extreme { args: Vec<Expr>, max: bool },
     Index { base: Box<Expr>, index: Box<Expr> },
@@ -638,6 +912,28 @@ pub enum ExprKind {
     Pop { list: Box<Expr>, index: Option<Box<Expr>> },
     Contains { item: Box<Expr>, container: Box<Expr>, negated: bool },
     Print { args: Vec<Expr>, sep: Option<Box<Expr>>, end: Option<Box<Expr>> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fold {
+    Sum,
+    Any,
+    All,
+}
+
+/// The functions of `asyncio`, and methods of tasks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncOp {
+    /// Runs a coroutine, and everything that it starts.
+    Run,
+    /// Makes a task for a coroutine.
+    CreateTask,
+    /// Takes a float.
+    Sleep,
+    /// Takes a list of tasks.
+    Gather,
+    Done,
+    Result,
 }
 
 /// Methods and builtins on containers, with their arguments in brackets.
@@ -684,6 +980,21 @@ pub enum Method {
     DictCopy,
     DictKeys,
     DictValues,
+    /// A set of a list's items. (where they are from, see `py_set_new`)
+    SetNew,
+    SetAdd,
+    SetDiscard,
+    SetRemove,
+    SetPop,
+    SetClear,
+    SetCopy,
+    /// The items as a list.
+    SetItems,
+    /// (other set or list, what to do, see `UNION` and so on in the runtime)
+    SetUpdate,
+    SetCombine,
+    /// (other set or list, what to ask, see `SUBSET` in the runtime)
+    SetCompare,
     StrUpper,
     StrLower,
     /// (which one, see `py_str_case` in the runtime)
@@ -735,6 +1046,37 @@ pub enum Method {
     /// Takes the prompt.
     Input,
     StrChars,
+    /// The text that stands for bytes. (whether for `splitlines`)
+    BytesToText,
+    BytesFromText,
+    /// Converts a list or a tuple of three items.
+    BytesList,
+    BytesTuple,
+    /// The bytes as a list of numbers.
+    BytesItems,
+    /// These take a list, a number, and a string.
+    BytesOfList,
+    BytesZeros,
+    BytesFromHex,
+    /// One byte as text.
+    BytesOfInt,
+    StrToBig,
+    BigPowMod,
+    BigBits,
+    BigToBytes,
+    BigFromBytes,
+    ListSumBig,
+    ComplexNew,
+    ComplexOp,
+    ComplexPart,
+    ComplexNeg,
+    StrToComplex,
+    ListSumComplex,
+    BytesHex,
+    BytesIsAscii,
+    /// (encoding, what to do with errors)
+    BytesDecode,
+    StrEncode,
     /// (index)
     TupleIndex,
     TupleToList,
@@ -755,6 +1097,14 @@ impl Method {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
     Int,
+    /// To [`Type::Big`].
+    Big,
+    /// From [`Type::Big`] to an int, which must fit.
+    Narrow,
+    /// The same, or the nearest number that fits.
+    Clamp,
+    /// The same, with the error for an index.
+    Index,
     Float,
     Str,
     Repr,
@@ -762,4 +1112,5 @@ pub enum Builtin {
     Len,
     /// `type(x).__name__`
     TypeName,
+    Hash,
 }

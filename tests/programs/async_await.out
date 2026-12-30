@@ -1,0 +1,32 @@
+3 xy 7.0
+start w
+end w
+ww
+start a
+start b
+start c
+end b
+end c
+end a
+['aa', 'bb', 'cc']
+cccccend
+created False
+start task
+end task
+tasktask True tasktask tasktask
+['a0', 'b0', 'c0', 'a1', 'b1', 'c1', 'a2', 'b2', 'c2']
+[0, 2, 4, 6, 8]
+[1, 2, 3]
+[0, 2, 6, 12]
+caught direct
+caught nested
+caught in a task
+7
+8
+5
+cannot reuse already awaited coroutine
+done
+['cleaned']
+['item0', 'item1', 'item2']
+run raised out of run
+leaving

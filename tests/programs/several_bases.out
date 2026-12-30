@@ -1,0 +1,23 @@
+B
+C
+A []
+1 2 3 4 DBCA base
+B
+A []
+B
+C
+A []
+C
+A []
+BA True False B
+DBCA True True D
+CA False True C
+hi box 6
+20 6 True False
+caught MyError
+34 4 -34 134 -35 34 34 34.5 34 36 39 2 136
+35 <x:35> <q:35> <:35> False True True False (8, 3)
+del 3
+attr other [35, 2, 1]
+in
+out False

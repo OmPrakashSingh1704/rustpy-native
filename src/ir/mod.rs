@@ -20,36 +20,49 @@
 //!   needed later must be [held](Lowering::hold), so that errors release them.
 //!   Operands always are, from [`Lowering::operand`] to [`Lowering::done`].
 
+mod bigint;
+mod generators;
 pub mod instruction;
+mod optional;
+mod suspend;
 mod unwind;
 
-use crate::error::Pos;
+use crate::error::{plain, with_module, CompileError, Pos, Result};
 use crate::parser::ast::{BinaryOp, CompareOp};
 use crate::runtime::{self as rt, RuntimeFn};
-use crate::semantic::typed::{self, Builtin, Clause, Expr, ExprKind, Field, Iterable, Method, Passed, Pattern, Stmt, Type, VarRef};
+use crate::semantic::library::{BINARY_FILE, FILE};
+use crate::semantic::typed::{self, Builtin, Clause, Expr, ExprKind, Field, FunctionKind, Iterable, Method, Passed, Pattern, Stmt, Type, VarRef, View};
 use instruction::*;
 use std::collections::HashMap;
 use unwind::{Loop, Scope, Unwinding};
 
-pub fn lower(program: &typed::Program) -> Module {
+/// `files` are the numbers and names of imported files.
+pub fn lower(program: &typed::Program, files: &[(u32, String)]) -> Result<Module> {
     // Each global is followed by its "is assigned" flag.
-    let globals = program.globals.iter().flat_map(|v| [machine_type(v.ty), Ty::Bool]).collect();
+    let globals: Vec<Ty> = program.globals.iter().flat_map(|v| [machine_type(v.ty), Ty::Bool]).collect();
     let mut strings = Vec::new();
-    let functions = program.functions.iter().map(|f| Lowering::function(program, f, &mut strings)).collect();
-    Module { functions, globals, strings }
+    let mut functions =
+        program.functions.iter().map(|f| Lowering::function(program, files, f, &mut strings)).collect::<Result<Vec<_>>>()?;
+    generators::split(program, &mut functions, &globals, &mut strings);
+    Ok(Module { functions, globals, strings })
 }
 
 fn machine_type(ty: Type) -> Ty {
     match ty {
         Type::Float => Ty::F64,
         Type::Bool => Ty::Bool,
-        Type::Str | Type::List(_) | Type::Dict(..) | Type::Tuple(_) | Type::Class(_) | Type::Function(_) => Ty::Ptr,
+        Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) => Ty::Ptr,
+        Type::Tuple(_) | Type::Class(_) | Type::Function(_) => Ty::Ptr,
+        Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) => Ty::Ptr,
         // An Unknown variable is one that is never read.
         Type::Int | Type::None | Type::Unknown => Ty::I64,
+        // There are three values.
+        Type::Optional(Type::Bool) => Ty::I64,
+        Type::Optional(inner) => machine_type(*inner),
     }
 }
 
-/// How the runtime identifies types, in four bits. The contents of containers
+/// How the runtime identifies types, in eight bits. The contents of containers
 /// are not part of it, because every container knows the kinds of its own.
 fn kind(ty: Type) -> i64 {
     match ty {
@@ -57,13 +70,27 @@ fn kind(ty: Type) -> i64 {
         Type::Float => 1,
         Type::Bool => 2,
         Type::Str => 3,
+        Type::Bytes => 20,
+        Type::Big => 21,
+        Type::Complex => 22,
         Type::None => 4,
         Type::List(_) => 5,
         Type::Dict(..) => 6,
+        Type::Set(_) => 19,
         Type::Tuple(_) => 7,
         // To the runtime, functions are objects whose attributes are what they
         // capture.
         Type::Class(_) | Type::Function(_) => 8,
+        Type::Optional(Type::Int) => 16,
+        Type::Optional(Type::Float) => 17,
+        Type::Optional(Type::Bool) => 18,
+        // Any pointer can be null.
+        Type::Optional(inner) => kind(*inner),
+        Type::View(View::Items, ..) => 10,
+        Type::View(View::Keys, ..) => 11,
+        Type::View(View::Values, ..) => 12,
+        Type::Iterator(_) | Type::Coroutine(_) => 13,
+        Type::Task(_) => 14,
     }
 }
 
@@ -71,12 +98,20 @@ const CELL_KIND: i64 = 7;
 
 /// The kinds of a dict's keys and values.
 fn dict_kind(ty: Type) -> i64 {
-    kind(ty.key()) | kind(ty.item()) << 4
+    kind(ty.key()) | kind(ty.item()) << 8
 }
 
-/// The kinds of a tuple's items, the first one lowest.
-fn tuple_kind(items: &[Value]) -> i64 {
-    items.iter().rev().fold(0, |kinds, (_, ty)| kinds << 4 | kind(*ty))
+fn contains_function(container: Type) -> &'static RuntimeFn {
+    match container {
+        Type::Dict(..) => &rt::DICT_CONTAINS,
+        Type::Set(_) => &rt::SET_CONTAINS,
+        _ => &rt::LIST_CONTAINS,
+    }
+}
+
+/// The kinds of a tuple's items, as the characters of a literal.
+fn tuple_kinds(items: &[Value]) -> String {
+    items.iter().map(|(_, ty)| kind(*ty) as u8 as char).collect()
 }
 
 /// The runtime function for a method, and whether it needs the line number.
@@ -100,7 +135,7 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::ListSortedBy => (&rt::LIST_SORTED_BY, true),
         Method::ListExtremeBy => (&rt::LIST_EXTREME_BY, true),
         Method::ListSumInt => (&rt::LIST_SUM_INT, true),
-        Method::ListSumFloat => (&rt::LIST_SUM_FLOAT, false),
+        Method::ListSumFloat => (&rt::LIST_SUM_FLOAT, true),
         Method::ListExtreme => (&rt::LIST_EXTREME, true),
         Method::DictGet => (&rt::DICT_GET, false),
         Method::DictPop => (&rt::DICT_POP, true),
@@ -111,6 +146,17 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::DictCopy => (&rt::DICT_COPY, false),
         Method::DictKeys => (&rt::DICT_KEYS, false),
         Method::DictValues => (&rt::DICT_VALUES, false),
+        Method::SetNew => (&rt::SET_NEW, false),
+        Method::SetAdd => (&rt::SET_ADD, false),
+        Method::SetDiscard => (&rt::SET_DISCARD, false),
+        Method::SetRemove => (&rt::SET_REMOVE, true),
+        Method::SetPop => (&rt::SET_POP, true),
+        Method::SetClear => (&rt::SET_CLEAR, false),
+        Method::SetCopy => (&rt::SET_COPY, false),
+        Method::SetItems => (&rt::SET_ITEMS, false),
+        Method::SetUpdate => (&rt::SET_UPDATE, false),
+        Method::SetCombine => (&rt::SET_COMBINE, false),
+        Method::SetCompare => (&rt::SET_COMPARE, false),
         Method::StrUpper => (&rt::STR_UPPER, false),
         Method::StrLower => (&rt::STR_LOWER, false),
         Method::StrCase => (&rt::STR_CASE, false),
@@ -134,22 +180,62 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::RoundFloatTo => (&rt::ROUND_FLOAT_TO, true),
         Method::RoundInt => (&rt::ROUND_INT, true),
         Method::Input => (&rt::INPUT, true),
-        Method::StrJoin => (&rt::STR_JOIN, false),
+        Method::StrJoin => (&rt::STR_JOIN, true),
         Method::StrReplace => (&rt::STR_REPLACE, false),
         Method::StrStartsWith => (&rt::STR_STARTS_WITH, false),
         Method::StrEndsWith => (&rt::STR_ENDS_WITH, false),
         Method::StrFind => (&rt::STR_FIND, true),
         Method::StrCount => (&rt::STR_COUNT, false),
         Method::StrChars => (&rt::STR_CHARS, false),
+        Method::StrToBig => (&rt::STR_TO_BIG, true),
+        Method::BigPowMod => (&rt::BIG_POW_MOD, true),
+        Method::BigBits => (&rt::BIG_BITS, false),
+        Method::BigToBytes => (&rt::BIG_TO_BYTES, true),
+        Method::BigFromBytes => (&rt::BIG_FROM_BYTES, true),
+        Method::ListSumBig => (&rt::LIST_SUM_BIG, true),
+        Method::ComplexNew => (&rt::COMPLEX_NEW, false),
+        Method::ComplexOp => (&rt::COMPLEX_OP, true),
+        Method::ComplexPart => (&rt::COMPLEX_PART, true),
+        Method::ComplexNeg => (&rt::COMPLEX_NEG, false),
+        Method::StrToComplex => (&rt::STR_TO_COMPLEX, true),
+        Method::ListSumComplex => (&rt::LIST_SUM_COMPLEX, true),
+        Method::BytesToText => (&rt::BYTES_TO_TEXT, false),
+        Method::BytesFromText => (&rt::BYTES_FROM_TEXT, false),
+        Method::BytesList => (&rt::BYTES_LIST, false),
+        Method::BytesTuple => (&rt::BYTES_TUPLE, false),
+        Method::BytesItems => (&rt::BYTES_ITEMS, false),
+        Method::BytesOfList => (&rt::BYTES_OF_LIST, true),
+        Method::BytesZeros => (&rt::BYTES_ZEROS, true),
+        Method::BytesFromHex => (&rt::BYTES_FROM_HEX, true),
+        Method::BytesOfInt => (&rt::BYTES_OF_INT, true),
+        Method::BytesHex => (&rt::BYTES_HEX, false),
+        Method::BytesIsAscii => (&rt::BYTES_IS_ASCII, false),
+        Method::BytesDecode => (&rt::BYTES_DECODE, true),
+        Method::StrEncode => (&rt::STR_ENCODE, true),
         Method::TupleIndex => (&rt::TUPLE_INDEX, true),
-        Method::TupleToList => (&rt::TUPLE_TO_LIST, false),
+        Method::TupleToList => (&rt::TUPLE_TO_LIST, true),
+    }
+}
+
+/// The types that a method needs its object and arguments to have, if they can
+/// differ from what is given.
+fn argument_types(method: Method, object: Type, result: Type) -> Vec<Type> {
+    let item = object.item();
+    match method {
+        Method::ListInsert => vec![object, Type::Unknown, item],
+        Method::ListRemove | Method::ListIndex | Method::ListCount => vec![object, item],
+        Method::SetAdd | Method::SetDiscard | Method::SetRemove => vec![object, item],
+        Method::DictGet | Method::DictPopOr => vec![object, object.key(), result],
+        Method::DictSetDefault => vec![object, object.key(), item],
+        Method::DictPop => vec![object, object.key()],
+        _ => Vec::new(),
     }
 }
 
 struct Lowering<'a> {
     program: &'a typed::Program,
     source: &'a typed::Function,
-    strings: &'a mut Vec<String>,
+    strings: &'a mut Vec<Constant>,
     locals: Vec<Ty>,
     /// The "is assigned" flag of each source variable that needs one.
     flags: Vec<Option<LocalId>>,
@@ -166,6 +252,11 @@ struct Lowering<'a> {
     item: Option<Reg>,
     /// The line of the latest comparison or test.
     line: u32,
+    /// The expression whose value is being converted.
+    at: Pos,
+    errors: Vec<CompileError>,
+    /// The line of the call that is being compiled.
+    call_line: u32,
 }
 
 /// A value with the Python type it represents.
@@ -198,8 +289,14 @@ enum CursorKind<'e> {
     Sequence { object: Reg, ty: Type, pos: Pos },
     Dict { object: Reg, ty: Type, keys: bool, values: bool, len: Reg, pos: Pos },
     Enumerate(Box<Cursor<'e>>),
+    /// `line` is the next one.
+    Lines { file: Reg, line: LocalId, pos: Pos },
     Zip(Vec<Cursor<'e>>),
+    /// `latest` owns the next item until the loop takes it.
+    Iterator { object: Reg, item: Type, latest: LocalId, pos: Pos },
     Map { inner: Box<Cursor<'e>>, pattern: &'e Pattern, call: &'e Expr, result: VarRef, filter: bool },
+    /// The value from [`Lowering::check`] is in `item`.
+    Object { next: &'e Expr, stop: usize, item: LocalId },
 }
 
 /// Whether evaluating `expr` may rebind a global or change a list.
@@ -220,6 +317,9 @@ fn calls_hooks(expr: &Expr) -> bool {
         ExprKind::Contains { item, container, .. } => item.ty.has_hooks() || container.ty.has_hooks(),
         ExprKind::Method { object, args, .. } => object.ty.has_hooks() || args.iter().any(|e| e.ty.has_hooks()),
         ExprKind::Extreme { args, .. } | ExprKind::Print { args, .. } => args.iter().any(|e| e.ty.has_hooks()),
+        // Keys can have a method for their hash.
+        ExprKind::Index { base, .. } => base.ty.key().has_hooks(),
+        ExprKind::Dict(_) | ExprKind::Comprehension { .. } => expr.ty.key().has_hooks(),
         _ => false,
     }
 }
@@ -233,9 +333,12 @@ fn exception_class(ty: Type) -> typed::Class {
 /// Whether `expr` is simple and certainly does not read an attribute `name`.
 fn avoids_attribute(expr: &Expr, name: &str) -> bool {
     match &expr.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Load { .. } => true,
+        ExprKind::Int(_) | ExprKind::BigInt(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Load { .. } => true,
         ExprKind::Attribute { object, name: other, .. } => other != name && avoids_attribute(object, name),
-        ExprKind::Require { object: e, .. } | ExprKind::Builtin { arg: e, .. } => avoids_attribute(e, name),
+        ExprKind::Require { object: e, .. } | ExprKind::Builtin { arg: e, .. } | ExprKind::Unwrap { value: e, .. } => {
+            avoids_attribute(e, name)
+        }
+        ExprKind::Item => true,
         ExprKind::Binary { left: a, right: b, .. }
         | ExprKind::Index { base: a, index: b }
         | ExprKind::Format { value: a, spec: b } => avoids_attribute(a, name) && avoids_attribute(b, name),
@@ -257,12 +360,14 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
     let any = |list: &[Expr]| list.iter().any(|e| reaches(e, var, reads));
     let optional = |e: &Option<Box<Expr>>| e.as_ref().is_some_and(|e| reaches(e, var, reads));
     match &expr.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None => false,
+        ExprKind::Int(_) | ExprKind::BigInt(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None => false,
         ExprKind::Load { var: loaded, .. } | ExprKind::Cell(loaded) => reads && *loaded == var,
         ExprKind::Neg(e) | ExprKind::Not(e) | ExprKind::Truthy(e) => reaches(e, var, reads),
         ExprKind::Builtin { arg, .. } => reaches(arg, var, reads),
-        ExprKind::Item => false,
-        ExprKind::List(items) | ExprKind::Tuple(items) | ExprKind::Concat(items) | ExprKind::Extreme { args: items, .. } => {
+        ExprKind::Item | ExprKind::Evaluated(_) => false,
+        ExprKind::Unwrap { value, .. } => reaches(value, var, reads),
+        ExprKind::List(items) | ExprKind::Tuple(items) | ExprKind::Concat(items) | ExprKind::Extreme { args: items, .. }
+        | ExprKind::Native { args: items, .. } => {
             any(items)
         }
         ExprKind::TupleItem { base, .. } | ExprKind::TupleSlice { base, .. } => reaches(base, var, reads),
@@ -293,6 +398,7 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
             reaches(left, var, reads) || reaches(right, var, reads)
         }
         ExprKind::Compare { first, rest } => reaches(first, var, reads) || rest.iter().any(|(_, e)| reaches(e, var, reads)),
+        ExprKind::Catch { value, otherwise, .. } => reaches(value, var, reads) || reaches(otherwise, var, reads),
         ExprKind::Conditional { condition, then_value, else_value } => {
             reaches(condition, var, reads) || reaches(then_value, var, reads) || reaches(else_value, var, reads)
         }
@@ -313,6 +419,24 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
         // Changes attributes, but only hidden ones.
         ExprKind::InitException { object, args } => reaches(object, var, reads) || any(args),
         ExprKind::Call { args, .. } | ExprKind::Invoke { args, .. } | ExprKind::New { args, .. } => matches!(var, VarRef::Global(_)) || any(args),
+        // Other code runs meanwhile.
+        ExprKind::Yield { value: e, .. } | ExprKind::Delegate(e) | ExprKind::Close(e) | ExprKind::Async { arg: e, .. } => {
+            matches!(var, VarRef::Global(_)) || reaches(e, var, reads)
+        }
+        ExprKind::YieldEach { clause, .. } => {
+            matches!(var, VarRef::Global(_)) || iterable_reaches(&clause.iterable, var, reads)
+        }
+        ExprKind::Next { iterator, default } => {
+            matches!(var, VarRef::Global(_)) || reaches(iterator, var, reads) || optional(default)
+        }
+        ExprKind::Send { iterator, value } | ExprKind::Throw { iterator, exception: value } => {
+            matches!(var, VarRef::Global(_)) || reaches(iterator, var, reads) || reaches(value, var, reads)
+        }
+        ExprKind::Same(e) => reaches(e, var, reads),
+        ExprKind::Fold { element, clauses, .. } => {
+            let clause = |c: &Clause| iterable_reaches(&c.iterable, var, reads) || any(&c.conditions);
+            reaches(element, var, reads) || clauses.iter().any(clause)
+        }
         ExprKind::Print { args, sep, end } => {
             any(args) || sep.iter().chain(end).any(|e| reaches(e, var, reads))
         }
@@ -322,18 +446,70 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
 fn iterable_reaches(iterable: &Iterable, var: VarRef, reads: bool) -> bool {
     match iterable {
         Iterable::Range(r) => reaches(&r.start, var, reads) || reaches(&r.stop, var, reads) || reaches(&r.step, var, reads),
-        Iterable::Sequence(e) | Iterable::Dict { dict: e, .. } => reaches(e, var, reads),
+        Iterable::Sequence(e) | Iterable::Lines(e) | Iterable::Dict { dict: e, .. } => reaches(e, var, reads),
         Iterable::Enumerate { inner, start } => iterable_reaches(inner, var, reads) || reaches(start, var, reads),
+        Iterable::Iterator(e) => matches!(var, VarRef::Global(_)) || reaches(e, var, reads),
         Iterable::Zip(all) => all.iter().any(|inner| iterable_reaches(inner, var, reads)),
         Iterable::Map { function, inner, call, .. } => {
             let function = function.iter().any(|(_, value)| reaches(value, var, reads));
             function || reaches(call, var, reads) || iterable_reaches(inner, var, reads)
         }
+        Iterable::Object { setup, next, .. } => {
+            reaches(next, var, reads) || setup.iter().any(|(_, value)| reaches(value, var, reads))
+        }
+    }
+}
+
+/// Which classes, and after them which functions that are values, have objects
+/// that can refer to themselves through others. Can also name some more.
+fn circular(program: &typed::Program) -> Vec<bool> {
+    fn collect(ty: Type, program: &typed::Program, out: &mut Vec<usize>) {
+        match ty {
+            Type::Class(class) => {
+                let family = program.classes.iter().enumerate().filter(|(_, other)| other.info.is_a(class));
+                out.extend(family.map(|(id, _)| id));
+            }
+            Type::Function(all) => out.extend(all.0.iter().map(|info| program.classes.len() + info.id)),
+            Type::List(item) | Type::Set(item) | Type::Optional(item) => collect(*item, program, out),
+            Type::Dict(key, value) => {
+                collect(*key, program, out);
+                collect(*value, program, out);
+            }
+            Type::Tuple(items) => items.iter().for_each(|item| collect(*item, program, out)),
+            _ => {}
+        }
+    }
+    let of_class = |class: &typed::ClassLayout| {
+        let mut out = Vec::new();
+        let fields = class.info.0.fields.iter().filter(|(name, _)| !name.is_empty());
+        fields.for_each(|(_, field)| collect(program.fields[*field].ty, program, &mut out));
+        out
+    };
+    let of_function = |function: &typed::FunctionValue| {
+        let mut out = Vec::new();
+        function.captures.iter().for_each(|capture| collect(capture.ty, program, &mut out));
+        out
+    };
+    let refers: Vec<Vec<usize>> =
+        program.classes.iter().map(of_class).chain(program.values.iter().map(of_function)).collect();
+    let mut circular = vec![true; refers.len()];
+    // In a circle, everything refers to something and is referred to.
+    loop {
+        let mut used = vec![false; refers.len()];
+        for (from, to) in refers.iter().enumerate().filter(|(from, _)| circular[*from]) {
+            to.iter().filter(|to| circular[**to] && circular[from]).for_each(|to| used[*to] = true);
+        }
+        let stays = |i: usize| circular[i] && used[i] && refers[i].iter().any(|to| circular[*to]);
+        let next: Vec<bool> = (0..refers.len()).map(stays).collect();
+        if next == circular {
+            return circular;
+        }
+        circular = next;
     }
 }
 
 impl<'a> Lowering<'a> {
-    fn function(program: &'a typed::Program, source: &'a typed::Function, strings: &'a mut Vec<String>) -> Function {
+    fn function(program: &'a typed::Program, files: &[(u32, String)], source: &'a typed::Function, strings: &'a mut Vec<Constant>) -> Result<Function> {
         let mut lowering = Lowering {
             program,
             source,
@@ -348,12 +524,19 @@ impl<'a> Lowering<'a> {
             unwinding: Unwinding::default(),
             item: None,
             line: 0,
+            at: Pos::default(),
+            errors: Vec::new(),
+            call_line: 0,
         };
         if std::ptr::eq(source, &program.functions[0]) {
             if program.catches {
                 lowering.runtime_void(&rt::CATCH_ERRORS, vec![]);
             }
             lowering.define_classes();
+            for (number, name) in files {
+                let (number, name) = (lowering.int(*number as i64), lowering.string(name));
+                lowering.runtime_void(&rt::FILE_NAME, vec![number, name]);
+            }
         }
         let captures = source.params - source.captures..source.params;
         // Errors that nothing in the function catches.
@@ -391,12 +574,18 @@ impl<'a> Lowering<'a> {
             });
             lowering.flags.push(flag);
         }
+        if source.kind != FunctionKind::Plain {
+            // It can be closed before it starts.
+            lowering.check_raised();
+        }
         lowering.block(&source.body);
         if !lowering.terminated() {
-            if source.ret == Type::None || source.ret.is_nullable() {
-                let none = lowering.int(0);
+            // Functions that always return have no way to get here.
+            let ret = source.result();
+            if ret.can_be_none() {
+                let none = lowering.none(ret);
                 lowering.release_variables();
-                lowering.terminate(Terminator::Return(none));
+                lowering.finish_function(none);
             } else {
                 lowering.terminate(Terminator::Unreachable);
             }
@@ -404,11 +593,14 @@ impl<'a> Lowering<'a> {
         if let Some(unwind) = unwind {
             lowering.current = unwind;
             lowering.release_variables();
-            let nothing = lowering.zero(machine_type(source.ret));
-            lowering.terminate(Terminator::Return(nothing));
+            lowering.fail_function();
         }
-        Function {
+        if let Some(error) = lowering.errors.pop() {
+            return Err(error);
+        }
+        Ok(Function {
             unwind,
+            is_leaf: false,
             name: source.name.clone(),
             params: source.params,
             locals: lowering.locals,
@@ -423,21 +615,32 @@ impl<'a> Lowering<'a> {
                     terminator: terminator.unwrap_or(Terminator::Unreachable),
                 })
                 .collect(),
-        }
+        })
     }
 
     /// Tells the runtime about the classes.
     fn define_classes(&mut self) {
         let program = self.program;
-        for (id, class) in program.classes.iter().enumerate() {
+        let circular = circular(program);
+        for (number, class) in program.classes.iter().enumerate() {
             let info = class.info.0;
-            let name = self.string(&info.name);
-            let id = self.int(id as i64);
-            let parent = self.int(info.parent.map_or(-1, |parent| parent.0.id as i64));
-            self.runtime_void(&rt::CLASS_DEFINE, vec![id, name, parent]);
-            for (_, field) in &info.fields {
-                let kind = self.int(kind(program.fields[*field].ty));
+            let name = self.string(&with_module(&info.name));
+            let id = self.int(number as i64);
+            self.runtime_void(&rt::CLASS_DEFINE, vec![id, name]);
+            for base in &info.order {
+                let base = self.int(base.0.id as i64);
+                self.runtime_void(&rt::CLASS_BASE, vec![id, base]);
+            }
+            let flags = self.int(!info.is_hashable as i64 + 2 * circular[number] as i64);
+            self.runtime_void(&rt::CLASS_FLAGS, vec![id, flags]);
+            for (name, field) in &info.fields {
+                let kind = self.int(if name.is_empty() { 0 } else { kind(program.fields[*field].ty) });
                 self.runtime_void(&rt::CLASS_FIELD, vec![id, kind]);
+            }
+            if info.name == FILE || info.name == BINARY_FILE {
+                let handle = info.fields.iter().position(|(name, _)| name == "_handle");
+                let handle = self.int(handle.map_or(-1, |place| place as i64));
+                self.runtime_void(&rt::CLASS_FILE, vec![id, handle]);
             }
             for (index, function, owner) in &class.hooks {
                 let (index, owner) = (self.int(*index as i64), self.int(*owner as i64));
@@ -447,9 +650,13 @@ impl<'a> Lowering<'a> {
             }
         }
         for (i, function) in program.values.iter().enumerate() {
-            let (name, description) = (self.string(&function.info.name), self.string(&function.info.description));
+            let (name, description) = (self.string(&plain(&function.info.name)), self.string(&plain(&function.info.description)));
             let id = self.function_class(i);
             self.runtime_void(&rt::FUNCTION_DEFINE, vec![id, name, description]);
+            if circular[program.classes.len() + i] {
+                let flags = self.int(2);
+                self.runtime_void(&rt::CLASS_FLAGS, vec![id, flags]);
+            }
             for capture in &function.captures {
                 let kind = self.int(if capture.cell { CELL_KIND } else { kind(capture.ty) });
                 self.runtime_void(&rt::CLASS_FIELD, vec![id, kind]);
@@ -466,7 +673,7 @@ impl<'a> Lowering<'a> {
 
     /// Makes a cell for a value, of which it takes ownership.
     fn new_cell(&mut self, ty: Type, value: Reg, assigned: bool) -> Reg {
-        let (kinds, len) = (self.int(kind(ty) | kind(Type::Bool) << 4), self.int(2));
+        let (kinds, len) = (self.string(&tuple_kinds(&[(value, ty), (value, Type::Bool)])), self.int(2));
         let cell = self.runtime(&rt::TUPLE_NEW, vec![kinds, len]);
         let assigned = self.bool(assigned);
         for (index, src) in [value, assigned].into_iter().enumerate() {
@@ -514,16 +721,16 @@ impl<'a> Lowering<'a> {
     }
 
     /// Evaluates what a function value captures. The results are held.
-    fn captures(&mut self, captures: &[Expr]) -> Vec<Reg> {
+    fn captures(&mut self, captures: &[Expr], types: &[typed::Captured]) -> Vec<Reg> {
         let mut out = Vec::new();
-        for capture in captures {
+        for (capture, wanted) in captures.iter().zip(types) {
             let value = match capture.kind {
                 ExprKind::Cell(VarRef::Local(index)) => {
                     let cell = self.load(self.cells[index].expect("the variable has a cell"));
                     self.runtime_void(&rt::RETAIN, vec![cell]);
                     (cell, Self::cell_type(self.source.locals[index].ty))
                 }
-                _ => (self.expr(capture), capture.ty),
+                _ => (self.expr_as(capture, wanted.ty), wanted.ty),
             };
             self.hold(value);
             out.push(value.0);
@@ -534,21 +741,23 @@ impl<'a> Lowering<'a> {
     /// Calls a function with evaluated arguments and captures, which are held.
     /// It gets ownership of all of them.
     fn call_target(&mut self, target: &typed::Target, values: &[Reg], args: &[Expr], captures: Vec<Reg>, ty: Type) -> Reg {
-        let mut all = self.pass(&target.passed, values, args, &captures);
+        let mut all = self.pass(target.function, &target.passed, values, args, &captures);
         all.extend(captures);
         self.call(target.function, all, ty)
     }
 
     fn call_value(&mut self, expr: &Expr, callee: &Expr, targets: &[(Vec<usize>, typed::Target)], args: &[Expr]) -> Reg {
-        if let (ExprKind::Function { captures, .. }, [(_, target)]) = (&callee.kind, targets) {
+        if let (ExprKind::Function { function, captures }, [(_, target)]) = (&callee.kind, targets) {
             // The function is known, so no value of it is needed.
-            let captures = self.captures(captures);
+            let captures = self.captures(captures, &self.program.values[*function].captures);
             let values = self.exprs(args);
+            self.call_line = expr.pos.line;
             return self.call_target(target, &values, args, captures, expr.ty);
         }
         let later: Vec<&Expr> = args.iter().collect();
         let callee = self.operand_before(callee, &later);
         let values = self.exprs(args);
+        self.call_line = expr.pos.line;
         let (exists, missing) = (self.new_block(), self.new_block());
         let (lhs, rhs) = (callee.value.0, self.int(0));
         let condition = self.define(|dst| Instruction::IntCompare { dst, op: CompareOp::Ne, lhs, rhs });
@@ -649,8 +858,12 @@ impl<'a> Lowering<'a> {
     }
 
     fn string(&mut self, text: &str) -> Reg {
-        let index = self.strings.iter().position(|s| s == text).unwrap_or_else(|| {
-            self.strings.push(text.to_string());
+        self.constant(Constant::Text(text.to_string()))
+    }
+
+    fn constant(&mut self, constant: Constant) -> Reg {
+        let index = self.strings.iter().position(|s| *s == constant).unwrap_or_else(|| {
+            self.strings.push(constant);
             self.strings.len() - 1
         });
         self.define(|dst| Instruction::ConstStr { dst, value: StringId(index as u32) })
@@ -690,15 +903,25 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Notes the line of a call from the program to a library module, for the
+    /// errors that happen there.
+    fn enter_library(&mut self, function: usize, line: u32) {
+        if self.program.functions[function].library && !self.source.library {
+            let line = self.int(line as i64);
+            self.runtime_void(&rt::LIBRARY_CALL, vec![line]);
+        }
+    }
+
     /// Calls a compiled function, which takes over the arguments. The result
     /// has the type `ty`.
     fn call(&mut self, function: usize, args: Vec<Reg>, ty: Type) -> Reg {
         args.iter().for_each(|arg| self.unhold(*arg));
+        self.enter_library(function, self.call_line);
         let result = self.define(|dst| Instruction::Call { dst, function: FuncId(function as u32), args });
         self.check_raised();
-        // A function that always raises an exception can stand for any other.
-        let (found, wanted) = (machine_type(self.program.functions[function].ret), machine_type(ty));
-        if found == wanted { result } else { self.zero(wanted) }
+        // A function that always raises an exception can stand for any other, and
+        // seems to return None.
+        self.convert((result, self.program.functions[function].ret), ty)
     }
 
     /// Evaluates expressions one after the other. Their values are owned, and
@@ -722,12 +945,17 @@ impl<'a> Lowering<'a> {
     // ---- Reference counting ----
 
     fn release(&mut self, (value, ty): Value) {
-        match ty {
-            Type::Str => self.runtime_void(&rt::RELEASE, vec![value]),
+        match ty.some() {
+            Type::Big => self.runtime_void(&rt::BIG_RELEASE, vec![value]),
+            Type::Str | Type::Bytes | Type::Complex => self.runtime_void(&rt::RELEASE, vec![value]),
             Type::List(_) => self.runtime_void(&rt::LIST_RELEASE, vec![value]),
             Type::Dict(..) => self.runtime_void(&rt::DICT_RELEASE, vec![value]),
+            Type::Set(_) => self.runtime_void(&rt::SET_RELEASE, vec![value]),
             Type::Tuple(_) => self.runtime_void(&rt::TUPLE_RELEASE, vec![value]),
             Type::Class(_) | Type::Function(_) => self.runtime_void(&rt::OBJECT_RELEASE, vec![value]),
+            Type::View(..) => self.runtime_void(&rt::DICT_RELEASE, vec![value]),
+            Type::Iterator(_) | Type::Coroutine(_) => self.runtime_void(&rt::GENERATOR_RELEASE, vec![value]),
+            Type::Task(_) => self.runtime_void(&rt::TASK_RELEASE, vec![value]),
             _ => {}
         }
     }
@@ -735,6 +963,10 @@ impl<'a> Lowering<'a> {
     fn retain(&mut self, (value, ty): Value) {
         if ty.is_nullable() {
             self.runtime_void(&rt::OBJECT_RETAIN, vec![value]);
+        } else if ty.some() == Type::Big {
+            self.runtime_void(&rt::BIG_RETAIN, vec![value]);
+        } else if let (Type::Optional(_), true) = (ty, ty.is_heap()) {
+            self.runtime_void(&rt::RETAIN_OR_NONE, vec![value]);
         } else if ty.is_heap() {
             self.runtime_void(&rt::RETAIN, vec![value]);
         }
@@ -757,6 +989,7 @@ impl<'a> Lowering<'a> {
         let stable = !hooks && !later.iter().any(|e| has_effects(e));
         let (reg, owned) = match &expr.kind {
             ExprKind::Str(text) => (self.string(text), false),
+            ExprKind::BigInt(digits) => (self.constant(Constant::Number(digits.clone())), false),
             ExprKind::Load { var, name, checked }
                 if stable || (!self.is_shared(*var) && !later.iter().any(|e| reaches(e, *var, false))) =>
             {
@@ -769,11 +1002,19 @@ impl<'a> Lowering<'a> {
                 self.done(text);
                 (result, true)
             }
+            ExprKind::Index { base, index } if base.ty == Type::Bytes => {
+                let data = self.operand_before(base, &[index]);
+                let index = self.int_value(index);
+                let result = self.runtime_line(&rt::BYTES_INDEX, vec![data.value.0, index], expr.pos);
+                self.done(data);
+                (result, false)
+            }
             ExprKind::Index { base, index } => {
                 let mut after_base: Vec<&Expr> = vec![index];
                 after_base.extend(later);
-                let container = self.operand_before(base, &after_base);
-                let at = self.operand(index);
+                let calls = base.ty.key().has_hooks();
+                let container = self.operand_unless(calls, base, &after_base);
+                let at = self.key(base.ty, index, &[]);
                 let address = self.item_address(container.value, at.value, false, expr.pos);
                 let item = self.load_item(address, expr.ty);
                 let owned = expr.ty.is_heap() && (container.owned || !stable);
@@ -786,7 +1027,10 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Attribute { object, field: Some(field), .. } if !self.program.fields[field.id].checked => {
                 let object = self.operand_before(object, later);
-                let item = self.load_attribute(object.value.0, *field, expr.ty);
+                // It can be read together with class variables of another type.
+                let field_type = self.program.fields[field.id].ty;
+                let item = self.load_attribute(object.value.0, *field, field_type);
+                let item = self.convert_simple((item, field_type), expr.ty);
                 let owned = expr.ty.is_heap() && (object.owned || !stable);
                 if owned {
                     self.retain((item, expr.ty));
@@ -804,6 +1048,11 @@ impl<'a> Lowering<'a> {
                 let object = self.operand_unless(!stable, object, &[]);
                 self.require(object.value.0, name, classes.as_deref(), expr.pos);
                 (object.value.0, object.owned)
+            }
+            ExprKind::Unwrap { value, message } => {
+                let operand = self.operand_unless(!stable, value, &[]);
+                let inside = self.not_none(operand.value, message, expr.pos);
+                (inside.0, operand.owned)
             }
             ExprKind::TupleItem { base, index } => {
                 let tuple = self.operand_before(base, later);
@@ -862,10 +1111,12 @@ impl<'a> Lowering<'a> {
         let mut first = expr;
         let (name, checked) = loop {
             match &first.kind {
-                ExprKind::Load { var: loaded, name, checked } if *loaded == var && !parts.is_empty() => {
+                ExprKind::Load { var: loaded, name, checked }
+                    if *loaded == var && !parts.is_empty() && matches!(first.ty, Type::Str | Type::Bytes) =>
+                {
                     break (name, *checked);
                 }
-                ExprKind::Binary { left, op: BinaryOp::Add, right } if first.ty == Type::Str && !touches(right, var) => {
+                ExprKind::Binary { left, op: BinaryOp::Add, right } if matches!(first.ty, Type::Str | Type::Bytes) && !touches(right, var) => {
                     parts.insert(0, right);
                     first = left;
                 }
@@ -913,14 +1164,15 @@ impl<'a> Lowering<'a> {
     fn read_attribute(&mut self, object: Reg, expr: &Expr) -> Reg {
         let ExprKind::Attribute { name, field, defaults, .. } = &expr.kind else { unreachable!("only for attributes") };
         let class_variable = |s: &mut Self| {
-            let pick = |s: &mut Self, value: &Expr| s.expr(value);
+            let pick = |s: &mut Self, value: &Expr| s.expr_as(value, expr.ty);
             s.by_class(object, expr.ty, defaults, false, pick, name, expr.pos)
         };
         let Some(field) = *field else { return class_variable(self) };
         let own = |s: &mut Self| {
-            let value = s.load_attribute(object, field, expr.ty);
-            s.retain((value, expr.ty));
-            value
+            let ty = s.program.fields[field.id].ty;
+            let value = s.load_attribute(object, field, ty);
+            s.retain((value, ty));
+            s.convert((value, ty), expr.ty)
         };
         if !self.program.fields[field.id].checked {
             return own(self);
@@ -931,8 +1183,9 @@ impl<'a> Lowering<'a> {
     }
 
     /// Stores an owned value in an attribute.
-    fn store_attribute(&mut self, object: Reg, field: Field, src: Reg) {
+    fn store_attribute(&mut self, object: Reg, field: Field, value: Value) {
         let (ty, checked) = (self.program.fields[field.id].ty, self.program.fields[field.id].checked);
+        let src = self.convert(value, ty);
         let address = self.attribute_address(object, field);
         let old = ty.is_heap().then(|| self.load_item(address, ty));
         self.emit(Instruction::StoreItem { address, src });
@@ -1041,25 +1294,52 @@ impl<'a> Lowering<'a> {
             let index = self.to_int(at);
             return self.list_item(container.0, index, write, pos);
         };
-        let key = self.define(|dst| Instruction::ToItem { dst, src: at.0 });
+        // Tuples have been converted already, see `key`.
+        let src = self.convert_simple(at, container.1.key());
+        let key = self.define(|dst| Instruction::ToItem { dst, src });
         if write {
-            self.runtime(&rt::DICT_SLOT, vec![container.0, key])
+            let address = self.runtime(&rt::DICT_SLOT, vec![container.0, key]);
+            self.check_key(container.1);
+            address
         } else {
             self.runtime_line(&rt::DICT_ITEM, vec![container.0, key], pos)
         }
     }
 
+    /// Follows calls that look for a key in a value of type `ty`. Only objects
+    /// have methods that can fail.
+    fn check_key(&mut self, ty: Type) {
+        if ty.key().has_hooks() {
+            self.check_raised();
+        }
+    }
+
     /// Puts an owned value into a list or dict in place of another.
     fn replace_item(&mut self, container: Value, at: Value, value: Value, pos: Pos) {
+        self.at = pos;
+        self.unhold(value.0);
+        let value = (self.convert(value, container.1.item()), container.1.item());
         self.hold(value);
         let address = self.item_address(container, at, true, pos);
         self.unhold(value.0);
-        // The value may be None where the container holds objects.
         let ty = container.1.item();
         let old = ty.is_heap().then(|| self.load_item(address, ty));
         self.emit(Instruction::StoreItem { address, src: value.0 });
         if let Some(old) = old {
             self.release((old, ty));
+        }
+    }
+
+    /// A conversion that does not affect who owns a value.
+    fn convert_simple(&mut self, value: Value, to: Type) -> Reg {
+        if let (Type::Tuple(_), false) = (value.1.some(), value.1 == to) { value.0 } else { self.convert(value, to) }
+    }
+
+    /// Evaluates the index or key of a list, dict or string.
+    fn key(&mut self, container: Type, index: &Expr, later: &[&Expr]) -> Operand {
+        match container {
+            Type::Dict(key, _) => self.operand_as(key.has_hooks(), index, *key, later),
+            _ => self.operand_before(index, later),
         }
     }
 
@@ -1104,11 +1384,12 @@ impl<'a> Lowering<'a> {
                 self.store_item(base, index, (new, value.ty));
             }
             Stmt::UpdateIndex { base, index, value } => {
-                let container = self.operand_before(base, &[index, value]);
-                let at = self.operand_before(index, &[value]);
+                let hooks = base.ty.key().has_hooks();
+                let container = self.operand_unless(hooks, base, &[index, value]);
+                let at = self.key(base.ty, index, &[value]);
                 let address = self.item_address(container.value, at.value, false, value.pos);
-                let item = self.load_item(address, value.ty);
-                self.retain((item, value.ty));
+                let item = self.load_item(address, base.ty.item());
+                self.retain((item, base.ty.item()));
                 self.item = Some(item);
                 let new = self.expr(value);
                 // The item is looked up again: the container may have changed.
@@ -1121,7 +1402,8 @@ impl<'a> Lowering<'a> {
                 self.hold((new, value.ty));
                 let object = self.operand(object);
                 self.unhold(new);
-                self.store_attribute(object.value.0, *field, new);
+                self.at = value.pos;
+                self.store_attribute(object.value.0, *field, (new, value.ty));
                 self.done(object);
             }
             Stmt::UpdateAttribute { target, value } => {
@@ -1132,7 +1414,7 @@ impl<'a> Lowering<'a> {
                 let appended = match &value.kind {
                     ExprKind::Binary { left, op: BinaryOp::Add, right }
                         if matches!(left.kind, ExprKind::Item)
-                            && target.ty == Type::Str
+                            && matches!(target.ty, Type::Str | Type::Bytes)
                             && !self.program.fields[field.id].checked
                             && !has_effects(right)
                             && avoids_attribute(right, name) => Some(right),
@@ -1153,10 +1435,14 @@ impl<'a> Lowering<'a> {
                 let item = self.read_attribute(object.value.0, target);
                 self.item = Some(item);
                 let new = self.expr(value);
-                self.store_attribute(object.value.0, *field, new);
+                self.at = value.pos;
+                self.store_attribute(object.value.0, *field, (new, value.ty));
                 self.done(object);
             }
-            Stmt::Extend { target, value } if has_effects(value) || matches!(target.kind, ExprKind::Attribute { .. }) => {
+            Stmt::Extend { target, value }
+                if !matches!(target.kind, ExprKind::Unwrap { .. })
+                    && (has_effects(value) || matches!(target.kind, ExprKind::Attribute { .. })) =>
+            {
                 // Python assigns the extended list back to the target. That
                 // shows if evaluating `value` has put another one there.
                 let ty = target.ty;
@@ -1175,7 +1461,7 @@ impl<'a> Lowering<'a> {
                     }
                     ExprKind::Index { base, index } => {
                         let outer = self.operand_before(base, &[index, value]);
-                        let at = self.operand_before(index, &[value]);
+                        let at = self.key(base.ty, index, &[value]);
                         let address = self.item_address(outer.value, at.value, false, target.pos);
                         let list = self.load_item(address, ty);
                         self.retain((list, ty));
@@ -1188,7 +1474,7 @@ impl<'a> Lowering<'a> {
                         let object = self.operand_before(object, &[value]);
                         let list = self.read_attribute(object.value.0, target);
                         extend(self, list);
-                        self.store_attribute(object.value.0, *field, list);
+                        self.store_attribute(object.value.0, *field, (list, ty));
                         self.done(object);
                     }
                     _ => unreachable!("only variables, items and attributes are extended"),
@@ -1287,12 +1573,20 @@ impl<'a> Lowering<'a> {
     /// Turns the evaluated arguments of a call into one value per parameter.
     /// `captures` are what the function value carries along.
     /// Both are held.
-    fn pass(&mut self, passed: &[Passed], values: &[Reg], args: &[Expr], captures: &[Reg]) -> Vec<Reg> {
+    fn pass(&mut self, function: usize, passed: &[Passed], values: &[Reg], args: &[Expr], captures: &[Reg]) -> Vec<Reg> {
+        let callee = &self.program.functions[function];
+        let count = passed.iter().filter(|passed| !matches!(passed, Passed::Check(_))).count();
+        // The object of a new object is not among the arguments.
+        let first = callee.params - callee.captures - count;
         let mut out = Vec::new();
         for passed in passed {
+            let wanted = callee.locals.get(first + out.len()).map_or(Type::Unknown, |local| local.ty);
             out.push(match passed {
-                Passed::Arg(i) => values[*i],
-                Passed::Default(value) => self.exprs(std::slice::from_ref(value))[0],
+                Passed::Arg(i) => self.convert_held((values[*i], args[*i].ty), wanted, args[*i].pos),
+                Passed::Default(value) => {
+                    let reg = self.exprs(std::slice::from_ref(value))[0];
+                    self.convert_held((reg, value.ty), wanted, value.pos)
+                }
                 Passed::Captured(i, ty) => {
                     // Two references are held then, which takes two registers.
                     let local = self.new_local(machine_type(*ty));
@@ -1300,7 +1594,7 @@ impl<'a> Lowering<'a> {
                     let value = self.load(local);
                     self.retain((value, *ty));
                     self.hold((value, *ty));
-                    value
+                    self.convert_held((value, *ty), wanted, Pos::default())
                 }
                 Passed::Tuple(items) => {
                     let items: Vec<Value> = items.iter().map(|i| (values[*i], args[*i].ty)).collect();
@@ -1308,7 +1602,7 @@ impl<'a> Lowering<'a> {
                     items.iter().for_each(|item| self.unhold(item.0));
                     let tuple = self.tuple(items);
                     self.hold((tuple, ty));
-                    tuple
+                    self.convert_held((tuple, ty), wanted, args.first().map_or(Pos::default(), |arg| arg.pos))
                 }
                 Passed::Check(check) => {
                     self.expr(check);
@@ -1338,9 +1632,21 @@ impl<'a> Lowering<'a> {
         out
     }
 
+    /// Converts an owned value that is held. The result is held too.
+    fn convert_held(&mut self, value: Value, to: Type, pos: Pos) -> Reg {
+        if value.1 == to {
+            return value.0;
+        }
+        self.unhold(value.0);
+        self.at = pos;
+        let result = self.convert(value, to);
+        self.hold((result, to));
+        result
+    }
+
     /// Makes a tuple out of owned values.
     fn tuple(&mut self, items: Vec<Value>) -> Reg {
-        let (kinds, len) = (self.int(tuple_kind(&items)), self.int(items.len() as i64));
+        let (kinds, len) = (self.string(&tuple_kinds(&items)), self.int(items.len() as i64));
         let tuple = self.runtime(&rt::TUPLE_NEW, vec![kinds, len]);
         for (index, (src, _)) in items.into_iter().enumerate() {
             let address = self.define(|dst| Instruction::TupleItem { dst, tuple, index });
@@ -1406,6 +1712,11 @@ impl<'a> Lowering<'a> {
                 self.unhold(value.0);
                 self.release(value);
             }
+            (Pattern::Tuple(..), Pending::Value(value)) if matches!(value.1, Type::Optional(_)) => {
+                let Pattern::Tuple(_, pos) = pattern else { unreachable!("just checked") };
+                let inside = self.not_none(value, "TypeError: cannot unpack non-iterable NoneType object", *pos);
+                self.store_pattern(pattern, Pending::Value(inside));
+            }
             (Pattern::Tuple(parts, pos), pending) if parts.iter().any(Pattern::is_starred) => {
                 let value = self.finish(pending);
                 let star = parts.iter().position(Pattern::is_starred).expect("checked");
@@ -1440,7 +1751,7 @@ impl<'a> Lowering<'a> {
                 self.hold(value);
                 let object = self.operand(object);
                 self.unhold(value.0);
-                self.store_attribute(object.value.0, *field, value.0);
+                self.store_attribute(object.value.0, *field, value);
                 self.done(object);
             }
         }
@@ -1492,6 +1803,7 @@ impl<'a> Lowering<'a> {
                 let rest = items.split_off(before);
                 let item = rest.iter().try_fold(Type::Unknown, |common, (_, ty)| common.merge(*ty));
                 let item = item.expect("the analyzer checks that the types agree");
+                let rest = rest.into_iter().map(|value| (self.convert(value, item), item)).collect();
                 items.push((self.list(rest, item), item.list()));
                 items.extend(last);
             }
@@ -1523,8 +1835,9 @@ impl<'a> Lowering<'a> {
     /// `base[index] = value`, for an owned value that is evaluated already.
     fn store_item(&mut self, base: &Expr, index: &Expr, value: Value) {
         self.hold(value);
-        let container = self.operand_before(base, &[index]);
-        let at = self.operand(index);
+        let hooks = base.ty.key().has_hooks();
+        let container = self.operand_unless(hooks, base, &[index]);
+        let at = self.key(base.ty, index, &[]);
         self.replace_item(container.value, at.value, value, base.pos);
         self.done(at);
         self.done(container);
@@ -1597,11 +1910,31 @@ impl<'a> Lowering<'a> {
                 let object = own(self, sequence);
                 (CursorKind::Sequence { object, ty: sequence.ty, pos: sequence.pos }, self.int(0))
             }
+            Iterable::Iterator(iterator) => {
+                let object = own(self, iterator);
+                let item = iterator.ty.item();
+                let latest = self.new_local(machine_type(item));
+                let nothing = self.zero(machine_type(item));
+                self.store(latest, nothing);
+                if item.is_heap() {
+                    self.unwinding.scopes.push(Scope::Owned(latest, item));
+                }
+                (CursorKind::Iterator { object, item, latest, pos: iterator.pos }, self.int(0))
+            }
             Iterable::Dict { dict, keys, values } => {
                 let object = own(self, dict);
                 let len = self.list_len(object);
                 let (keys, values) = (*keys, *values);
                 (CursorKind::Dict { object, ty: dict.ty, keys, values, len, pos: dict.pos }, self.int(0))
+            }
+            Iterable::Lines(file) => {
+                let object = own(self, file);
+                let line = self.new_local(Ty::Ptr);
+                let null = self.define(|dst| Instruction::ConstNull { dst });
+                self.store(line, null);
+                // The line is released with the rest at the end of the loop.
+                self.unwinding.scopes.push(Scope::Owned(line, Type::Str));
+                (CursorKind::Lines { file: object, line, pos: file.pos }, self.int(0))
             }
             Iterable::Enumerate { inner, start } => {
                 let inner = Box::new(self.cursor(inner));
@@ -1615,6 +1948,19 @@ impl<'a> Lowering<'a> {
                 }
                 let inner = Box::new(self.cursor(inner));
                 (CursorKind::Map { inner, pattern, call, result: *result, filter: *filter }, self.int(0))
+            }
+            Iterable::Object { setup, next, stop } => {
+                for (var, value) in setup {
+                    let new = self.expr(value);
+                    self.replace(*var, (new, value.ty));
+                }
+                let ty = machine_type(next.ty);
+                let (item, nothing) = (self.new_local(ty), self.zero(ty));
+                self.store(item, nothing);
+                if next.ty.is_heap() {
+                    self.unwinding.scopes.push(Scope::Owned(item, next.ty));
+                }
+                (CursorKind::Object { next, stop: *stop, item }, self.int(0))
             }
         };
         self.store(next, start);
@@ -1642,6 +1988,26 @@ impl<'a> Lowering<'a> {
                 }
                 return;
             }
+            CursorKind::Object { next, stop, item } => {
+                let value = self.catch(*stop, finished, |s| s.expr(next));
+                // In zip(), the last one may not have been taken.
+                let old = next.ty.is_heap().then(|| self.load(*item));
+                self.store(*item, value);
+                if let Some(old) = old {
+                    self.release((old, next.ty));
+                }
+                return;
+            }
+            CursorKind::Iterator { object, item, latest, pos } => {
+                let (object, item, latest, pos) = (*object, *item, *latest, *pos);
+                let more = self.advance(object, false, pos);
+                let go_on = self.new_block();
+                self.branch(more, go_on, finished);
+                self.current = go_on;
+                // At once, because `zip` can get the same iterator twice.
+                let value = self.take_value(object, item);
+                return self.store(latest, value);
+            }
             _ => {}
         }
         let zero = self.int(0);
@@ -1659,12 +2025,23 @@ impl<'a> Lowering<'a> {
                 let len = self.list_len(object);
                 compare(self, CompareOp::Lt, cursor.at, len)
             }
-            CursorKind::Dict { object, len, pos, .. } => {
+            CursorKind::Dict { object, len, pos, ty, .. } => {
                 let from = self.load(cursor.next);
-                cursor.at = self.runtime_line(&rt::DICT_NEXT, vec![object, from, len], pos);
+                let next = if let Type::Set(_) = ty { &rt::SET_NEXT } else { &rt::DICT_NEXT };
+                cursor.at = self.runtime_line(next, vec![object, from, len], pos);
                 compare(self, CompareOp::Ge, cursor.at, zero)
             }
-            CursorKind::Enumerate(_) | CursorKind::Zip(_) | CursorKind::Map { .. } => unreachable!("handled above"),
+            CursorKind::Lines { file, line, pos } => {
+                let new = self.runtime_line(&rt::FILE_NEXT, vec![file], pos);
+                let old = self.load(line);
+                self.store(line, new);
+                self.release((old, Type::Str));
+                let len = self.list_len(new);
+                compare(self, CompareOp::Ne, len, zero)
+            }
+            CursorKind::Enumerate(_) | CursorKind::Zip(_) | CursorKind::Map { .. } | CursorKind::Iterator { .. } | CursorKind::Object { .. } => {
+                unreachable!("handled above")
+            }
         };
         let go_on = self.new_block();
         self.branch(more, go_on, finished);
@@ -1704,8 +2081,9 @@ impl<'a> Lowering<'a> {
                 let one = self.int(1);
                 advance(self, cursor.at, one);
                 let mut parts = Vec::new();
+                let key = if let Type::Set(_) = ty { &rt::SET_ENTRY } else { &rt::DICT_ENTRY_KEY };
                 for (used, function, ty) in
-                    [(*keys, &rt::DICT_ENTRY_KEY, ty.key()), (*values, &rt::DICT_ENTRY_VALUE, ty.item())]
+                    [(*keys, key, ty.key()), (*values, &rt::DICT_ENTRY_VALUE, ty.item())]
                 {
                     if used {
                         let src = self.runtime(function, vec![*object, cursor.at]);
@@ -1716,13 +2094,32 @@ impl<'a> Lowering<'a> {
                 }
                 if parts.len() == 1 { parts.remove(0) } else { Pending::Tuple(parts) }
             }
+            CursorKind::Lines { line, .. } => {
+                let value = (self.load(*line), Type::Str);
+                self.retain(value);
+                Pending::Value(value)
+            }
             CursorKind::Enumerate(inner) => {
                 let count = self.load(cursor.next);
                 let one = self.int(1);
                 advance(self, count, one);
                 Pending::Tuple(vec![Pending::Value((count, Type::Int)), self.take(inner)])
             }
+            CursorKind::Object { next, item, .. } => {
+                let value = self.load(*item);
+                if next.ty.is_heap() {
+                    let null = self.define(|dst| Instruction::ConstNull { dst });
+                    self.store(*item, null);
+                }
+                Pending::Value((value, next.ty))
+            }
             CursorKind::Zip(all) => Pending::Tuple(all.iter().map(|inner| self.take(inner)).collect()),
+            CursorKind::Iterator { item, latest, .. } => {
+                let value = self.load(*latest);
+                let nothing = self.zero(machine_type(*item));
+                self.store(*latest, nothing);
+                Pending::Value((value, *item))
+            }
             CursorKind::Map { result, .. } => {
                 let VarRef::Local(index) = *result else { unreachable!("hidden variables are local") };
                 let value = (self.read(*result), self.source.locals[index].ty);
@@ -1759,9 +2156,9 @@ impl<'a> Lowering<'a> {
     // ---- Variables ----
 
     /// Assigns an owned value and releases the previous one.
-    fn replace(&mut self, var: VarRef, (new, _): Value) {
-        // The value may be None where the variable holds objects.
+    fn replace(&mut self, var: VarRef, value: Value) {
         let ty = self.variable_type(var);
+        let new = self.convert(value, ty);
         // Release the old value last: the new one may depend on it.
         let old = ty.is_heap().then(|| self.read(var));
         self.assign(var, new);
@@ -1853,7 +2250,7 @@ impl<'a> Lowering<'a> {
             let (ok, unbound) = (self.new_block(), self.new_block());
             self.branch(flag, ok, unbound);
             self.current = unbound;
-            let name = self.string(name);
+            let name = self.string(&plain(name));
             let line = self.int(pos.line as i64);
             let is_local = match var {
                 VarRef::Local(index) => {
@@ -1897,6 +2294,10 @@ impl<'a> Lowering<'a> {
 
     fn int_or(&mut self, expr: &Option<Box<Expr>>, default: i64) -> Reg {
         match expr {
+            Some(expr) if matches!(expr.ty, Type::Optional(_)) => {
+                let value = (self.expr(expr), expr.ty);
+                self.if_none(value, Type::Int, |s| s.int(default), |s, inside| s.to_int(inside))
+            }
             Some(expr) => self.int_value(expr),
             None => self.int(default),
         }
@@ -1933,9 +2334,10 @@ impl<'a> Lowering<'a> {
     /// Borrows its argument.
     fn truthy(&mut self, (value, ty): Value) -> Reg {
         match ty {
+            Type::Optional(_) => self.if_none((value, ty), Type::Bool, |s| s.bool(false), |s, inside| s.truthy(inside)),
             Type::Bool => value,
             Type::None => self.bool(false),
-            Type::Str => self.runtime(&rt::STR_TRUTHY, vec![value]),
+            Type::Str | Type::Bytes => self.runtime(&rt::STR_TRUTHY, vec![value]),
             Type::Float => {
                 let zero = self.define(|dst| Instruction::ConstFloat { dst, value: 0.0 });
                 self.define(|dst| Instruction::FloatCompare { dst, op: CompareOp::Ne, lhs: value, rhs: zero })
@@ -1948,7 +2350,14 @@ impl<'a> Lowering<'a> {
                 let rhs = self.int(0);
                 self.define(|dst| Instruction::IntCompare { dst, op: CompareOp::Ne, lhs: value, rhs })
             }
-            Type::Int | Type::Unknown | Type::List(_) | Type::Dict(..) | Type::Tuple(_) => {
+            Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) => self.bool(true),
+            Type::Complex => self.runtime(&rt::COMPLEX_TRUTHY, vec![value]),
+            Type::Big => {
+                // This is how zero looks.
+                let rhs = self.int(1);
+                self.define(|dst| Instruction::IntCompare { dst, op: CompareOp::Ne, lhs: value, rhs })
+            }
+            Type::Int | Type::Unknown | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_) | Type::View(..) => {
                 let lhs = if ty.is_heap() { self.list_len(value) } else { value };
                 let rhs = self.int(0);
                 self.define(|dst| Instruction::IntCompare { dst, op: CompareOp::Ne, lhs, rhs })
@@ -1982,6 +2391,7 @@ impl<'a> Lowering<'a> {
     fn expr(&mut self, expr: &Expr) -> Reg {
         match &expr.kind {
             ExprKind::Int(value) => self.int(*value),
+            ExprKind::BigInt(digits) => self.constant(Constant::Number(digits.clone())),
             ExprKind::Float(value) => self.define(|dst| Instruction::ConstFloat { dst, value: *value }),
             ExprKind::Bool(value) => self.bool(*value),
             ExprKind::Str(text) => self.string(text),
@@ -1991,11 +2401,13 @@ impl<'a> Lowering<'a> {
                 self.retain((value, expr.ty));
                 value
             }
+            ExprKind::Evaluated(reg) => Reg(*reg),
             ExprKind::Item => self.item.take().expect("only used in UpdateIndex"),
             ExprKind::Index { .. }
             | ExprKind::TupleItem { .. }
             | ExprKind::Attribute { .. }
-            | ExprKind::Require { .. } => {
+            | ExprKind::Require { .. }
+            | ExprKind::Unwrap { .. } => {
                 let item = self.operand(expr);
                 if !item.owned {
                     self.retain(item.value);
@@ -2008,7 +2420,7 @@ impl<'a> Lowering<'a> {
                 let list = self.runtime(&rt::LIST_NEW, vec![kind, len]);
                 self.hold((list, expr.ty));
                 for item in items {
-                    let item = self.expr(item);
+                    let item = self.expr_as(item, expr.ty.item());
                     self.push(list, item);
                 }
                 self.unhold(list);
@@ -2017,7 +2429,13 @@ impl<'a> Lowering<'a> {
             ExprKind::Tuple(items) => {
                 let values = self.exprs(items);
                 values.iter().for_each(|value| self.unhold(*value));
-                self.tuple(values.into_iter().zip(items).map(|(value, item)| (value, item.ty)).collect())
+                let Type::Tuple(types) = expr.ty else { unreachable!("tuples have such a type") };
+                let mut converted = Vec::new();
+                for ((value, item), ty) in values.into_iter().zip(items).zip(types) {
+                    self.at = item.pos;
+                    converted.push((self.convert((value, item.ty), *ty), *ty));
+                }
+                self.tuple(converted)
             }
             ExprKind::Concat(parts) => match &parts[..] {
                 [] => self.string(""),
@@ -2042,6 +2460,8 @@ impl<'a> Lowering<'a> {
                 let spec = self.operand(spec);
                 let function = match value.value.1 {
                     Type::Float => &rt::FORMAT_FLOAT,
+                    Type::Big => &rt::FORMAT_BIG,
+                    Type::Complex => &rt::FORMAT_COMPLEX,
                     Type::Bool => &rt::FORMAT_BOOL,
                     Type::Str => &rt::FORMAT_STR,
                     _ => &rt::FORMAT_INT,
@@ -2078,7 +2498,7 @@ impl<'a> Lowering<'a> {
                         let list = self.runtime(&rt::LIST_NEW, vec![kind, zero]);
                         self.hold((list, expr.ty));
                         self.clauses(clauses, &mut |s| {
-                            let item = s.expr(element);
+                            let item = s.expr_as(element, expr.ty.item());
                             s.push(list, item);
                         });
                         self.unhold(list);
@@ -2086,12 +2506,23 @@ impl<'a> Lowering<'a> {
                     }
                 }
             }
+            ExprKind::Fold { fold, element, clauses } => self.fold(*fold, element, clauses, expr.pos),
+            ExprKind::Yield { .. }
+            | ExprKind::YieldEach { .. }
+            | ExprKind::Delegate(_)
+            | ExprKind::Next { .. }
+            | ExprKind::Send { .. }
+            | ExprKind::Throw { .. }
+            | ExprKind::Close(_)
+            | ExprKind::Async { .. } => self.step(expr),
+            ExprKind::Same(value) => self.expr(value),
             ExprKind::Method { method, object, args } => self.method(expr, *method, object, args),
             ExprKind::Extreme { args, max } => {
                 self.line = expr.pos.line;
                 let values = self.exprs(args);
                 let op = if *max { CompareOp::Gt } else { CompareOp::Lt };
                 let ty = expr.ty;
+                let values: Vec<Reg> = values.into_iter().zip(args).map(|(v, arg)| self.convert_held((v, arg.ty), ty, arg.pos)).collect();
                 let mut best = values[0];
                 for value in &values[1..] {
                     let (old, new) = (best, *value);
@@ -2139,9 +2570,11 @@ impl<'a> Lowering<'a> {
                 self.done(base);
                 result
             }
+            ExprKind::DivMod { left, right } if matches!(expr.ty, Type::Tuple([Type::Big, _])) => self.big_divmod(expr, left, right),
             ExprKind::DivMod { left, right } => {
-                let lhs = (self.expr(left), left.ty);
-                let rhs = (self.expr(right), right.ty);
+                let after = |ty: Type| if ty == Type::Big { Type::Float } else { ty };
+                let lhs = (self.number(left), after(left.ty));
+                let rhs = (self.number(right), after(right.ty));
                 let ints = left.ty != Type::Float && right.ty != Type::Float;
                 let (lhs, rhs) = if ints {
                     (self.to_int(lhs), self.to_int(rhs))
@@ -2158,7 +2591,7 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Append { list, value } => {
                 let list = self.operand_before(list, &[value]);
-                let value = self.expr(value);
+                let value = self.expr_as(value, list.value.1.item());
                 self.push(list.value.0, value);
                 self.done(list);
                 self.int(0)
@@ -2173,19 +2606,35 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Contains { item, container, negated } => {
                 let hooks = calls_hooks(expr);
-                let item = self.operand_unless(hooks, item, &[container]);
+                let wanted = match container.ty {
+                    Type::Dict(key, _) | Type::Set(key) => *key,
+                    Type::List(item) => *item,
+                    _ => item.ty,
+                };
+                let may_differ = wanted != Type::Unknown && !matches!(wanted, Type::Optional(_)) && !wanted.is_nullable();
+                if may_differ && (item.ty == Type::None || matches!(item.ty, Type::Optional(_))) {
+                    let result = self.contains_unless_none(item, container, wanted, hooks);
+                    return if *negated { self.not(result) } else { result };
+                }
+                let item = self.operand_as(hooks, item, wanted, &[container]);
                 let container = self.operand_unless(hooks, container, &[]);
                 let result = if container.value.1 == Type::Str {
                     self.runtime(&rt::STR_CONTAINS, vec![container.value.0, item.value.0])
                 } else {
                     let bits = self.define(|dst| Instruction::ToItem { dst, src: item.value.0 });
-                    let is_dict = matches!(container.value.1, Type::Dict(..));
-                    let function = if is_dict { &rt::DICT_CONTAINS } else { &rt::LIST_CONTAINS };
-                    self.runtime(function, vec![container.value.0, bits])
+                    let result = self.runtime(contains_function(container.value.1), vec![container.value.0, bits]);
+                    self.check_key(container.value.1);
+                    result
                 };
                 self.done(container);
                 self.done(item);
                 if *negated { self.not(result) } else { result }
+            }
+            ExprKind::Neg(operand) if expr.ty == Type::Big => {
+                let operand = self.operand(operand);
+                let result = self.runtime(&rt::BIG_NEG, vec![operand.value.0]);
+                self.done(operand);
+                result
             }
             ExprKind::Neg(operand) => {
                 let src = self.expr(operand);
@@ -2218,22 +2667,22 @@ impl<'a> Lowering<'a> {
                 let condition = self.test_owned((value, left.ty), expr.pos);
                 let right = |s: &mut Self| {
                     s.release((value, left.ty));
-                    s.expr(right)
+                    s.expr_as(right, expr.ty)
                 };
-                self.choose(condition, expr.ty, right, |_| value)
+                self.choose(condition, expr.ty, right, |s| s.convert((value, left.ty), expr.ty))
             }
             ExprKind::Or(left, right) => {
                 let value = self.expr(left);
                 let condition = self.test_owned((value, left.ty), expr.pos);
                 let right = |s: &mut Self| {
                     s.release((value, left.ty));
-                    s.expr(right)
+                    s.expr_as(right, expr.ty)
                 };
-                self.choose(condition, expr.ty, |_| value, right)
+                self.choose(condition, expr.ty, |s| s.convert((value, left.ty), expr.ty), right)
             }
             ExprKind::Conditional { condition, then_value, else_value } => {
                 let condition = self.expr(condition);
-                self.choose(condition, expr.ty, |s| s.expr(then_value), |s| s.expr(else_value))
+                self.choose(condition, expr.ty, |s| s.expr_as(then_value, expr.ty), |s| s.expr_as(else_value, expr.ty))
             }
             ExprKind::CallValue { callee, targets, args } => self.call_value(expr, callee, targets, args),
             ExprKind::Function { function, captures } if captures.is_empty() => {
@@ -2241,7 +2690,7 @@ impl<'a> Lowering<'a> {
                 self.runtime(&rt::FUNCTION_STATIC, vec![class])
             }
             ExprKind::Function { function, captures } => {
-                let captures = self.captures(captures);
+                let captures = self.captures(captures, &self.program.values[*function].captures);
                 let class = self.function_class(*function);
                 let object = self.runtime(&rt::OBJECT_NEW, vec![class]);
                 for (slot, src) in captures.into_iter().enumerate() {
@@ -2289,7 +2738,8 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Call { function, args, passed } => {
                 let values = self.exprs(args);
-                let args = self.pass(passed, &values, args, &[]);
+                let args = self.pass(*function, passed, &values, args, &[]);
+                self.call_line = expr.pos.line;
                 self.call(*function, args, expr.ty)
             }
             ExprKind::New { class, init, args, positional } => {
@@ -2309,12 +2759,13 @@ impl<'a> Lowering<'a> {
                     }
                 }
                 if let Some((init, passed)) = init {
-                    let mut all = self.pass(passed, &values, args, &[]);
+                    let mut all = self.pass(*init, passed, &values, args, &[]);
                     all.iter().for_each(|arg| self.unhold(*arg));
                     // The arguments belong to the call. The object is one of them,
                     // but also the result.
                     self.retain((object, expr.ty));
                     all.insert(0, object);
+                    self.enter_library(*init, expr.pos.line);
                     let function = FuncId(*init as u32);
                     self.define(|dst| Instruction::Call { dst, function, args: all });
                     self.check_raised();
@@ -2336,9 +2787,16 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Invoke { name, targets, complete, args, object } => {
                 let values = self.exprs(args);
+                self.call_line = expr.pos.line;
                 let call = |s: &mut Self, target: &typed::Target| {
-                    let args = s.pass(&target.passed, &values, args, &[]);
-                    s.call(target.function, args, expr.ty)
+                    let regs = s.pass(target.function, &target.passed, &values, args, &[]);
+                    let result = s.call(target.function, regs, expr.ty);
+                    // Static methods and class methods do not get the object.
+                    if !target.passed.iter().any(|passed| matches!(passed, Passed::Arg(i) if i == object)) {
+                        s.unhold(values[*object]);
+                        s.release((values[*object], args[*object].ty));
+                    }
+                    result
                 };
                 match &targets[..] {
                     [(_, target)] if *complete => call(self, target),
@@ -2348,6 +2806,18 @@ impl<'a> Lowering<'a> {
                         result
                     }
                 }
+            }
+            ExprKind::Catch { value, class, otherwise } => {
+                let result = self.new_local(machine_type(expr.ty));
+                let (stop, end) = (self.new_block(), self.new_block());
+                let found = self.branch_held(|s| s.catch(*class, stop, |s| s.expr_as(value, expr.ty)));
+                self.store(result, found);
+                self.terminate(Terminator::Jump(end));
+                self.current = stop;
+                let found = self.expr_as(otherwise, expr.ty);
+                self.store(result, found);
+                self.enter(end);
+                self.load(result)
             }
             ExprKind::IsInstance { object, classes, otherwise } => {
                 let operand = self.operand(object);
@@ -2371,6 +2841,9 @@ impl<'a> Lowering<'a> {
                     }
                     self.current = end;
                     self.load(result)
+                } else if let (Type::Optional(_), true) = (object.ty, *otherwise) {
+                    let missing = self.is_none(operand.value);
+                    self.not(missing)
                 } else {
                     self.bool(*otherwise)
                 };
@@ -2384,6 +2857,20 @@ impl<'a> Lowering<'a> {
                 self.done(right);
                 self.done(left);
                 if *negated { self.not(result) } else { result }
+            }
+            ExprKind::Native { native, args } => {
+                let operands: Vec<Operand> =
+                    (0..args.len()).map(|i| self.operand_before(&args[i], &args[i + 1..].iter().collect::<Vec<_>>())).collect();
+                let mut regs: Vec<Reg> = operands.iter().map(|operand| operand.value.0).collect();
+                regs.push(self.int(expr.pos.line as i64));
+                let result = if native.function.ret.is_some() {
+                    self.runtime(&native.function, regs)
+                } else {
+                    self.runtime_void(&native.function, regs);
+                    self.int(0)
+                };
+                operands.into_iter().for_each(|operand| self.done(operand));
+                result
             }
             ExprKind::Builtin { builtin: Builtin::Str, arg } if arg.ty == Type::Str => self.expr(arg),
             ExprKind::Builtin { builtin, arg } => {
@@ -2423,9 +2910,28 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// `item in container`, where the container holds no None, but the item can be.
+    fn contains_unless_none(&mut self, item: &Expr, container: &Expr, wanted: Type, hooks: bool) -> Reg {
+        let item = self.operand_unless(hooks, item, &[container]);
+        let container = self.operand_unless(hooks, container, &[]);
+        let result = self.if_none(item.value, Type::Bool, |s| s.bool(false), |s, inside| {
+            if inside.1 == Type::None {
+                return s.bool(false);
+            }
+            let src = s.convert_simple(inside, wanted);
+            let bits = s.define(|dst| Instruction::ToItem { dst, src });
+            let result = s.runtime(contains_function(container.value.1), vec![container.value.0, bits]);
+            s.check_key(container.value.1);
+            result
+        });
+        self.done(container);
+        self.done(item);
+        result
+    }
+
     /// Evaluates a key and a value, and puts them into a dict.
     fn put(&mut self, dict: Value, key: &Expr, value: &Expr) {
-        let at = self.operand_before(key, &[value]);
+        let at = self.key(dict.1, key, &[value]);
         let new = self.expr(value);
         self.replace_item(dict, at.value, (new, value.ty), key.pos);
         self.done(at);
@@ -2436,24 +2942,37 @@ impl<'a> Lowering<'a> {
         let (function, needs_line) = method_function(method);
         let hooks = calls_hooks(expr);
         let all: Vec<&Expr> = std::iter::once(object).chain(args).collect();
-        let operands: Vec<Operand> = (0..all.len()).map(|i| self.operand_unless(hooks, all[i], &all[i + 1..])).collect();
+        let types = argument_types(method, object.ty, expr.ty);
+        let mut operands = Vec::new();
+        for (i, arg) in all.iter().enumerate() {
+            let ty = types.get(i).copied().filter(|ty| *ty != Type::Unknown).unwrap_or(arg.ty);
+            operands.push(self.operand_as(hooks, arg, ty, &all[i + 1..]));
+        }
         let mut regs = Vec::new();
         for (operand, ty) in operands.iter().zip(function.params) {
             let (src, from) = (operand.value.0, machine_type(operand.value.1));
             let as_item = *ty == Ty::I64 && from != Ty::I64;
             regs.push(if as_item { self.define(|dst| Instruction::ToItem { dst, src }) } else { src });
         }
+        match method {
+            Method::TupleIndex => regs.push(self.int(kind(expr.ty))),
+            Method::TupleToList => regs.push(self.int(kind(expr.ty.item()))),
+            _ => {}
+        }
         if needs_line {
             regs.push(self.int(expr.pos.line as i64));
         }
         let ty = machine_type(expr.ty);
+        let searched = if method == Method::SetNew { expr.ty } else { object.ty };
         let result = match function.ret {
             None => {
                 self.runtime_void(function, regs);
+                self.check_key(searched);
                 self.int(0)
             }
             Some(ret) => {
                 let src = self.runtime(function, regs);
+                self.check_key(searched);
                 if ret == ty { src } else { self.define(|dst| Instruction::FromItem { dst, src, ty }) }
             }
         };
@@ -2464,18 +2983,56 @@ impl<'a> Lowering<'a> {
     }
 
     fn print(&mut self, (value, ty): Value) {
+        if let Type::Optional(_) = ty {
+            let (none, some, end) = (self.new_block(), self.new_block(), self.new_block());
+            let missing = self.is_none((value, ty));
+            self.branch(missing, none, some);
+            self.current = none;
+            self.print((value, Type::None));
+            self.terminate(Terminator::Jump(end));
+            self.current = some;
+            let inside = self.inside((value, ty));
+            self.print(inside);
+            return self.enter(end);
+        }
+        if let Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Bytes | Type::Big | Type::Complex = ty {
+            let text = self.builtin(Builtin::Str, (value, ty), Pos::default());
+            self.runtime_void(&rt::PRINT_STR, vec![text]);
+            return self.release((text, Type::Str));
+        }
         let (function, value) = match ty {
+            Type::Optional(_) => unreachable!("handled above"),
             Type::Int | Type::Unknown => (&rt::PRINT_INT, value),
             Type::Float => (&rt::PRINT_FLOAT, value),
             Type::Bool => (&rt::PRINT_BOOL, value),
             Type::Str => (&rt::PRINT_STR, value),
             Type::List(_) => (&rt::LIST_PRINT, value),
             Type::Dict(..) => (&rt::DICT_PRINT, value),
+            Type::Set(_) => (&rt::SET_PRINT, value),
             Type::Tuple(_) => (&rt::TUPLE_PRINT, value),
             Type::Class(_) | Type::Function(_) => (&rt::OBJECT_PRINT, value),
             Type::None => (&rt::PRINT_STR, self.string("None")),
+            _ => unreachable!("handled above"),
         };
         self.runtime_void(function, vec![value]);
+    }
+
+    /// Whether an operator works with big integers. Both operands are numbers.
+    fn is_big(&self, left: &Expr, right: &Expr) -> bool {
+        let numbers = left.ty.is_numeric() && right.ty.is_numeric() && left.ty != Type::Float && right.ty != Type::Float;
+        numbers && (left.ty == Type::Big || right.ty == Type::Big)
+    }
+
+    /// Evaluates the operand of an operator with floats. Big integers become
+    /// floats at once.
+    fn number(&mut self, expr: &Expr) -> Reg {
+        if expr.ty != Type::Big {
+            return self.expr(expr);
+        }
+        let operand = self.operand(expr);
+        let result = self.runtime_line(&rt::BIG_TO_FLOAT, vec![operand.value.0], expr.pos);
+        self.done(operand);
+        result
     }
 
     fn negate(&mut self, src: Reg, pos: Pos) -> Reg {
@@ -2485,8 +3042,32 @@ impl<'a> Lowering<'a> {
     }
 
     fn builtin(&mut self, builtin: Builtin, value: Value, pos: Pos) -> Reg {
+        if let Some(result) = self.big_builtin(builtin, value, pos) {
+            return result;
+        }
         match (builtin, value.1) {
+            (Builtin::Str | Builtin::Repr | Builtin::TypeName, Type::Optional(_)) => {
+                let name = if builtin == Builtin::TypeName { "NoneType" } else { "None" };
+                self.if_none(value, Type::Str, |s| s.string(name), |s, inside| {
+                    if (builtin, inside.1) == (Builtin::Str, Type::Str) {
+                        s.retain(inside);
+                        return inside.0;
+                    }
+                    s.builtin(builtin, inside, pos)
+                })
+            }
+            (Builtin::Hash, ty) => {
+                let kind = self.int(kind(ty));
+                let item = self.define(|dst| Instruction::ToItem { dst, src: value.0 });
+                self.runtime(&rt::HASH, vec![kind, item])
+            }
             (Builtin::TypeName, Type::Class(_)) => self.runtime(&rt::OBJECT_TYPE_NAME, vec![value.0]),
+            (Builtin::TypeName, Type::Iterator(_)) => self.runtime(&rt::GENERATOR_TYPE_NAME, vec![value.0]),
+            (Builtin::Len, Type::View(..)) => self.list_len(value.0),
+            (Builtin::Str | Builtin::Repr, Type::Complex | Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..)) => {
+                let kind = self.int(kind(value.1));
+                self.runtime(&rt::VALUE_REPR, vec![value.0, kind])
+            }
             (Builtin::TypeName, ty) => {
                 let name = ty.to_string();
                 let name = name.split('[').next().expect("there is always a first part");
@@ -2494,8 +3075,10 @@ impl<'a> Lowering<'a> {
             }
             (Builtin::Int, Type::Float) => self.runtime_line(&rt::FLOAT_TO_INT, vec![value.0], pos),
             (Builtin::Int, _) => self.to_int(value),
+            (Builtin::Big | Builtin::Narrow | Builtin::Clamp | Builtin::Index, _) => unreachable!("handled above"),
             (Builtin::Float, _) => self.to_float(value),
-            (Builtin::Len, Type::List(_) | Type::Dict(..) | Type::Tuple(_)) => self.list_len(value.0),
+            (Builtin::Str | Builtin::Repr, Type::Bytes) => self.runtime(&rt::BYTES_REPR, vec![value.0]),
+            (Builtin::Len, Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_)) => self.list_len(value.0),
             (Builtin::Repr, Type::Str) => self.runtime(&rt::STR_REPR, vec![value.0]),
             (Builtin::Repr, Type::Class(_) | Type::Function(_)) => self.runtime(&rt::OBJECT_REPR, vec![value.0]),
             (Builtin::Str, Type::Class(_) | Type::Function(_)) => self.runtime(&rt::OBJECT_TO_STR, vec![value.0]),
@@ -2504,6 +3087,7 @@ impl<'a> Lowering<'a> {
             (Builtin::Str, Type::Tuple(_)) => self.runtime(&rt::TUPLE_TO_STR, vec![value.0]),
             (Builtin::Str, Type::List(_)) => self.runtime(&rt::LIST_TO_STR, vec![value.0]),
             (Builtin::Str, Type::Dict(..)) => self.runtime(&rt::DICT_TO_STR, vec![value.0]),
+            (Builtin::Str, Type::Set(_)) => self.runtime(&rt::SET_TO_STR, vec![value.0]),
             (Builtin::Len, _) => self.runtime(&rt::STR_LEN, vec![value.0]),
             (Builtin::Str, Type::None) => self.string("None"),
             (Builtin::Str, Type::Float) => self.runtime(&rt::FLOAT_TO_STR, vec![value.0]),
@@ -2522,6 +3106,9 @@ impl<'a> Lowering<'a> {
 
     fn binary(&mut self, expr: &Expr, left: &Expr, op: BinaryOp, right: &Expr) -> Reg {
         let pos = expr.pos;
+        if matches!(left.ty, Type::Optional(_)) || matches!(right.ty, Type::Optional(_)) {
+            return self.binary_with_none(expr, left, op, right);
+        }
         if let (Type::Tuple(first), Type::Tuple(second)) = (left.ty, right.ty) {
             let lhs = self.operand_before(left, &[right]);
             let rhs = self.operand(right);
@@ -2532,8 +3119,11 @@ impl<'a> Lowering<'a> {
             self.done(lhs);
             return result;
         }
+        if expr.ty == Type::Big || (expr.ty != Type::Float || op == BinaryOp::Div) && self.is_big(left, right) {
+            return self.big_binary(expr, left, op, right);
+        }
         if expr.ty.is_heap() {
-            let is_list = expr.ty != Type::Str;
+            let is_list = !matches!(expr.ty, Type::Str | Type::Bytes);
             if is_list && op == BinaryOp::Add {
                 let lhs = self.operand_before(left, &[right]);
                 let rhs = self.operand(right);
@@ -2554,8 +3144,8 @@ impl<'a> Lowering<'a> {
             self.done(sequence);
             return result;
         }
-        let lhs = (self.expr(left), left.ty);
-        let rhs = (self.expr(right), right.ty);
+        let lhs = (self.number(left), if left.ty == Type::Big { Type::Float } else { left.ty });
+        let rhs = (self.number(right), if right.ty == Type::Big { Type::Float } else { right.ty });
         let bits = match (op, &right.kind) {
             (BinaryOp::BitAnd, _) => Some(Bits::And),
             (BinaryOp::BitOr, _) => Some(Bits::Or),
@@ -2633,6 +3223,11 @@ impl<'a> Lowering<'a> {
     /// Whether two values are the same object. None is only the same as None.
     fn same_object(&mut self, left: Value, right: Value) -> Reg {
         let nullable = |ty: Type| ty == Type::None || ty.is_nullable();
+        match (left.1, right.1) {
+            (Type::None, Type::Optional(_)) => return self.is_none(right),
+            (Type::Optional(_), Type::None) => return self.is_none(left),
+            _ => {}
+        }
         if (left.1.is_heap() && right.1.is_heap()) || (nullable(left.1) && nullable(right.1)) {
             // None is a zero, whether it is known to be None or not.
             return self.define(|dst| Instruction::IntCompare { dst, op: CompareOp::Eq, lhs: left.0, rhs: right.0 });
@@ -2642,6 +3237,7 @@ impl<'a> Lowering<'a> {
 
     fn compare(&mut self, left: Value, op: CompareOp, right: Value) -> Reg {
         match (left.1, right.1) {
+            (Type::Optional(_), _) | (_, Type::Optional(_)) => self.compare_with_none(left, op, right),
             (Type::None, other) | (other, Type::None) => {
                 let same = if other == Type::None || other.is_nullable() {
                     self.same_object(left, right)
@@ -2664,6 +3260,19 @@ impl<'a> Lowering<'a> {
                 let (op, line) = (self.int(op as i64), self.int(self.line as i64));
                 self.runtime(function, vec![left.0, right.0, op, line])
             }
+            (Type::Set(_), _) => {
+                let code = match op {
+                    CompareOp::Eq | CompareOp::Ne => 5,
+                    CompareOp::Le => 0,
+                    CompareOp::Lt => 1,
+                    CompareOp::Ge => 2,
+                    CompareOp::Gt => 3,
+                };
+                let code = self.int(code);
+                let result = self.runtime(&rt::SET_COMPARE, vec![left.0, right.0, code]);
+                self.check_key(left.1);
+                if op == CompareOp::Ne { self.not(result) } else { result }
+            }
             (Type::List(_) | Type::Dict(..) | Type::Tuple(_), _) => {
                 let function = match left.1 {
                     Type::Dict(..) => &rt::DICT_EQUAL,
@@ -2673,15 +3282,25 @@ impl<'a> Lowering<'a> {
                 let equal = self.runtime(function, vec![left.0, right.0]);
                 if op == CompareOp::Ne { self.not(equal) } else { equal }
             }
-            (Type::Str, _) => {
+            (Type::Str | Type::Bytes, _) => {
                 let lhs = self.runtime(&rt::STR_COMPARE, vec![left.0, right.0]);
                 let rhs = self.int(0);
                 self.define(|dst| Instruction::IntCompare { dst, op, lhs, rhs })
             }
+            (Type::Complex, _) | (_, Type::Complex) => {
+                let mut args = Vec::new();
+                for (src, ty) in [left, right] {
+                    args.push(self.int(kind(ty)));
+                    args.push(self.define(|dst| Instruction::ToItem { dst, src }));
+                }
+                let equal = self.runtime(&rt::KINDS_EQUAL, args);
+                if op == CompareOp::Ne { self.not(equal) } else { equal }
+            }
+            (Type::Big, _) => self.big_compare(left.0, op, right),
             (Type::Float, Type::Float) => {
                 self.define(|dst| Instruction::FloatCompare { dst, op, lhs: left.0, rhs: right.0 })
             }
-            (Type::Float, _) => {
+            (Type::Float, _) | (_, Type::Big) => {
                 let mirrored = match op {
                     CompareOp::Eq | CompareOp::Ne => op,
                     CompareOp::Lt => CompareOp::Gt,

@@ -2,11 +2,10 @@
 
 pub mod token;
 
-use crate::error::{err, Pos, Result};
+use crate::error::{err, Pos, Result, LINE_BITS};
 use token::{Token, TokenKind};
 
 const UNSUPPORTED_KEYWORDS: &[&str] = &[
-    "async", "await", "import", "yield",
 ];
 
 /// Width of a line's indentation, measured twice so that a file whose block
@@ -20,11 +19,16 @@ struct Indent {
 }
 
 pub fn tokenize(source: &str) -> Result<Vec<Token>> {
+    tokenize_file(source, 0)
+}
+
+/// Like [`tokenize`], for the file with a certain number.
+pub fn tokenize_file(source: &str, file: u32) -> Result<Vec<Token>> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lexer = Lexer {
         chars: source.replace("\r\n", "\n").chars().collect(),
         index: 0,
-        pos: Pos { line: 1, col: 1 },
+        pos: Pos { line: file << LINE_BITS | 1, col: 1 },
         indents: vec![Indent { wide: 0, narrow: 0 }],
         brackets: Vec::new(),
         fstring_depth: 0,
@@ -32,6 +36,32 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>> {
     };
     lexer.run()?;
     Ok(lexer.tokens)
+}
+
+/// Converts the digits of a number.
+fn hexadecimal(text: &str, radix: u32) -> String {
+    // Starts with the lowest one.
+    let mut parts: Vec<u32> = Vec::new();
+    for c in text.chars() {
+        let mut carry = c.to_digit(radix).expect("only digits") as u64;
+        for part in &mut parts {
+            carry += *part as u64 * radix as u64;
+            *part = carry as u32;
+            carry >>= 32;
+        }
+        if carry > 0 {
+            parts.push(carry as u32);
+        }
+    }
+    let text: String = parts.iter().rev().map(|part| format!("{part:08x}")).collect();
+    text.trim_start_matches('0').to_string()
+}
+
+/// How text represents a byte. The runtime explains the rule at `byte_char`.
+fn byte_char(byte: char) -> char {
+    let byte = byte as u32 & 255;
+    let special = byte >= 0x80 || (0x1C..0x20).contains(&byte);
+    char::from_u32(if special { 0xF700 + byte } else { byte }).expect("these are characters")
 }
 
 /// Limits recursion.
@@ -117,7 +147,7 @@ impl Lexer {
             }
             '0'..='9' => self.number()?,
             '.' if self.peek(1).is_some_and(|c| c.is_ascii_digit()) => self.number()?,
-            '"' | '\'' => self.string(false)?,
+            '"' | '\'' => self.string(false, false)?,
             c if c.is_alphabetic() || c == '_' => self.word()?,
             _ => self.operator()?,
         }
@@ -194,11 +224,12 @@ impl Lexer {
         }
         if matches!(self.peek(0), Some('"' | '\'')) {
             return match word.to_ascii_lowercase().as_str() {
-                "r" => self.string(true),
-                "u" => self.string(false),
+                "r" => self.string(true, false),
+                "u" => self.string(false, false),
                 "f" => self.fstring(false, pos),
                 "fr" | "rf" => self.fstring(true, pos),
-                "b" | "br" | "rb" => err(pos, "bytes literals are not supported yet"),
+                "b" => self.string(false, true),
+                "br" | "rb" => self.string(true, true),
                 _ => err(pos, format!("unexpected string prefix '{word}'")),
             };
         }
@@ -270,6 +301,12 @@ impl Lexer {
                 }
             }
         }
+        if radix == 10 && matches!(self.peek(0), Some('j' | 'J')) && !self.peek(1).is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            self.advance();
+            let Ok(value) = text.parse() else { return err(pos, "invalid number") };
+            self.push(TokenKind::Imaginary(value), pos);
+            return Ok(());
+        }
         if self.peek(0).is_some_and(|c| c.is_alphanumeric() || c == '_') {
             return err(pos, "invalid number");
         }
@@ -284,12 +321,18 @@ impl Lexer {
         }
         match i64::from_str_radix(&text, radix) {
             Ok(value) => self.push(TokenKind::Integer(value), pos),
-            Err(_) => return err(pos, "integer does not fit in 64 bits (big integers are not supported yet)"),
+            Err(_) => {
+                if radix == 10 && text.len() > 4300 {
+                    let count = text.len();
+                    return err(pos, format!("Exceeds the limit (4300 digits) for integer string conversion: value has {count} digits; use hexadecimal for huge integer literals"));
+                }
+                self.push(TokenKind::BigInteger(hexadecimal(&text, radix)), pos);
+            }
         }
         Ok(())
     }
 
-    fn string(&mut self, raw: bool) -> Result<()> {
+    fn string(&mut self, raw: bool, bytes: bool) -> Result<()> {
         let pos = self.pos;
         let quote = self.advance().unwrap();
         let triple = self.peek(0) == Some(quote) && self.peek(1) == Some(quote);
@@ -320,9 +363,16 @@ impl Lexer {
                         text.push(c);
                     }
                 }
+                Some('\\') if bytes && matches!(self.peek(0), Some('u' | 'U' | 'N')) => text.push('\\'),
                 Some('\\') => self.escape(at, &mut text)?,
+                Some(c) if bytes && !c.is_ascii() => return err(at, "bytes can only contain ASCII literal characters"),
                 Some(c) => text.push(c),
             }
+        }
+        if bytes {
+            text = text.chars().map(byte_char).collect();
+            self.push(TokenKind::Bytes(text), pos);
+            return Ok(());
         }
         self.push(TokenKind::Str(text), pos);
         Ok(())
@@ -522,9 +572,6 @@ impl Lexer {
             return Ok(());
         }
         let c = self.peek(0).unwrap();
-        if c == '@' {
-            return err(pos, "operator '@' is not supported yet");
-        }
         err(pos, format!("unexpected character '{c}'"))
     }
 

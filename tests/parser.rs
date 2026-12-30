@@ -137,14 +137,29 @@ fn parameters() {
 fn classes() {
     let module = parse_source("class A(B):\n  x = 1\n  def f(self):\n    self.y.z += 1\n").unwrap();
     let StmtKind::ClassDef(def) = &module.body[0].kind else { panic!() };
-    assert_eq!((def.name.as_str(), def.base.as_deref()), ("A", Some("B")));
+    assert_eq!((def.name.as_str(), def.bases[0].0.as_str()), ("A", "B"));
     let StmtKind::FunctionDef(method) = &def.body[1].kind else { panic!() };
     assert!(matches!(method.body[0].kind, StmtKind::AugAssignAttribute { .. }));
     let module = parse_source("a.b = a is not None\n").unwrap();
     let StmtKind::AssignAttribute { value, .. } = &module.body[0].kind else { panic!() };
     assert!(matches!(value.kind, ExprKind::Is { negated: true, .. }));
-    assert_eq!(error("class A(B, C): pass\n"), "1:10 a class can only have one base class");
-    assert_eq!(error("def f():\n  class A: pass\n"), "2:3 classes can only be defined at the top level");
+    let module = parse_source("@d\nclass A(B, C.D, object):\n  class E: pass\n  __x = 1\n  __y__ = __x\n").unwrap();
+    let StmtKind::ClassDef(def) = &module.body[0].kind else { panic!() };
+    let bases: Vec<&str> = def.bases.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!((def.decorators.len(), bases), (1, vec!["B", "C.D"]));
+    assert!(matches!(&def.body[0].kind, StmtKind::ClassDef(inner) if inner.name == "E"));
+    assert!(matches!(&def.body[1].kind, StmtKind::Assign { name, .. } if name == "_A__x"));
+    let StmtKind::Assign { name, value, .. } = &def.body[2].kind else { panic!() };
+    assert!(name == "__y__" && matches!(&value.kind, ExprKind::Name(name) if name == "_A__x"));
+    let module = parse_source("a + b @ c\na @= b\n").unwrap();
+    let StmtKind::Expr(sum) = &module.body[0].kind else { panic!() };
+    let ExprKind::Binary { op: BinaryOp::Add, right, .. } = &sum.kind else { panic!() };
+    assert!(matches!(right.kind, ExprKind::Binary { op: BinaryOp::MatMul, .. }));
+    assert_eq!(error("class A(B, B): pass\n"), "1:12 duplicate base class 'B'");
+    assert_eq!(
+        error("def f():\n  class A: pass\n"),
+        "2:3 classes can only be defined at the top level or directly in a class"
+    );
 }
 
 #[test]
@@ -156,11 +171,16 @@ fn errors() {
     assert_eq!(error("while 1:\n  pass\nelse:\n  break\n"), "4:3 'break' outside a loop");
     assert_eq!(error("return 1\n"), "1:1 'return' outside a function");
     assert_eq!(error("1 = x\n"), "1:1 can only assign to a name, an item or an attribute");
-    assert_eq!(error("x = {1}\n"), "1:5 sets are not supported yet");
+    assert_eq!(error("x = {1: 2, 3}\n"), "1:13 expected ':', found '}'");
     assert_eq!(error("try:\n  pass\n"), "3:1 expected 'except' or 'finally', found end of file");
     assert_eq!(error("try: pass\nexcept: pass\nexcept A: pass\n"), "3:1 an 'except' without a class must be the last one");
     assert_eq!(error("assert (1, 'x')\n"), "1:9 this is a tuple, which is always true; remove the parentheses");
-    assert_eq!(error("import os\n"), "1:1 'import' is not supported yet");
+    assert_eq!(error("yield 1\n"), "1:1 'yield' outside a function");
+    assert_eq!(error("f = lambda: (yield)\n"), "1:14 'yield' outside a function");
+    assert_eq!(error("def f():\n  [(yield x) for x in 'a']\n"), "2:5 'yield' cannot be used in a comprehension");
+    assert_eq!(error("def f():\n  await g()\n"), "2:3 'await' outside an async function");
+    assert_eq!(error("async def f():\n  async for x in y: pass\n"), "2:9 'async for' is not supported yet");
+    assert_eq!(error("sum(x for x in y, 2)\n"), "1:5 put parentheses around this generator expression, as it is not the only argument");
 }
 
 #[test]
@@ -186,4 +206,14 @@ fn nested_functions_and_lambdas() {
     assert!(matches!(&value.kind, ExprKind::Lambda(def) if def.params.len() == 3));
     let StmtKind::Return(Some(value)) = &def.body[2].kind else { panic!() };
     assert!(matches!(value.kind, ExprKind::CallValue { .. }));
+}
+
+#[test]
+fn imports() {
+    let kinds = |source: &str| parse(&tokenize(source).unwrap()).unwrap().body.len();
+    assert_eq!(kinds("def f():\n  x = yield\n  y = yield 1, 2\n  yield from (a for a in y)\nasync def g():\n  return -await f() + 1\n"), 2);
+    assert_eq!(kinds("import a.b as c, d; from . import x\nfrom ..p.q import (y, z as w,)\nfrom m import *\n"), 4);
+    assert_eq!(error("from a import b.c\n"), "1:16 expected end of line, found '.'");
+    assert_eq!(error("def f():\n  from a import *\n"), "2:17 'import *' is only allowed at the top level");
+    assert_eq!(error("import a.\n"), "1:10 expected a name, found end of line");
 }

@@ -2,7 +2,8 @@
 //!
 //! The `.out` files next to `tests/programs/*.py` were written by CPython.
 
-use rustpy_native::driver::{build, compile_to_ir, TempDir};
+use rustpy_native::driver::{build_files, compile_files, compile_to_ir, TempDir};
+use rustpy_native::modules::Sources;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -13,10 +14,16 @@ fn run(source: &str, check: bool) -> (String, String, i32) {
 }
 
 fn run_with(source: &str, input: &str, check: bool) -> (String, String, i32) {
+    run_files(&mut Sources::from_text("", source), input, check)
+}
+
+/// Runs a program in a folder of its own.
+fn run_files(sources: &mut Sources, input: &str, check: bool) -> (String, String, i32) {
     let dir = TempDir::new().unwrap();
     let program = dir.0.join("program").with_extension(std::env::consts::EXE_EXTENSION);
-    build(source, &program, check).unwrap();
+    build_files(sources, &program, check).unwrap();
     let mut child = Command::new(&program);
+    child.current_dir(&dir.0);
     let mut child = child.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // Small enough for the pipe. A program that stops early need not read it.
     let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
@@ -41,7 +48,18 @@ macro_rules! programs {
         }
     )*};
 }
-programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions);
+programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
+
+#[test]
+fn big_ints_option() {
+    let source = include_str!("programs/big_ints_option.py");
+    let expected = include_str!("programs/big_ints_option.out").replace("\r\n", "\n");
+    for check in [false, true] {
+        let mut sources = Sources::from_text("", source);
+        sources.big_ints = true;
+        assert_eq!(run_files(&mut sources, "", check), (expected.clone(), String::new(), 0));
+    }
+}
 
 /// Each program prints "start" and must then fail with the given message.
 macro_rules! runtime_errors {
@@ -54,6 +72,49 @@ macro_rules! runtime_errors {
     )*};
 }
 runtime_errors! {
+    set_remove: "s = {(1, 'a')}\ns.remove((2, 'b'))"
+        => "line 3: KeyError: (2, 'b')";
+    set_pop_empty: "s = {1}\ns.pop()\ns.pop()"
+        => "line 4: KeyError: 'pop from an empty set'";
+    set_changed_in_loop: "s = {1, 2, 3}\nfor x in s:\n  s.add(x + 10)"
+        => "line 3: RuntimeError: Set changed size during iteration";
+    set_with_none: "d = {1: {2}}\nprint({1} - d.get(3))"
+        => "line 3: TypeError: unsupported operand type(s) for -: 'set' and 'NoneType'";
+    none_plus_int: "d = {'a': 1}\nprint(d.get('b') + 1)"
+        => "line 3: TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'";
+    none_updated: "x = {'a': 1}.get('b')\nx += 1"
+        => "line 3: TypeError: unsupported operand type(s) for +=: 'NoneType' and 'int'";
+    none_joined: "xs = ['a', None]\nprint(','.join(xs))"
+        => "line 3: TypeError: sequence item 1: expected str instance, NoneType found";
+    none_sorted: "xs = [3, None, 1]\nxs.sort()"
+        => "line 3: TypeError: '<' not supported between instances of 'NoneType' and 'int'";
+    none_indexed: "d = {'a': [1]}\nprint(d.get('b')[0])"
+        => "line 3: TypeError: 'NoneType' object is not subscriptable";
+    none_unpacked: "d = {'a': (1, 2)}\np, q = d.get('b')"
+        => "line 3: TypeError: cannot unpack non-iterable NoneType object";
+    none_method: "d = {'a': 'x'}\nprint(d.get('b').upper())"
+        => "line 3: AttributeError: 'NoneType' object has no attribute 'upper'";
+    smallest_int_with_none: "xs = [None, 1]\nxs.append(-9223372036854775807 - 1)"
+        => "line 3: OverflowError: -9223372036854775808 cannot be used where None is possible";
+    tuple_order: "print((1, 'a') < (1, 2))"
+        => "line 2: TypeError: '<' not supported between instances of 'str' and 'int'";
+    object_not_in_dict: "class A:\n  def __hash__(self): return 1\n  def __repr__(self): return 'an A'\nd = {A(): 1}\nprint(d[A()])"
+        => "line 6: KeyError: an A";
+    hash_fails: "class A:\n  def __hash__(self): return 1 // 0\nd = {A(): 1}"
+        => "line 3: ZeroDivisionError: integer division or modulo by zero";
+    property_without_setter: "class A:\n  def __init__(self): self.n = 1\n  @property\n  def x(self): return 1\n  @x.setter\n  def x(self, v): self.n = v\nclass B(A):\n  @property\n  def x(self): return 2\nfor a in [A(), B()]:\n  a.x = 5"
+        => "line 12: AttributeError: 'B' object has no attribute 'x'";
+    object_yields_too_few: "class A:\n  def __init__(self): self.n = 0\n  def __iter__(self): return self\n  def __next__(self):\n    self.n += 1\n    if self.n > 2: raise StopIteration\n    return self.n\na, b, c = A()"
+        => "line 9: ValueError: not enough values to unpack (expected 3, got 2)";
+    next_at_the_end: "class A:\n  def __next__(self):\n    raise StopIteration('over')\n    return 1\nnext(A())"
+        => "line 4: StopIteration: over";
+    call_does_not_fit: "class A:\n  def __init__(self, a=1): self.a = a\nclass B(A):\n  def __init__(self): super().__init__(2)\nclass C(A):\n  def __init__(self): self.c = 1\nclass D(B, C): pass\nB()\nD()"
+        => "line 5: TypeError: C.__init__() does not accept these arguments";
+    stop_iteration: "g = iter([1])\nnext(g)\nnext(g)" => "line 4: StopIteration";
+    unhandled_in_generator: "def f():\n  yield 1\n  yield 1 // 0\nfor x in f(): pass" => "line 4: ZeroDivisionError: integer division or modulo by zero";
+    nothing_sent: "def f():\n  x = yield 1\n  return x + 1\ng = f()\nnext(g)\ntry: g.send(4)\nexcept StopIteration: pass\nlist(f())" => "line 4: TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'";
+    failed_run: "import asyncio\nasync def f():\n  await asyncio.sleep(0)\n  raise ValueError('no')\nasyncio.run(f())" => "line 5: ValueError: no";
+    no_event_loop: "import asyncio\nasync def f(): pass\nasyncio.create_task(f())" => "line 4: RuntimeError: no running event loop";
     unpack_list_too_short: "def f(a, b): return a\nx = [1]\nf(*x)"
         => "line 4: TypeError: f() missing 1 required positional argument: 'b'";
     unpack_list_too_long: "def f(a, b=1): return a\nx = [1, 2, 3]\nf(*x)"
@@ -79,13 +140,13 @@ runtime_errors! {
     negative_len: "class A:\n  def __len__(self): return -1\nprint(len(A()))"
         => "line 4: ValueError: __len__() should return >= 0";
     add_overflow: "x = 9223372036854775807\nx = x + 1\nprint(x)"
-        => "line 3: OverflowError: integer result does not fit in 64 bits";
+        => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     mul_overflow: "x = 4611686018427387904\nprint(x * -3)"
-        => "line 3: OverflowError: integer result does not fit in 64 bits";
+        => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     negate_overflow: "x = -9223372036854775807 - 1\nprint(-x)"
-        => "line 3: OverflowError: integer result does not fit in 64 bits";
+        => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     floor_div_overflow: "x = -9223372036854775807 - 1\ny = -1\nz = x % y\nprint(x // y)"
-        => "line 5: OverflowError: integer result does not fit in 64 bits";
+        => "line 5: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     zero_division: "x = 0\nprint(1 / x)" => "line 3: ZeroDivisionError: division by zero";
     zero_modulo: "x = 0\nprint(1 % x)" => "line 3: ZeroDivisionError: integer modulo by zero";
     zero_step: "x = 0\nfor i in range(1, 2, x):\n  pass"
@@ -115,7 +176,7 @@ runtime_errors! {
     empty_separator: "'a'.split('')" => "line 2: ValueError: empty separator";
     empty_max: "x = [1]\nx.pop()\nmax(x)" => "line 4: ValueError: max() iterable argument is empty";
     sum_overflow: "x = [9223372036854775807, 1]\nsum(x)"
-        => "line 3: OverflowError: integer result does not fit in 64 bits";
+        => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     dict_changed: "d = {1: 1}\nfor k in d:\n  d[k + 1] = 1"
         => "line 3: RuntimeError: dictionary changed size during iteration";
     unpack_too_few: "x = [1]\na, b = x" => "line 3: ValueError: not enough values to unpack (expected 2, got 1)";
@@ -126,7 +187,7 @@ runtime_errors! {
     bad_format_spec: "f'{1:abc}'" => "line 2: ValueError: Invalid format specifier 'abc' for object of type 'int'";
     bad_string_format: "f\"{'a':+}\"" => "line 2: ValueError: Sign not allowed in string format specifier";
     bad_int: "int(' 4x')" => "line 2: ValueError: invalid literal for int() with base 10: ' 4x'";
-    int_overflow: "int('9223372036854775808')" => "line 2: OverflowError: integer result does not fit in 64 bits";
+    int_overflow: "s = str(9223372036854775807)\nint(s[:-1] + chr(56))" => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     bad_float: "float('1_.5')" => "line 2: ValueError: could not convert string to float: '1_.5'";
     end_of_input: "input()" => "line 2: EOFError: EOF when reading a line";
     bad_chr: "chr(-1)" => "line 2: ValueError: chr() arg not in range(0x110000)";
@@ -134,7 +195,7 @@ runtime_errors! {
     round_nan: "round(float('nan'))" => "line 2: ValueError: cannot convert float NaN to integer";
     no_inverse: "pow(2, -1, 4)" => "line 2: ValueError: base is not invertible for the given modulus";
     negative_shift: "x = -1\n1 << x" => "line 3: ValueError: negative shift count";
-    shift_overflow: "x = 63\n1 << x" => "line 3: OverflowError: integer result does not fit in 64 bits";
+    shift_overflow: "x = 63\n1 << x" => "line 3: OverflowError: integer result does not fit in 64 bits; --big-ints removes this limit";
     zero_slice_step: "x = 0\n[1][::x]" => "line 3: ValueError: slice step cannot be zero";
     unpack_rest_too_few: "x = [1]\na, *b, c = x"
         => "line 3: ValueError: not enough values to unpack (expected at least 2, got 1)";
@@ -204,10 +265,24 @@ fn error(source: &str) -> String {
 }
 
 #[test]
+fn generator_errors() {
+    assert_eq!(error("async def f():\n  yield 1\n"), "1:1 'yield' in an async function is not supported yet");
+    assert_eq!(error("def f():\n  yield 1\n  yield 'a'\nlist(f())\n"), "3:3 this generator yields str here but int elsewhere");
+    assert_eq!(error("next([1])\n"), "1:6 next() needs an iterator, not list[int]; use iter() to get one");
+    assert_eq!(error("g = iter([1])\nnext(g, 'a')\n"), "2:9 the default must have the type of the items, which is int, not str");
+    assert!(error("print(1 in iter([1]))\n").contains("'in' is not supported for iterators"));
+    assert_eq!(error("def f(): yield 1\nprint(len(f()))\n"), "2:7 len() does not support iterator[int] here");
+    assert_eq!(error("asyncio.run(5)\n"), "1:1 name 'asyncio' is not defined");
+    assert_eq!(error("import asyncio\nasyncio.run(5)\n"), "2:8 asyncio.run() needs a coroutine, not int");
+    assert!(error("import asyncio\nasyncio.wait_for(1, 2)\n").contains("'asyncio.wait_for' is not supported yet"));
+    assert!(error("from asyncio import run\n").contains("use 'import asyncio'"));
+    assert!(error("import asyncio as a\n").contains("use 'import asyncio'"));
+}
+
+#[test]
 fn function_value_errors() {
     assert_eq!(error("x = 5\nx()\n"), "2:1 this is int, which cannot be called");
     assert_eq!(error("m = range\n"), "1:5 function 'range' can only be called, not used as a value");
-    assert_eq!(error("x = map(len, ['a'])\n"), "1:5 map() can be used in a loop, or as in list(map(...))");
     assert_eq!(error("f = [1].foo\n"), "1:8 list[int] has no attribute 'foo'");
     assert_eq!(error("sorted([1, 2], key=lambda v: None)\n"), "1:20 the key is None, which has no order");
     assert_eq!(error("def f():\n  def g(a): return a\n  g(1, 2)\nf()\n"), "3:3 'g' takes 1 argument(s), got 2");
@@ -215,7 +290,7 @@ fn function_value_errors() {
         error("def f():\n  nonlocal q\n  q = 1\nf()\n"),
         "1:1 no variable 'q' for 'nonlocal' in the functions around this one"
     );
-    assert_eq!(error("class A:\n  @len\n  def f(self): pass\n"), "2:4 decorators of methods are not supported yet");
+    assert_eq!(error("class A:\n  @len\n  def f(self): pass\n"), "2:4 len() does not support function here");
     let different = "f = lambda a: a\nif len('a') > 3: f = lambda a: str(a)\nf(1)\n";
     assert_eq!(error(different), "3:1 the functions that this can call return int and str");
 }
@@ -246,10 +321,29 @@ fn class_errors() {
     assert_eq!(error("class A(B): pass\n"), "1:1 the base class 'B' is not defined before this class");
     assert_eq!(error("a = A()\nclass A: pass\n"), "1:5 'A' is used before it is defined");
     assert_eq!(error("class A: pass\nA = 5\n"), "1:1 the name 'A' is used for a class and for something else");
-    assert_eq!(error("class A:\n  def __iter__(self): return 1\n"), "2:3 the special method '__iter__' is not supported yet");
+    assert_eq!(error("class A:\n  def __new__(cls): return 1\n"), "2:3 the special method '__new__' is not supported yet");
     assert_eq!(error("class A:\n  def __str__(self): return 5\nA()\n"), "2:3 'A.__str__' must return str, not int");
     assert_eq!(error("class A:\n  def __eq__(self, o): return True\nd = {A(): 1}\n"),
-        "3:6 A cannot be a dict key, because its class defines __eq__");
+        "3:6 A cannot be a dict key, because its class defines __eq__ but not __hash__");
+}
+
+#[test]
+fn class_member_errors() {
+    let class = "class A:\n  @property\n  def x(self): return 1\n  @staticmethod\n  def f(a): return a\n";
+    let error_in = |line: &str| error(&format!("{class}{line}\n"));
+    assert_eq!(error_in("A().x = 5"), "6:1 the property 'x' of 'A' cannot be assigned, because it has no setter");
+    assert_eq!(error_in("a = A()\na.x, b = 1, 2"), "7:2 the property 'x' can only be assigned on its own, as in 'object.x = value'");
+    assert_eq!(error_in("A().x()"), "6:4 this is int, which cannot be called");
+    assert_eq!(error_in("A.f(1, 2)"), "6:2 'A.f' takes 1 argument(s), got 2");
+    assert_eq!(error_in("A.y = 2"), "6:1 'A' has no class variable 'y'; assign it in the class body first");
+    assert_eq!(error_in("A()()"), "6:1 'A' has no method '__call__'");
+    assert_eq!(error_in("for i in A(): pass"), "6:10 cannot iterate over A, because it has no '__iter__'");
+    assert_eq!(error("class A: pass\nclass B(A): pass\nclass C(A, B): pass\n"),
+        "3:1 the base classes of 'C' contradict each other about their order");
+    assert_eq!(error("class A:\n  def __hash__(self): return 'x'\nd = {A(): 1}\n"), "2:3 'A.__hash__' must return int, not str");
+    assert_eq!(error("class A:\n  def __iter__(self): return A()\nfor x in A(): pass\n"),
+        "3:10 '__iter__' returns an object of 'A', which has no '__next__'");
+    assert_eq!(error("a = 1 @ 2\n"), "1:7 unsupported operand types for @: int and int");
 }
 
 #[test]
@@ -266,8 +360,8 @@ fn exception_errors() {
     assert_eq!(error("raise ValueError(text='x')\n"), "1:7 'ValueError' takes no arguments with names");
     assert_eq!(error("x = ['a']\nraise ValueError(*x)\n"),
         "2:7 cannot unpack a list into the arguments of an exception; unpack a tuple, or write them out");
-    assert_eq!(error("def f(n):\n  try:\n    return 1 // n\n  except ZeroDivisionError:\n    pass\nf(1)\n"),
-        "1:1 'f' returns int on some paths but can also end without 'return'");
+    assert_eq!(error("def f(n):\n  try:\n    return 1 // n\n  except ZeroDivisionError:\n    return 'a'\nf(1)\n"),
+        "5:5 'f' returns str here but int elsewhere");
 }
 
 #[test]
@@ -308,8 +402,8 @@ fn type_errors() {
     assert_eq!(error("f(1)\n"), "1:1 function 'f' is not defined");
     assert_eq!(error("f()\ndef f():\n  pass\n"), "1:1 'f' is called before it is defined");
     assert_eq!(error("def f(a):\n  pass\nf()\n"), "3:1 'f' takes 1 argument(s), got 0");
-    assert_eq!(error("def f(a):\n  if a:\n    return 1\nf(1)\n"),
-        "1:1 'f' returns int on some paths but can also end without 'return'");
+    assert_eq!(error("def f(a):\n  if a:\n    return 1\nx = 'a'\nx = f(1)\n"), "5:1 cannot assign int or None to 'x', which is str");
+    assert_eq!(error("x = None\nprint(x + 1)\n"), "2:9 unsupported operand types for +: None and int");
     assert_eq!(error("def f():\n  return f()\nf()\n"),
         "2:10 cannot infer what 'f' returns; does it always call itself?");
     assert_eq!(error("def f():\n  x = x + 1\nf()\n"), "2:7 cannot infer the type of 'x'");
@@ -337,8 +431,7 @@ fn dict_type_errors() {
     assert_eq!(error("d = {[1]: 2}\n"), "1:6 list[int] cannot be a dict key, because it can change");
     assert_eq!(error("d = {'a': 1}\nfor k, v in d:\n  pass\n"),
         "2:5 cannot unpack str");
-    assert_eq!(error("d = {'a': 1}\nprint(d.keys())\n"), "2:8 keys() can be used in a loop, or as in list(d.keys())");
-    assert_eq!(error("d = {'a': 1}\nprint(d.get('a'))\n").split(" here").next(), Some("2:8 get() needs a default"));
+    assert_eq!(error("d = {'a': 1}\nx = d.get('a', 'b')\n"), "2:16 cannot put str into a dict[str, int]");
     assert_eq!(error("x = 'abc'\nx[0] = 'b'\n"), "2:1 strings cannot be changed");
     assert_eq!(error("x = [i for i in range(3)]\nprint(i)\n"), "2:7 name 'i' is not defined");
 }
@@ -351,7 +444,6 @@ fn tuple_type_errors() {
     assert!(error("t = (1, 'a')\ni = 0\nt[i]\n").contains("must be a number, because the item types differ"));
     assert!(error("for x in (1, 'a'):\n  pass\n").contains("found int and str"));
     assert_eq!(error("d = {(1, [2]): 3}\n"), "1:7 tuple[int, list[int]] cannot be a dict key, because it can change");
-    assert_eq!(error("x = enumerate([1])\n"), "1:5 enumerate() can be used in a loop, or as in list(enumerate(...))");
     assert_eq!(error("x = f'{[1]:>5}'\n"), "1:8 list[int] does not support formats; convert it with str() first");
     // Would need an endless number of specializations.
     assert!(error("def f(x, n):\n  if n:\n    f([x], n - 1)\nf(1, 5)\n").contains("nested too deeply"));
@@ -367,7 +459,6 @@ fn everyday_type_errors() {
         "2:1 tuple() of list[int] is not supported, because the number of items must be known");
     assert_eq!(error("i = 1\nt = (1, 'a')\nt[i:]\n"),
         "3:2 the bounds of a slice of a tuple must be numbers, because they decide about its type");
-    assert_eq!(error("x = reversed([1])\n"), "1:5 reversed() can be used in a loop, or as in list(reversed(...))");
     assert_eq!(error("'a'.nope()\n"), "1:4 method 'nope' of str with 0 argument(s) is not supported yet");
     assert_eq!(error("(x := 1) + (x := 'a')\n"), "1:13 cannot assign str to 'x', which is int");
     assert_eq!(error("[i := 0 for i in range(3)]\n"), "1:2 ':=' cannot assign to 'i' here");
@@ -386,4 +477,98 @@ fn functions_are_specialized_per_argument_types() {
 fn uncalled_functions_are_reported() {
     let (_, warnings) = compile_to_ir("def f(a):\n  return a\n").unwrap();
     assert_eq!(warnings, ["line 1: function 'f' is never called, so it was not type-checked or compiled"]);
+}
+
+#[test]
+fn system_module() {
+    let source = include_str!("programs/system_module.py");
+    let input = include_str!("programs/system_module.in").replace("\r\n", "\n");
+    let expected = include_str!("programs/system_module.out").replace("\r\n", "\n");
+    for check in [true, false] {
+        assert_eq!(run_with(source, &input, check), (expected.clone(), "".into(), 0), "check: {check}");
+    }
+}
+
+/// Programs of several files.
+macro_rules! import_tests {
+    ($($name:ident: $folder:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/programs/", $folder, "/main.py");
+            let source = std::fs::read_to_string(path).unwrap();
+            let expected = include_str!(concat!("programs/", $folder, "/main.out")).replace("\r\n", "\n");
+            for check in [true, false] {
+                let result = run_files(&mut Sources::new(path, &source), "", check);
+                assert_eq!(result, (expected.clone(), "".into(), 0), "check: {check}");
+            }
+        }
+    )*};
+}
+import_tests! {
+    imports: "imports";
+    import_classes: "import_classes";
+}
+
+/// Sources of a program in a new folder, with other files next to it.
+fn folder(files: &[(&str, &str)]) -> (TempDir, Sources) {
+    let dir = TempDir::new().unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.0.join(name), text).unwrap();
+    }
+    let sources = Sources::new(&dir.0.join(files[0].0).to_string_lossy(), files[0].1);
+    (dir, sources)
+}
+
+#[test]
+fn errors_name_the_imported_file() {
+    let (_dir, mut sources) = folder(&[("main.py", "import other\nprint(other.f(0))\n"), ("other.py", "\ndef f(n):\n  return 1 // n\n")]);
+    let expected = "other.py, line 3: ZeroDivisionError: integer division or modulo by zero";
+    assert_eq!(run_files(&mut sources, "", true), ("".into(), expected.into(), 1));
+
+    let class = "class Bad(Exception): pass\ndef f(): raise Bad('no')\n";
+    let (_dir, mut sources) = folder(&[("main.py", "import other\nother.f()\n"), ("other.py", class)]);
+    assert_eq!(run_files(&mut sources, "", true), ("".into(), "other.py, line 2: other.Bad: no".into(), 1));
+
+    let (_dir, mut sources) = folder(&[("main.py", "import other\n"), ("other.py", "x = 1\nx = 'a'\n")]);
+    let error = compile_files(&mut sources).err().unwrap();
+    let shown = sources.render(&error).replace('\\', "/");
+    assert!(shown.contains("/other.py:2:1: error: cannot assign str to 'x', which is int"), "{shown}");
+}
+
+#[test]
+fn errors_in_library_modules_belong_to_the_caller() {
+    let run = |source: &str| run(source, true).1;
+    assert_eq!(run("import math\nprint(math.sqrt(-1))\n"), "line 2: ValueError: math domain error");
+    assert_eq!(run("import math\n\nprint(math.factorial(-1))\n"), "line 3: ValueError: factorial() not defined for negative values");
+    assert_eq!(run("import math\nfs = [math.factorial, math.isqrt]\nfs[0](-2)\n"), "line 3: ValueError: factorial() not defined for negative values");
+    assert_eq!(run("def f():\n  open('missing')\nf()\n"), "line 2: FileNotFoundError: [Errno 2] No such file or directory: 'missing'");
+}
+
+#[test]
+fn leaving_the_program() {
+    let source = "import sys\ndef f(n):\n  if n > 0:\n    return n\n  print('bad', file=sys.stderr)\n  sys.exit(n)\nprint(f(1))\nf(-3 + 1)\n";
+    let (stdout, stderr, code) = run(source, true);
+    // Unix only keeps eight bits of the code.
+    assert_eq!((stdout.as_str(), stderr.as_str(), code as u8), ("1\n", "bad", 254));
+    assert_eq!(run("import sys\nsys.exit('message')\n", true), ("".into(), "message".into(), 1));
+    // Files that are still open are written out.
+    let source = "import sys\nf = open('a.txt', 'w')\nf.write('text')\nif len(sys.argv) > 5: sys.exit()\nf = open('b.txt', 'w')\nprint(open('a.txt').read())\n";
+    assert_eq!(run(source, true), ("text\n".into(), "".into(), 0));
+}
+
+#[test]
+fn import_errors() {
+    assert!(error("import numpy\n").starts_with("1:8 there is no module 'numpy': neither a file next to the program"));
+    assert_eq!(error("import math\nmath.pi = 3\n"), "2:1 'math.pi' cannot be changed");
+    assert_eq!(error("import math\nmath.foo(1)\n"), "2:5 'math.foo' is not supported yet, or does not exist");
+    assert_eq!(error("from math import foo\n"), "1:18 'math.foo' is not supported yet, or does not exist");
+    assert_eq!(error("import math\nx = math\n"), "2:5 'math' is a module, which can only be used as in 'math.something'");
+    assert_eq!(error("import math\nmath.sqrt('a')\n"), "2:11 this must be float, not str");
+    assert_eq!(error("print(1, file=5)\n"), "1:15 print() needs a file from open() or sys.stderr here, not int");
+    assert_eq!(error("def f(math):\n  return math.pi\nimport math\nf(1)\n"), "2:14 int has no attribute 'pi'");
+    let (_dir, mut sources) = folder(&[("main.py", "def f():\n  import other\nf()\n"), ("other.py", "")]);
+    let error = compile_files(&mut sources).err().unwrap();
+    assert_eq!(error.message, "import your own files at the top level of the program, not inside a function or block");
+    let (_dir, mut sources) = folder(&[("main.py", "import main\n")]);
+    assert_eq!(compile_files(&mut sources).err().unwrap().message, "'main' is the main file of this program, which cannot be imported");
 }

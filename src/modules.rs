@@ -1,0 +1,1041 @@
+//! Imports: finds the modules of a program and joins them into one.
+//!
+//! The rest of the compiler only knows single programs. So the global names of
+//! an imported module get an ending, such as `area¦shapes` for `area` in the
+//! module `shapes`, and its statements go where it is imported for the first
+//! time. Names that refer to a module or to something in it are replaced by what
+//! they stand for.
+//!
+//! Library modules are small Python files too, see `src/library`. They call
+//! functions of the runtime, whose names start with two underscores.
+
+use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, MODULE_MARK};
+use crate::lexer::{self, token::TokenKind};
+use crate::parser::{self, ast::*};
+use crate::semantic::{assigned_names, global_names, target_names};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+const LIBRARY: &[(&str, &str)] = &[
+    ("_io", include_str!("library/_io.py")),
+    ("io", include_str!("library/io.py")),
+    ("math", include_str!("library/math.py")),
+    ("os", include_str!("library/os.py")),
+    ("os.path", include_str!("library/os_path.py")),
+    ("random", include_str!("library/random.py")),
+    ("sys", include_str!("library/sys.py")),
+    ("time", include_str!("library/time.py")),
+];
+
+/// Python finds these before files next to the program.
+const BUILT_IN: &[&str] = &["_io", "math", "sys", "time"];
+
+/// Modules that only say something to other tools. Their names stay as they are.
+const TYPING: &[&str] = &["typing", "__future__"];
+
+/// Its functions are builtins of the compiler, so there is no file for it.
+const ASYNCIO: &str = "asyncio";
+
+/// The files of a program.
+pub struct Sources {
+    /// Where to look for modules. Without it, only library modules exist.
+    folder: Option<PathBuf>,
+    files: Vec<SourceFile>,
+    /// Whether arithmetic with integers has no limit.
+    pub big_ints: bool,
+}
+
+struct SourceFile {
+    number: u32,
+    /// The path for compile-time errors, and a shorter one for the program.
+    path: String,
+    name: String,
+    text: String,
+}
+
+impl Sources {
+    /// A program in one file at `path`.
+    pub fn new(path: &str, text: &str) -> Sources {
+        let folder = Path::new(path).parent().unwrap_or(Path::new("")).to_path_buf();
+        Sources { folder: Some(folder), ..Sources::from_text(path, text) }
+    }
+
+    /// A program that has no place, and so no other files.
+    pub fn from_text(path: &str, text: &str) -> Sources {
+        let main = SourceFile { number: 0, path: path.into(), name: String::new(), text: text.into() };
+        Sources { folder: None, files: vec![main], big_ints: false }
+    }
+
+    fn file(&self, number: u32) -> &SourceFile {
+        self.files.iter().find(|file| file.number == number).unwrap_or(&self.files[0])
+    }
+
+    /// Formats an error with the source line.
+    pub fn render(&self, error: &CompileError) -> String {
+        let file = self.file(error.pos.file());
+        error.render(&file.path, &file.text)
+    }
+
+    /// The numbers and names of the imported files that the program can name in
+    /// its errors.
+    pub fn imported(&self) -> Vec<(u32, String)> {
+        let own = self.files.iter().filter(|file| (1..LIBRARY_FILES).contains(&file.number));
+        own.map(|file| (file.number, file.name.clone())).collect()
+    }
+}
+
+/// What an imported name stands for.
+#[derive(Clone, Debug)]
+enum Binding {
+    Module(usize),
+    Name(String),
+    /// The module `typing`.
+    Typing,
+}
+
+struct Unit {
+    /// With dots; empty for the main file.
+    name: String,
+    /// Whether submodules belong to it.
+    package: bool,
+    library: bool,
+    body: Vec<Stmt>,
+    /// Functions and classes, and variables.
+    definitions: HashSet<String>,
+    variables: HashSet<String>,
+    imports: HashMap<String, Binding>,
+    resolved: Vec<Piece>,
+    /// Whether its statements are part of the program already.
+    placed: bool,
+}
+
+/// A part of a module's top-level code.
+enum Piece {
+    Stmt(Stmt),
+    /// The first import of a module runs it here.
+    Run(usize),
+}
+
+struct Loader<'a> {
+    sources: &'a mut Sources,
+    units: Vec<Unit>,
+    /// Library units in the order in which they can run.
+    library: Vec<usize>,
+    /// Builtin names that imported modules use. If the main file uses one for
+    /// something else, that gets an ending as well.
+    builtins: HashSet<String>,
+    /// Modules imported in a function or block, which must have run before.
+    inner: Vec<(usize, Pos)>,
+}
+
+/// Parses a program and everything it imports, and joins it all.
+pub fn load(sources: &mut Sources) -> Result<Module> {
+    let text = sources.files[0].text.clone();
+    let mut loader = Loader { sources, units: Vec::new(), library: Vec::new(), builtins: HashSet::new(), inner: Vec::new() };
+    let main = loader.parse(String::new(), 0, &text, false, false)?;
+    // The main file is last, when it is known which builtins others use.
+    for unit in (main + 1..loader.units.len()).chain([main]) {
+        loader.resolve(unit)?;
+    }
+    let mut body = Vec::new();
+    for unit in std::mem::take(&mut loader.library) {
+        loader.place(unit, &mut body);
+    }
+    loader.place(main, &mut body);
+    for (unit, pos) in &loader.inner {
+        if !loader.units[*unit].placed {
+            return err(*pos, "import your own files at the top level of the program, not inside a function or block");
+        }
+    }
+    Ok(Module { body })
+}
+
+fn is_public(name: &str) -> bool {
+    !name.starts_with('_')
+}
+
+/// The arguments of a call that ends the program.
+fn exit_arguments(expr: &Expr) -> Option<Vec<Expr>> {
+    match &expr.kind {
+        ExprKind::Call { function, args, keywords }
+            if ["exit¦sys", "exit", "quit"].contains(&function.as_str())
+                && args.len() <= 1
+                && keywords.is_empty()
+                && !args.iter().any(|arg| matches!(arg.kind, ExprKind::Starred(_))) =>
+        {
+            Some(args.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Whether a condition is `__name__ == "__main__"`.
+fn asks_for_main(condition: &Expr) -> bool {
+    let is_name = |e: &Expr| matches!(&e.kind, ExprKind::Name(name) if name == "__name__");
+    let is_main = |e: &Expr| matches!(&e.kind, ExprKind::Str(text) if text == "__main__");
+    match &condition.kind {
+        ExprKind::Compare { first, rest } => match &rest[..] {
+            [(CompareOp::Eq, second)] => is_name(first) && is_main(second) || is_main(first) && is_name(second),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+impl Loader<'_> {
+    /// Parses a module and what it imports.
+    fn parse(&mut self, name: String, file: u32, text: &str, package: bool, library: bool) -> Result<usize> {
+        if text.lines().count() >= 1 << LINE_BITS {
+            return err(Pos { line: file << LINE_BITS | 1, col: 1 }, "the file has too many lines");
+        }
+        let tokens = lexer::tokenize_file(text, file)?;
+        let mut body = parser::parse(&tokens)?.body;
+        // Decides which code there is, so it cannot wait for the analysis.
+        let is_main = name.is_empty();
+        let mut index = 0;
+        while index < body.len() {
+            let StmtKind::If { condition, .. } = &body[index].kind else {
+                index += 1;
+                continue;
+            };
+            if !asks_for_main(condition) {
+                index += 1;
+                continue;
+            }
+            let StmtKind::If { body: then_body, else_body, .. } = body.remove(index).kind else { unreachable!("just checked") };
+            body.splice(index..index, if is_main { then_body } else { else_body });
+        }
+
+        let mut variables = HashSet::new();
+        let mut definitions = HashSet::new();
+        assigned_names(&body, &mut variables);
+        fn declared(body: &[Stmt], out: &mut HashSet<String>) {
+            for stmt in body {
+                if let StmtKind::FunctionDef(FunctionDef { body, .. }) | StmtKind::ClassDef(ClassDef { body, .. }) = &stmt.kind {
+                    global_names(body, out);
+                    declared(body, out);
+                }
+                stmt.parts().1.into_iter().for_each(|block| declared(block, out));
+            }
+        }
+        declared(&body, &mut variables);
+        for stmt in &body {
+            if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
+                definitions.insert(name.clone());
+            }
+        }
+        let unit = self.units.len();
+        self.units.push(Unit {
+            name,
+            package,
+            library,
+            body: Vec::new(),
+            definitions,
+            variables,
+            imports: HashMap::new(),
+            resolved: Vec::new(),
+            placed: false,
+        });
+        if tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == "open")) {
+            self.find("_io", Pos::default())?;
+        }
+        let imports = self.load_imports(unit, &body)?;
+        // What a module assigns itself is a variable, also if it is imported too.
+        for (name, binding, copied) in imports {
+            if copied {
+                self.units[unit].variables.insert(name);
+            } else if !self.is_global(unit, &name) {
+                self.units[unit].imports.insert(name, binding);
+            }
+        }
+        self.units[unit].body = body;
+        if library {
+            self.library.push(unit);
+        }
+        Ok(unit)
+    }
+
+    /// Loads the modules that some statements import, also inside functions.
+    /// Returns the names for those outside of functions.
+    fn load_imports(&mut self, unit: usize, body: &[Stmt]) -> Result<Vec<(String, Binding, bool)>> {
+        let mut names = Vec::new();
+        for stmt in body {
+            if let StmtKind::FunctionDef(FunctionDef { body, .. }) | StmtKind::ClassDef(ClassDef { body, .. }) = &stmt.kind {
+                self.load_imports(unit, body)?;
+            }
+            for block in stmt.parts().1 {
+                names.extend(self.load_imports(unit, block)?);
+            }
+            names.extend(self.imported(unit, stmt)?);
+        }
+        Ok(names)
+    }
+
+    fn is_global(&self, unit: usize, name: &str) -> bool {
+        let unit = &self.units[unit];
+        unit.definitions.contains(name) || unit.variables.contains(name)
+    }
+
+    /// The full name of a global of a module.
+    fn mangled(&self, unit: usize, name: &str) -> String {
+        match self.units[unit].name.as_str() {
+            "" if self.builtins.contains(name) => format!("{name}{MODULE_MARK}__main__"),
+            "" => name.into(),
+            // Dots separate the names of classes and methods.
+            module => format!("{name}{MODULE_MARK}{}", module.replace('.', "/")),
+        }
+    }
+
+    /// The module with a full name, which is loaded if necessary.
+    fn find(&mut self, name: &str, pos: Pos) -> Result<usize> {
+        if let Some((parent, _)) = name.rsplit_once('.') {
+            self.find(parent, pos)?;
+        }
+        if let Some(unit) = self.units.iter().skip(1).position(|unit| unit.name == name) {
+            return Ok(unit + 1);
+        }
+        if !BUILT_IN.contains(&name) {
+            if let Some(unit) = self.find_file(name, pos)? {
+                return Ok(unit);
+            }
+        }
+        if let Some((at, (_, text))) = LIBRARY.iter().enumerate().find(|(_, (known, _))| *known == name) {
+            let number = LIBRARY_FILES + at as u32;
+            let label = format!("<library>/{name}.py");
+            self.sources.files.push(SourceFile { number, path: label.clone(), name: label, text: (*text).into() });
+            return self.parse(name.into(), number, text, name == "os", true);
+        }
+        let public: Vec<&str> = LIBRARY.iter().map(|(name, _)| *name).filter(|name| is_public(name)).collect();
+        let public = public.join(", ");
+        err(pos, format!("there is no module '{name}': neither a file next to the program, nor one of the supported library modules ({public})"))
+    }
+
+    /// Looks for a module among the files of the program.
+    fn find_file(&mut self, name: &str, pos: Pos) -> Result<Option<usize>> {
+        let Some(folder) = &self.sources.folder else { return Ok(None) };
+        let relative = name.replace('.', "/");
+        let place = folder.join(&relative);
+        let candidates = [(format!("{relative}/__init__.py"), true), (format!("{relative}.py"), false)];
+        for (file, package) in candidates {
+            let path = folder.join(&file);
+            if !path.is_file() {
+                continue;
+            }
+            let same = |other: &Path| matches!((path.canonicalize(), other.canonicalize()), (Ok(a), Ok(b)) if a == b);
+            if same(Path::new(&self.sources.files[0].path)) {
+                return err(pos, format!("'{name}' is the main file of this program, which cannot be imported"));
+            }
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) => return err(pos, format!("cannot read '{}': {error}", path.display())),
+            };
+            let number = self.sources.files.iter().filter(|file| file.number < LIBRARY_FILES).count() as u32;
+            if number == LIBRARY_FILES {
+                return err(pos, "the program has too many files");
+            }
+            let path = path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+            self.sources.files.push(SourceFile { number, path, name: file, text: text.clone() });
+            return self.parse(name.into(), number, &text, package, false).map(Some);
+        }
+        // A folder without `__init__.py` still has submodules.
+        if place.is_dir() {
+            return self.parse(name.into(), 0, "", true, false).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// What `name` is in a module. Loads a submodule if there is one.
+    fn member(&mut self, unit: usize, name: &str, pos: Pos) -> Result<Binding> {
+        if self.is_global(unit, name) {
+            return Ok(Binding::Name(self.mangled(unit, name)));
+        }
+        if let Some(binding) = self.units[unit].imports.get(name) {
+            return Ok(binding.clone());
+        }
+        let Unit { name: module, package, .. } = &self.units[unit];
+        let full = format!("{module}.{name}");
+        if *package {
+            if let Some(unit) = self.units.iter().position(|unit| unit.name == full) {
+                return Ok(Binding::Module(unit));
+            }
+        }
+        let what = if self.units[unit].library { "is not supported yet, or does not exist" } else { "does not exist" };
+        err(pos, format!("'{full}' {what}"))
+    }
+
+    /// The names that an import statement gives, and whether each is a copy of a
+    /// variable. Nothing for other statements.
+    fn imported(&mut self, unit: usize, stmt: &Stmt) -> Result<Vec<(String, Binding, bool)>> {
+        let mut found = Vec::new();
+        match &stmt.kind {
+            StmtKind::Import(names) => {
+                for ImportedName { name, alias, pos } in names {
+                    if name == ASYNCIO {
+                        if alias.is_some() {
+                            return err(*pos, "'asyncio' cannot have another name here; use 'import asyncio'");
+                        }
+                        continue;
+                    }
+                    if TYPING.contains(&name.as_str()) {
+                        found.push((alias.clone().unwrap_or(name.clone()), Binding::Typing, false));
+                        continue;
+                    }
+                    let module = self.find(name, *pos)?;
+                    found.push(match alias {
+                        Some(alias) => (alias.clone(), Binding::Module(module), false),
+                        None => {
+                            let first = name.split('.').next().expect("never empty");
+                            (first.into(), Binding::Module(self.find(first, *pos)?), false)
+                        }
+                    });
+                }
+            }
+            StmtKind::ImportFrom { level: 0, module, names } if TYPING.contains(&module.as_str()) => {
+                for ImportedName { name, alias, .. } in names {
+                    found.push((alias.clone().unwrap_or(name.clone()), Binding::Name(name.clone()), false));
+                }
+            }
+            StmtKind::ImportFrom { level: 0, module, .. } if module == ASYNCIO => {
+                return err(stmt.pos, "names cannot be imported from 'asyncio'; use 'import asyncio'");
+            }
+            StmtKind::ImportFrom { level, module, names } => {
+                let full = self.absolute(unit, *level, module, stmt.pos)?;
+                let source = self.find(&full, stmt.pos)?;
+                for ImportedName { name, alias, pos } in names {
+                    if name == "*" {
+                        let Unit { definitions, variables, imports, .. } = &self.units[source];
+                        let all = definitions.iter().chain(variables).chain(imports.keys());
+                        let mut all: Vec<String> = all.filter(|name| is_public(name)).cloned().collect();
+                        all.sort();
+                        all.dedup();
+                        for name in all {
+                            let binding = self.member(source, &name, *pos)?;
+                            let copied = self.is_copied(source, &name);
+                            found.push((name, binding, copied));
+                        }
+                        continue;
+                    }
+                    let is_known = self.is_global(source, name) || self.units[source].imports.contains_key(name);
+                    if !is_known && self.units[source].package {
+                        // It can only be a submodule.
+                        let submodule = format!("{full}.{name}");
+                        let file = self.sources.folder.as_ref().map(|folder| folder.join(submodule.replace('.', "/")));
+                        let exists = file.is_some_and(|file| file.is_dir() || file.with_extension("py").is_file());
+                        if exists || LIBRARY.iter().any(|(known, _)| *known == submodule) {
+                            self.find(&submodule, *pos)?;
+                        }
+                    }
+                    let binding = self.member(source, name, *pos)?;
+                    let copied = self.is_copied(source, name);
+                    found.push((alias.clone().unwrap_or(name.clone()), binding, copied));
+                }
+            }
+            _ => {}
+        }
+        Ok(found)
+    }
+
+    /// Whether `from module import name` makes a new variable. Functions and
+    /// classes, and the variables of library modules, never change.
+    fn is_copied(&self, unit: usize, name: &str) -> bool {
+        !self.units[unit].library && self.units[unit].variables.contains(name)
+    }
+
+    /// The full name of the module in `from ..module import`.
+    fn absolute(&self, unit: usize, level: usize, module: &str, pos: Pos) -> Result<String> {
+        if level == 0 {
+            return Ok(module.into());
+        }
+        let Unit { name, package, .. } = &self.units[unit];
+        let mut parts: Vec<&str> = name.split('.').filter(|part| !part.is_empty()).collect();
+        let up = level - *package as usize;
+        if up > parts.len() || (parts.len() == up && module.is_empty()) || parts.is_empty() {
+            return err(pos, "this import goes beyond the package of the file");
+        }
+        parts.truncate(parts.len() - up);
+        parts.extend((!module.is_empty()).then_some(module));
+        Ok(parts.join("."))
+    }
+
+    /// Replaces the names in a module by what they stand for.
+    fn resolve(&mut self, unit: usize) -> Result<()> {
+        let body = std::mem::take(&mut self.units[unit].body);
+        let mut pieces = Vec::new();
+        let mut resolver = Resolver { loader: self, unit, scopes: Vec::new(), assigned: Vec::new() };
+        for mut stmt in body {
+            if matches!(stmt.kind, StmtKind::Import(_) | StmtKind::ImportFrom { .. }) {
+                let runs = resolver.loader.run_by(unit, &stmt)?;
+                pieces.extend(runs.into_iter().map(Piece::Run));
+                pieces.extend(resolver.copies(&stmt)?.into_iter().map(Piece::Stmt));
+                continue;
+            }
+            resolver.stmt(&mut stmt)?;
+            pieces.push(Piece::Stmt(stmt));
+        }
+        self.units[unit].resolved = pieces;
+        Ok(())
+    }
+
+    /// The modules that an import statement runs, in order.
+    fn run_by(&mut self, unit: usize, stmt: &Stmt) -> Result<Vec<usize>> {
+        let mut names = Vec::new();
+        match &stmt.kind {
+            StmtKind::Import(list) => names.extend(list.iter().map(|item| item.name.clone())),
+            StmtKind::ImportFrom { level, module, names: list } => {
+                let full = self.absolute(unit, *level, module, stmt.pos)?;
+                names.push(full.clone());
+                names.extend(list.iter().map(|item| format!("{full}.{}", item.name)));
+            }
+            _ => {}
+        }
+        let mut runs = Vec::new();
+        for name in names {
+            // A package runs before its submodules.
+            for end in name.match_indices('.').map(|(at, _)| at).chain([name.len()]) {
+                runs.extend(self.units.iter().position(|unit| !unit.name.is_empty() && unit.name == name[..end]));
+            }
+        }
+        Ok(runs)
+    }
+
+    /// Adds the statements of a module to the program, unless they are there.
+    fn place(&mut self, unit: usize, out: &mut Vec<Stmt>) {
+        if std::mem::replace(&mut self.units[unit].placed, true) {
+            return;
+        }
+        for piece in std::mem::take(&mut self.units[unit].resolved) {
+            match piece {
+                Piece::Stmt(stmt) => out.push(stmt),
+                Piece::Run(unit) => self.place(unit, out),
+            }
+        }
+    }
+}
+
+/// What a name is in a function or comprehension.
+enum Local {
+    Variable,
+    Bound(Binding),
+    /// Declared with `global`.
+    Global,
+}
+
+struct Resolver<'l, 'a> {
+    loader: &'l mut Loader<'a>,
+    unit: usize,
+    /// The functions and comprehensions around, from the outermost.
+    scopes: Vec<HashMap<String, Local>>,
+    /// For each function around, the variables of modules that it assigns.
+    assigned: Vec<Vec<String>>,
+}
+
+impl Resolver<'_, '_> {
+    /// `None` for variables of functions and for builtins, which stay as they are.
+    fn lookup(&mut self, name: &str) -> Option<Binding> {
+        for scope in self.scopes.iter().rev() {
+            match scope.get(name) {
+                Some(Local::Variable) => return None,
+                Some(Local::Bound(binding)) => return Some(binding.clone()),
+                Some(Local::Global) => break,
+                None => {}
+            }
+        }
+        if self.loader.is_global(self.unit, name) {
+            return Some(Binding::Name(self.loader.mangled(self.unit, name)));
+        }
+        if let Some(binding) = self.loader.units[self.unit].imports.get(name) {
+            return Some(binding.clone());
+        }
+        if name == "open" {
+            return Some(Binding::Name(format!("open{MODULE_MARK}_io")));
+        }
+        if self.unit != 0 {
+            self.loader.builtins.insert(name.into());
+        }
+        None
+    }
+
+    fn name(&mut self, name: &mut String, pos: Pos) -> Result<()> {
+        match self.lookup(name) {
+            Some(Binding::Name(new)) => *name = new,
+            Some(_) => return err(pos, format!("'{name}' is a module, which can only be used as in '{name}.something'")),
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// The module that an expression such as `a.b` stands for.
+    fn module(&mut self, expr: &Expr) -> Result<Option<Binding>> {
+        let binding = match &expr.kind {
+            ExprKind::Name(name) => self.lookup(name),
+            ExprKind::Attribute { object, name } => match self.module(object)? {
+                Some(Binding::Module(unit)) => Some(self.loader.member(unit, name, expr.pos)?),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(binding.filter(|binding| !matches!(binding, Binding::Name(_))))
+    }
+
+    /// The full name of `object.name` if the object is a module.
+    fn member(&mut self, object: &Expr, name: &str, pos: Pos) -> Result<Option<String>> {
+        match self.module(object)? {
+            None | Some(Binding::Name(_)) => Ok(None),
+            Some(Binding::Typing) => Ok(Some(name.into())),
+            Some(Binding::Module(unit)) if name == "__name__" => Ok(Some(format!("'{}", self.loader.units[unit].name))),
+            Some(Binding::Module(unit)) => match self.loader.member(unit, name, pos)? {
+                Binding::Name(name) => Ok(Some(name)),
+                _ => err(pos, format!("'{name}' is a module, which can only be used as in '{name}.something'")),
+            },
+        }
+    }
+
+    /// Replaces a name with dots, of a class.
+    fn dotted(&mut self, name: &mut String, pos: Pos) -> Result<()> {
+        let mut parts = name.split('.');
+        let mut expr = Expr { kind: ExprKind::Name(parts.next().expect("never empty").into()), pos };
+        let mut rest = String::new();
+        for part in parts {
+            match self.module(&expr)? {
+                Some(_) => {
+                    expr = Expr { kind: ExprKind::Attribute { object: Box::new(expr), name: part.into() }, pos };
+                }
+                None => rest.extend([".", part]),
+            }
+        }
+        self.expr(&mut expr)?;
+        if let ExprKind::Name(new) = expr.kind {
+            *name = new + &rest;
+        }
+        Ok(())
+    }
+
+    fn annotation(&mut self, annotation: &mut Annotation) {
+        let name = &mut annotation.name;
+        // Annotations can contain anything, so mistakes do not matter.
+        if !name.is_empty() && self.dotted(name, Pos::default()).is_err() {
+            name.clear();
+        }
+        annotation.args.iter_mut().for_each(|arg| self.annotation(arg));
+    }
+
+    /// The assignments that `from module import variable` consists of, and what
+    /// stays of `import asyncio`.
+    fn copies(&mut self, stmt: &Stmt) -> Result<Vec<Stmt>> {
+        let mut out = Vec::new();
+        if matches!(&stmt.kind, StmtKind::Import(names) if names.iter().any(|item| item.name == ASYNCIO)) {
+            out.push(Stmt { kind: StmtKind::ImportAsyncio, pos: stmt.pos });
+        }
+        for (name, binding, copied) in self.loader.imported(self.unit, stmt)? {
+            // The importer can also use the name for a variable of its own.
+            let (Binding::Name(from), true) = (binding, copied || self.is_variable(&name)) else { continue };
+            let mut target = name;
+            self.name(&mut target, stmt.pos)?;
+            if target != from {
+                let value = Expr { kind: ExprKind::Name(from), pos: stmt.pos };
+                out.push(Stmt { kind: StmtKind::Assign { name: target, annotation: None, value }, pos: stmt.pos });
+            }
+        }
+        Ok(out)
+    }
+
+    fn is_variable(&self, name: &str) -> bool {
+        for scope in self.scopes.iter().rev() {
+            match scope.get(name) {
+                Some(Local::Variable) => return true,
+                Some(Local::Bound(_)) => return false,
+                Some(Local::Global) => break,
+                None => {}
+            }
+        }
+        self.loader.units[self.unit].variables.contains(name)
+    }
+
+    fn block(&mut self, body: &mut Vec<Stmt>) -> Result<()> {
+        let mut out = Vec::new();
+        for mut stmt in std::mem::take(body) {
+            let pos = stmt.pos;
+            if !matches!(stmt.kind, StmtKind::Import(_) | StmtKind::ImportFrom { .. }) {
+                self.stmt(&mut stmt)?;
+                out.push(stmt);
+                continue;
+            }
+            for unit in self.loader.run_by(self.unit, &stmt)? {
+                if !self.loader.units[unit].library {
+                    self.loader.inner.push((unit, pos));
+                }
+            }
+            out.push(Stmt { kind: StmtKind::Pass, pos });
+            out.extend(self.copies(&stmt)?);
+        }
+        *body = out;
+        Ok(())
+    }
+
+    fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
+        let pos = stmt.pos;
+        match &mut stmt.kind {
+            StmtKind::Expr(e) => {
+                self.expr(e)?;
+                let is_builtin = |name: &str| name != "exit" && name != "quit" || !self.is_defined(name);
+                let called = matches!(&e.kind, ExprKind::Call { function, .. } if is_builtin(function));
+                if let (Some(args), true) = (exit_arguments(e), called) {
+                    // So that the compiler knows that nothing follows.
+                    let kind = ExprKind::Call { function: "SystemExit".into(), args, keywords: Vec::new() };
+                    self.loader.builtins.insert("SystemExit".into());
+                    stmt.kind = StmtKind::Raise { value: Some(Expr { kind, pos }), cause: None };
+                }
+            }
+            StmtKind::Return(value) => value.iter_mut().try_for_each(|e| self.expr(e))?,
+            StmtKind::Assign { name, annotation, value } => {
+                self.name(name, pos)?;
+                annotation.iter_mut().for_each(|a| self.annotation(a));
+                self.expr(value)?;
+            }
+            StmtKind::AugAssign { name, value, .. } => {
+                self.name(name, pos)?;
+                self.expr(value)?;
+            }
+            StmtKind::AssignIndex { base, index, value } | StmtKind::AugAssignIndex { base, index, value, .. } => {
+                self.expr(base)?;
+                self.expr(index)?;
+                self.expr(value)?;
+            }
+            StmtKind::AssignAttribute { object, name, annotation, value } => {
+                self.expr(value)?;
+                annotation.iter_mut().for_each(|a| self.annotation(a));
+                if let Some(name) = self.assigned_member(object, name, pos)? {
+                    let value = std::mem::replace(value, Expr { kind: ExprKind::None, pos });
+                    stmt.kind = StmtKind::Assign { name, annotation: annotation.take(), value };
+                    return Ok(());
+                }
+                self.expr(object)?;
+            }
+            StmtKind::AugAssignAttribute { object, name, op, value } => {
+                self.expr(value)?;
+                if let Some(name) = self.assigned_member(object, name, pos)? {
+                    let value = std::mem::replace(value, Expr { kind: ExprKind::None, pos });
+                    stmt.kind = StmtKind::AugAssign { name, op: *op, value };
+                    return Ok(());
+                }
+                self.expr(object)?;
+            }
+            StmtKind::If { condition, body, else_body } | StmtKind::While { condition, body, else_body } => {
+                self.expr(condition)?;
+                self.block(body)?;
+                self.block(else_body)?;
+            }
+            StmtKind::Delete(targets) => targets.iter_mut().try_for_each(|target| self.target(target))?,
+            StmtKind::Unpack { target, value } => {
+                self.expr(value)?;
+                self.target(target)?;
+            }
+            StmtKind::For { target, iterable, body, else_body } => {
+                self.expr(iterable)?;
+                self.target(target)?;
+                self.block(body)?;
+                self.block(else_body)?;
+            }
+            StmtKind::FunctionDef(def) => {
+                self.name(&mut def.name, pos)?;
+                def.decorators.iter_mut().try_for_each(|e| self.expr(e))?;
+                self.function(def)?;
+            }
+            StmtKind::ClassDef(def) => {
+                self.name(&mut def.name, pos)?;
+                self.class(def, None)?;
+            }
+            StmtKind::Raise { value, cause } => value.iter_mut().chain(cause).try_for_each(|e| self.expr(e))?,
+            StmtKind::Assert { condition, message } => {
+                self.expr(condition)?;
+                message.iter_mut().try_for_each(|e| self.expr(e))?;
+            }
+            StmtKind::Try { body, handlers, else_body, finally_body } => {
+                self.block(body)?;
+                for handler in handlers {
+                    for (class, pos) in handler.classes.iter_mut().flatten() {
+                        self.dotted(class, *pos)?;
+                    }
+                    // The name only exists inside the handler.
+                    self.scopes.push(handler.name.iter().map(|name| (name.clone(), Local::Variable)).collect());
+                    let done = self.block(&mut handler.body);
+                    self.scopes.pop();
+                    done?;
+                }
+                self.block(else_body)?;
+                self.block(finally_body)?;
+            }
+            StmtKind::With { manager, target, body } => {
+                self.expr(manager)?;
+                target.iter_mut().try_for_each(|target| self.target(target))?;
+                self.block(body)?;
+            }
+            StmtKind::Global(names) => {
+                for name in names {
+                    self.name(name, pos)?;
+                }
+            }
+            StmtKind::Import(_) | StmtKind::ImportFrom { .. } => unreachable!("handled by `block`"),
+            StmtKind::Nonlocal(_) | StmtKind::ImportAsyncio | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+        }
+        Ok(())
+    }
+
+    /// Resolves a class, except for its name. `around` are the names in the body
+    /// of the class around it.
+    fn class(&mut self, def: &mut ClassDef, around: Option<&HashSet<String>>) -> Result<()> {
+        self.scopes.push(around.into_iter().flatten().map(|name| (name.clone(), Local::Variable)).collect());
+        let mut done = def.decorators.iter_mut().try_for_each(|e| self.expr(e));
+        for (base, pos) in &mut def.bases {
+            done = done.and_then(|()| self.dotted(base, *pos));
+        }
+        self.scopes.pop();
+        done?;
+        // Methods do not see the names in the class body, but other statements
+        // of the body do.
+        let mut names = HashSet::new();
+        assigned_names(&def.body, &mut names);
+        for stmt in &def.body {
+            if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
+                names.insert(name.clone());
+            }
+        }
+        let scope = || names.iter().map(|name| (name.clone(), Local::Variable)).collect();
+        for stmt in &mut def.body {
+            match &mut stmt.kind {
+                StmtKind::FunctionDef(method) => {
+                    self.scopes.push(scope());
+                    let done = method.decorators.iter_mut().try_for_each(|e| self.expr(e));
+                    self.scopes.pop();
+                    done?;
+                    self.function(method)?;
+                }
+                StmtKind::ClassDef(inner) => self.class(inner, Some(&names))?,
+                StmtKind::Import(_) | StmtKind::ImportFrom { .. } => {
+                    return err(stmt.pos, "imports in a class body are not supported");
+                }
+                _ => {
+                    self.scopes.push(scope());
+                    let done = self.stmt(stmt);
+                    self.scopes.pop();
+                    done?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn is_defined(&self, name: &str) -> bool {
+        self.loader.is_global(self.unit, name) || self.scopes.iter().any(|scope| scope.contains_key(name))
+    }
+
+    /// Like [`Self::member`], for something that is assigned.
+    fn assigned_member(&mut self, object: &Expr, name: &str, pos: Pos) -> Result<Option<String>> {
+        if let Some(Binding::Module(unit)) = self.module(object)? {
+            let Unit { library, name: module, .. } = &self.loader.units[unit];
+            if *library {
+                return err(pos, format!("'{module}.{name}' cannot be changed"));
+            }
+        }
+        let member = self.member(object, name, pos)?;
+        if let (Some(name), Some(assigned)) = (&member, self.assigned.last_mut()) {
+            assigned.push(name.clone());
+        }
+        Ok(member)
+    }
+
+    /// Resolves the target of an assignment.
+    fn target(&mut self, target: &mut Expr) -> Result<()> {
+        let pos = target.pos;
+        match &mut target.kind {
+            ExprKind::Tuple(items) | ExprKind::Chain(items) => items.iter_mut().try_for_each(|item| self.target(item)),
+            ExprKind::Starred(inner) => self.target(inner),
+            ExprKind::Attribute { object, name } => {
+                match self.assigned_member(object, name, pos)? {
+                    Some(name) => target.kind = ExprKind::Name(name),
+                    None => self.expr(object)?,
+                }
+                Ok(())
+            }
+            _ => self.expr(target),
+        }
+    }
+
+    /// Resolves a function, except for its name and decorators.
+    fn function(&mut self, def: &mut FunctionDef) -> Result<()> {
+        for param in &mut def.params {
+            param.default.iter_mut().try_for_each(|e| self.expr(e))?;
+            param.annotation.iter_mut().for_each(|a| self.annotation(a));
+        }
+        let mut scope = HashMap::new();
+        self.imports(&def.body, &mut scope)?;
+        let mut names: HashSet<String> = def.params.iter().map(|param| param.name.clone()).collect();
+        assigned_names(&def.body, &mut names);
+        fn nested(body: &[Stmt], names: &mut HashSet<String>) {
+            for stmt in body {
+                if let StmtKind::FunctionDef(def) = &stmt.kind {
+                    names.insert(def.name.clone());
+                }
+                stmt.parts().1.into_iter().for_each(|block| nested(block, names));
+            }
+        }
+        nested(&def.body, &mut names);
+        scope.extend(names.into_iter().map(|name| (name, Local::Variable)));
+        let mut globals = HashSet::new();
+        global_names(&def.body, &mut globals);
+        scope.extend(globals.into_iter().map(|name| (name, Local::Global)));
+
+        self.scopes.push(scope);
+        self.assigned.push(Vec::new());
+        let done = self.block(&mut def.body);
+        self.scopes.pop();
+        let assigned = self.assigned.pop().expect("just pushed");
+        done?;
+        if !assigned.is_empty() {
+            let pos = def.body.first().map_or(Pos::default(), |stmt| stmt.pos);
+            def.body.insert(0, Stmt { kind: StmtKind::Global(assigned), pos });
+        }
+        Ok(())
+    }
+
+    /// Collects the names that imports in a function give.
+    fn imports(&mut self, body: &[Stmt], scope: &mut HashMap<String, Local>) -> Result<()> {
+        for stmt in body {
+            for (name, binding, copied) in self.loader.imported(self.unit, stmt)? {
+                scope.insert(name, if copied { Local::Variable } else { Local::Bound(binding) });
+            }
+            for block in stmt.parts().1 {
+                self.imports(block, scope)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn exprs(&mut self, exprs: &mut [Expr]) -> Result<()> {
+        exprs.iter_mut().try_for_each(|e| self.expr(e))
+    }
+
+    fn expr(&mut self, expr: &mut Expr) -> Result<()> {
+        let pos = expr.pos;
+        match &mut expr.kind {
+            ExprKind::Integer(_) | ExprKind::BigInteger(_) | ExprKind::Float(_) | ExprKind::Imaginary(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Bool(_) | ExprKind::None => {}
+            ExprKind::Name(name) if name == "__name__" && self.unit != 0 && !self.is_defined(name) => {
+                expr.kind = ExprKind::Str(self.loader.units[self.unit].name.clone());
+            }
+            ExprKind::Name(name) => self.name(name, pos)?,
+            ExprKind::Attribute { object, name } => match self.member(object, name, pos)? {
+                Some(name) => {
+                    expr.kind = match name.strip_prefix('\'') {
+                        Some(text) => ExprKind::Str(text.into()),
+                        None => ExprKind::Name(name),
+                    }
+                }
+                None => self.expr(object)?,
+            },
+            ExprKind::Call { function, args, keywords } => {
+                self.name(function, pos)?;
+                self.exprs(args)?;
+                let mode = args.get(1).or(keywords.iter().find(|(name, _)| name == "mode").map(|(_, mode)| mode));
+                match mode {
+                    Some(Expr { kind: ExprKind::Str(mode), .. }) if function == "open¦_io" && mode.contains('b') => {
+                        *function = "_open_binary¦_io".into();
+                    }
+                    _ => {}
+                }
+                keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
+            }
+            ExprKind::MethodCall { object, method, args, keywords } => {
+                self.exprs(args)?;
+                keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
+                match self.member(object, method, pos)? {
+                    Some(function) => {
+                        let (args, keywords) = (std::mem::take(args), std::mem::take(keywords));
+                        expr.kind = ExprKind::Call { function, args, keywords };
+                    }
+                    None => self.expr(object)?,
+                }
+            }
+            ExprKind::CallValue { callee, args, keywords } => {
+                self.expr(callee)?;
+                self.exprs(args)?;
+                keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
+            }
+            ExprKind::Named { name, value } => {
+                self.name(name, pos)?;
+                self.expr(value)?;
+            }
+            ExprKind::Unary { operand: e, .. }
+            | ExprKind::Starred(e)
+            | ExprKind::SetOf(e)
+            | ExprKind::YieldFrom(e)
+            | ExprKind::Await(e) => self.expr(e)?,
+            ExprKind::Yield(value) => value.iter_mut().try_for_each(|e| self.expr(e))?,
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Logical { left, right, .. }
+            | ExprKind::Is { left, right, .. }
+            | ExprKind::Contains { item: left, container: right, .. }
+            | ExprKind::Index { base: left, index: right } => {
+                self.expr(left)?;
+                self.expr(right)?;
+            }
+            ExprKind::Compare { first, rest } => {
+                self.expr(first)?;
+                rest.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
+            }
+            ExprKind::Conditional { condition, then_value, else_value } => {
+                self.expr(condition)?;
+                self.expr(then_value)?;
+                self.expr(else_value)?;
+            }
+            ExprKind::Lambda(def) => self.function(def)?,
+            ExprKind::List(items) | ExprKind::Tuple(items) | ExprKind::Chain(items) | ExprKind::Set(items) => self.exprs(items)?,
+            ExprKind::FString(parts) => self.format(parts)?,
+            ExprKind::Dict(items) => {
+                for (key, value) in items {
+                    self.expr(key)?;
+                    self.expr(value)?;
+                }
+            }
+            ExprKind::Generator { element, clauses } => {
+                let depth = self.scopes.len();
+                self.clauses(clauses)?;
+                self.expr(element)?;
+                self.scopes.truncate(depth);
+            }
+            ExprKind::Comprehension { element, value, clauses } => {
+                let depth = self.scopes.len();
+                self.clauses(clauses)?;
+                self.expr(element)?;
+                value.iter_mut().try_for_each(|e| self.expr(e))?;
+                self.scopes.truncate(depth);
+            }
+            ExprKind::Slice { base, lower, upper, step } => {
+                self.expr(base)?;
+                [lower, upper, step].into_iter().flatten().try_for_each(|e| self.expr(e))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Leaves the scopes of the clauses for what is evaluated inside them.
+    fn clauses(&mut self, clauses: &mut [Clause]) -> Result<()> {
+        for clause in clauses {
+            self.expr(&mut clause.iterable)?;
+            let mut names = HashSet::new();
+            target_names(&clause.target, &mut names);
+            self.scopes.push(names.into_iter().map(|name| (name, Local::Variable)).collect());
+            self.exprs(&mut clause.conditions)?;
+        }
+        Ok(())
+    }
+
+    fn format(&mut self, parts: &mut [FStringPart]) -> Result<()> {
+        for part in parts {
+            if let FStringPart::Value { value, spec, .. } = part {
+                self.expr(value)?;
+                self.format(spec)?;
+            }
+        }
+        Ok(())
+    }
+}
