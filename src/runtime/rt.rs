@@ -1767,7 +1767,8 @@ pub unsafe extern "C" fn py_list_equal(a: *const PyList, b: *const PyList) -> u8
 
 unsafe fn lists_equal(a: *const PyList, b: *const PyList) -> bool {
     let (x, y) = (items(a), items(b));
-    x.len() == y.len() && x.iter().zip(y).all(|(x, y)| kinds_equal((*a).kind, *x, (*b).kind, *y))
+    // The same items are equal in Python, even those that are NaN.
+    a == b || x.len() == y.len() && x.iter().zip(y).all(|(x, y)| kinds_equal((*a).kind, *x, (*b).kind, *y))
 }
 
 #[no_mangle]

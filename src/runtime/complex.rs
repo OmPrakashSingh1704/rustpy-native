@@ -83,13 +83,13 @@ fn complex_power(a: Complex, b: Complex) -> Option<Complex> {
         return if b.1 != 0.0 || b.0 < 0.0 { None } else { Some((0.0, 0.0)) };
     }
     let size = a.0.hypot(a.1);
-    let angle = a.1.atan2(a.0);
-    let (mut len, mut phase) = (size.powf(b.0), angle * b.0);
+    let angle = py_math_atan2(a.1, a.0, 0);
+    let (mut len, mut phase) = (pow(size, b.0), angle * b.0);
     if b.1 != 0.0 {
-        len *= (-angle * b.1).exp();
-        phase += b.1 * size.ln();
+        len *= system_exp(-angle * b.1);
+        phase += b.1 * system_ln(size);
     }
-    Some((len * phase.cos(), len * phase.sin()))
+    Some((len * system_cos(phase), len * system_sin(phase)))
 }
 
 #[no_mangle]

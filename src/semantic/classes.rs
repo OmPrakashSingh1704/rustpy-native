@@ -1905,6 +1905,7 @@ impl<'a> Analyzer<'a> {
             }
             // Until its decorators are typed, the name of a class says nothing.
             if !self.strict && self.classes.iter().any(|class| class.def.name == *name) {
+                classes.extend(self.classes.iter().map(|class| class.info.0.id));
                 continue;
             }
             let Some(result) = is_builtin(object.ty.some(), name) else {

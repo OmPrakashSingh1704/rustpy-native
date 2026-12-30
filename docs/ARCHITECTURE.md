@@ -78,6 +78,10 @@ a call of `__math_sin(x)` there runs `py_math_sin`. To add one, list it in `NATI
 `src/runtime/mod.rs`. Errors inside a library module are reported at the line of the
 program that called it.
 
+`src/library/_builtins.py` has functions for uses of builtins and operators that are easier
+to write in Python: `sum(items, start)`, `x in range(...)` and `a ** -b`. `replace_builtin`
+in `src/modules.rs` puts calls of them into the program.
+
 ## Generators
 
 A generator function becomes two: one that makes the generator object, and one that runs

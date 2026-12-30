@@ -52,9 +52,9 @@ fn math_result(result: f64, finite: bool, any_nan: bool, can_overflow: bool, lin
 }
 
 macro_rules! math_functions {
-    ($($name:ident $system:literal $function:expr, $can_overflow:literal;)*) => {$(
-        #[no_mangle]
-        pub extern "C" fn $name(x: f64, line: i64) -> f64 {
+    ($($name:ident $plain:ident $system:literal $function:expr, $can_overflow:literal;)*) => {$(
+        #[allow(dead_code)]
+        fn $plain(x: f64) -> f64 {
             type Function = extern "C" fn(f64) -> f64;
             static FOUND: std::sync::OnceLock<Option<Function>> = std::sync::OnceLock::new();
             // A null address becomes `None`.
@@ -62,33 +62,37 @@ macro_rules! math_functions {
                 std::mem::transmute::<*mut std::ffi::c_void, Option<Function>>(system_function($system))
             });
             let function: fn(f64) -> f64 = $function;
-            let result = found.map_or_else(|| function(x), |found| found(x));
-            math_result(result, x.is_finite(), x.is_nan(), $can_overflow, line)
+            found.map_or_else(|| function(x), |found| found(x))
+        }
+
+        #[no_mangle]
+        pub extern "C" fn $name(x: f64, line: i64) -> f64 {
+            math_result($plain(x), x.is_finite(), x.is_nan(), $can_overflow, line)
         }
     )*};
 }
 
 math_functions! {
-    py_math_acos c"acos" f64::acos, false;
-    py_math_acosh c"acosh" f64::acosh, false;
-    py_math_asin c"asin" f64::asin, false;
-    py_math_asinh c"asinh" f64::asinh, false;
-    py_math_atan c"atan" f64::atan, false;
-    py_math_atanh c"atanh" f64::atanh, false;
-    py_math_cbrt c"cbrt" f64::cbrt, false;
-    py_math_cos c"cos" f64::cos, false;
-    py_math_cosh c"cosh" f64::cosh, true;
-    py_math_exp c"exp" f64::exp, true;
-    py_math_exp2 c"exp2" f64::exp2, true;
-    py_math_expm1 c"expm1" f64::exp_m1, true;
-    py_math_log c"log" f64::ln, false;
-    py_math_log10 c"log10" f64::log10, false;
-    py_math_log1p c"log1p" f64::ln_1p, false;
-    py_math_log2 c"log2" f64::log2, false;
-    py_math_sin c"sin" f64::sin, false;
-    py_math_sinh c"sinh" f64::sinh, true;
-    py_math_tan c"tan" f64::tan, false;
-    py_math_tanh c"tanh" f64::tanh, false;
+    py_math_acos system_acos c"acos" f64::acos, false;
+    py_math_acosh system_acosh c"acosh" f64::acosh, false;
+    py_math_asin system_asin c"asin" f64::asin, false;
+    py_math_asinh system_asinh c"asinh" f64::asinh, false;
+    py_math_atan system_atan c"atan" f64::atan, false;
+    py_math_atanh system_atanh c"atanh" f64::atanh, false;
+    py_math_cbrt system_cbrt c"cbrt" f64::cbrt, false;
+    py_math_cos system_cos c"cos" f64::cos, false;
+    py_math_cosh system_cosh c"cosh" f64::cosh, true;
+    py_math_exp system_exp c"exp" f64::exp, true;
+    py_math_exp2 system_exp2 c"exp2" f64::exp2, true;
+    py_math_expm1 system_exp_m1 c"expm1" f64::exp_m1, true;
+    py_math_log system_ln c"log" f64::ln, false;
+    py_math_log10 system_log10 c"log10" f64::log10, false;
+    py_math_log1p system_ln_1p c"log1p" f64::ln_1p, false;
+    py_math_log2 system_log2 c"log2" f64::log2, false;
+    py_math_sin system_sin c"sin" f64::sin, false;
+    py_math_sinh system_sinh c"sinh" f64::sinh, true;
+    py_math_tan system_tan c"tan" f64::tan, false;
+    py_math_tanh system_tanh c"tanh" f64::tanh, false;
 }
 
 #[no_mangle]

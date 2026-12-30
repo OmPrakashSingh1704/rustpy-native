@@ -3192,7 +3192,15 @@ impl<'a> Analyzer<'a> {
         if typed.iter().any(|arg| arg.ty.is_mixed()) && !matches!(name, "str" | "repr" | "hash" | "bool" | "format" | "input") {
             return self.mixed_builtin(cx, name, args, typed, keywords, pos);
         }
-        if name == "complex" && keywords.is_empty() {
+        if name == "complex" {
+            for (name, value) in keywords {
+                match (name.as_str(), typed.len()) {
+                    ("real", 0) | ("imag", 1) => {}
+                    ("imag", 0) => typed.push(Expr { kind: ExprKind::Int(0), ty: Type::Int, pos }),
+                    _ => return err(value.pos, format!("complex() does not accept '{name}' here")),
+                }
+                typed.push(self.expr(cx, value)?);
+            }
             return self.complex_call(typed, pos);
         }
         if name == "range" {

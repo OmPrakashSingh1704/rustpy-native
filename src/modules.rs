@@ -17,7 +17,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const LIBRARY: &[(&str, &str)] = &[
+    ("_builtins", include_str!("library/_builtins.py")),
     ("_io", include_str!("library/_io.py")),
+    ("cmath", include_str!("library/cmath.py")),
     ("io", include_str!("library/io.py")),
     ("math", include_str!("library/math.py")),
     ("os", include_str!("library/os.py")),
@@ -28,7 +30,7 @@ const LIBRARY: &[(&str, &str)] = &[
 ];
 
 /// Python finds these before files next to the program.
-const BUILT_IN: &[&str] = &["_io", "math", "sys", "time"];
+const BUILT_IN: &[&str] = &["_builtins", "_io", "cmath", "math", "sys", "time"];
 
 /// Modules that only say something to other tools. Their names stay as they are.
 const TYPING: &[&str] = &["typing", "__future__"];
@@ -236,6 +238,13 @@ impl Loader<'_> {
         });
         if tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == "open")) {
             self.find("_io", Pos::default())?;
+        }
+        let is_replaced = |token: &TokenKind| match token {
+            TokenKind::Identifier(name) => name == "sum" || name == "range",
+            token => matches!(token, TokenKind::DoubleStar),
+        };
+        if self.units[unit].name != "_builtins" && tokens.iter().any(|token| is_replaced(&token.kind)) {
+            self.find("_builtins", Pos::default())?;
         }
         let imports = self.load_imports(unit, &body)?;
         // What a module assigns itself is a variable, also if it is imported too.
@@ -913,7 +922,69 @@ impl Resolver<'_, '_> {
         exprs.iter_mut().try_for_each(|e| self.expr(e))
     }
 
+    /// Replaces uses of builtins and operators that are written in Python, see
+    /// `src/library/_builtins.py`.
+    fn replace_builtin(&self, expr: &mut Expr) {
+        if self.loader.units[self.unit].name == "_builtins" {
+            return;
+        }
+        let pos = expr.pos;
+        let is_builtin = |function: &str, name: &str| {
+            function == name && !self.is_defined(name) && !self.loader.units[self.unit].imports.contains_key(name)
+        };
+        let call = |name: &str, args| {
+            ExprKind::Call { function: format!("{name}{MODULE_MARK}_builtins"), args, keywords: Vec::new() }
+        };
+        let is_plain = |args: &[Expr]| !args.iter().any(|arg| matches!(arg.kind, ExprKind::Starred(_)));
+        match &mut expr.kind {
+            ExprKind::Call { function, args, keywords } if is_builtin(function, "sum") && is_plain(args) => {
+                let start = match (&args[..], &mut keywords[..]) {
+                    ([_, _], []) => args.pop(),
+                    ([_], [(name, _)]) if name == "start" => keywords.pop().map(|(_, start)| start),
+                    _ => None,
+                };
+                if let Some(start) = start {
+                    let items = args.remove(0);
+                    expr.kind = match &start.kind {
+                        ExprKind::List(new) if new.is_empty() => call("_join", vec![items]),
+                        _ => call("_sum", vec![items, start]),
+                    };
+                }
+            }
+            ExprKind::Contains { item, container, negated } => {
+                let ExprKind::Call { function, args, keywords } = &mut container.kind else { return };
+                if !is_builtin(function, "range") || !keywords.is_empty() || !is_plain(args) || !(1..=3).contains(&args.len()) {
+                    return;
+                }
+                let number = |n| Expr { kind: ExprKind::Integer(n), pos };
+                let mut bounds = std::mem::take(args);
+                if bounds.len() == 1 {
+                    bounds.insert(0, number(0));
+                }
+                if bounds.len() == 2 {
+                    bounds.push(number(1));
+                }
+                bounds.insert(0, std::mem::replace(&mut **item, number(0)));
+                let found = call("_in_range", bounds);
+                expr.kind = match negated {
+                    true => ExprKind::Unary { op: UnaryOp::Not, operand: Box::new(Expr { kind: found, pos }) },
+                    false => found,
+                };
+            }
+            ExprKind::Binary { left, op: BinaryOp::Pow, right } => {
+                let is_number = |e: &Expr| matches!(e.kind, ExprKind::Integer(_) | ExprKind::BigInteger(_) | ExprKind::Float(_));
+                if matches!(&right.kind, ExprKind::Unary { op: UnaryOp::Neg, operand } if !is_number(operand)) {
+                    let none = || Expr { kind: ExprKind::None, pos };
+                    let args = vec![std::mem::replace(&mut **left, none()), std::mem::replace(&mut **right, none())];
+                    expr.kind = call("_power", args);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn expr(&mut self, expr: &mut Expr) -> Result<()> {
+        self.replace_builtin(expr);
         let pos = expr.pos;
         match &mut expr.kind {
             ExprKind::Integer(_) | ExprKind::BigInteger(_) | ExprKind::Float(_) | ExprKind::Imaginary(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Bool(_) | ExprKind::None => {}

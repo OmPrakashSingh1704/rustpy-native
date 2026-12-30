@@ -140,7 +140,7 @@ number that needs more than 63 bits switches to a larger form by itself.
   `__float__`, `__abs__`, `__round__`, `__divmod__`, `__neg__`, `__pos__`,
   `__invert__`, and `+ - * / // % ** @ & | ^ << >>` with their reflected and
   in-place forms
-- modules: `import` of your own files and packages, and parts of `math`, `random`,
+- modules: `import` of your own files and packages, and parts of `math`, `cmath`, `random`,
   `sys`, `time`, `os` and `os.path`
 - text and binary files: `open`, `with`, `for line in f`, `read`, `readline`, `write`, `seek` and others
 - `print` (with `sep`, `end`, `file`, `flush`), `int`, `float`, `str`, `bool`, `abs`, `len`, `list`,

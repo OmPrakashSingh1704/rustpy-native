@@ -125,8 +125,10 @@ pub(super) fn known(condition: &Expr) -> Option<bool> {
             Type::Tuple(items) => Some(!items.is_empty()),
             _ => None,
         },
-        ExprKind::IsInstance { object, otherwise, .. } if is_loaded(object) => {
+        ExprKind::IsInstance { object, classes, otherwise } if is_loaded(object) => {
             match object.ty {
+                // An object is never an integer, for example.
+                Type::Class(_) if classes.is_empty() && !*otherwise => Some(false),
                 Type::Class(_) | Type::Unknown => None,
                 Type::Optional(_) if *otherwise => None,
                 _ => Some(*otherwise),
