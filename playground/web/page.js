@@ -155,3 +155,14 @@ function shared() {
   } catch { /* Not a link of ours. */ }
 }
 load(...((location.hash && shared()) || [EXAMPLES[0].source, EXAMPLES[0].big]));
+
+$("speed-about").textContent = `Not measured in your browser: these are the best of ${SPEED.rounds} runs of each program on ${SPEED.system}, with CPython ${SPEED.python}. The times include starting the program.`;
+const longest = Math.max(...SPEED.results.map((r) => r.python));
+for (const { name, about, python, native } of SPEED.results) {
+  const row = $("speed-rows").insertRow();
+  const bar = (kind, label, time) => `<div class="${kind}" style="width:${(time / longest) * 100}%" title="${label}: ${time} ms"></div>`;
+  row.innerHTML = `<th scope="row">${name}<small>${about}</small></th>
+    <td class="bars">${bar("native", "rustpy", native)}${bar("python", "CPython", python)}</td>
+    <td class="number">${python} ms</td><td class="number">${native} ms</td>
+    <td class="number"><strong>${(python / native).toFixed(1)}x</strong></td>`;
+}

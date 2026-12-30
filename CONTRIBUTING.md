@@ -31,6 +31,9 @@ what CPython prints for them, so they are part of the source. To add a program:
    `python tests/programs/NAME.py > tests/programs/NAME.out`
 3. Add `NAME` to the list `programs!` in `tests/compiler.rs`.
 
+The files come from CPython on Windows. `python tests/compare.py` compares with the CPython
+of your own system, whose math library may round differently.
+
 Never edit an `.out` file to match what the compiler prints. Compile-time errors and
 messages that stop a program are tested in `tests/compiler.rs` itself.
 

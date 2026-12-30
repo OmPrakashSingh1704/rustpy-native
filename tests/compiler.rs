@@ -35,6 +35,28 @@ fn run_files(sources: &mut Sources, input: &str, check: bool) -> (String, String
     )
 }
 
+/// The `.out` files come from Windows. CPython itself prints something else on other
+/// systems in two cases: their math libraries round the last digit differently, and
+/// errors of files have another name. `tests/compare.py` compares with the CPython of
+/// the system, without these exceptions.
+fn is_expected(found: &str, expected: &str) -> bool {
+    if found == expected || cfg!(windows) {
+        return found == expected;
+    }
+    let expected = expected.replace("[WinError ", "[Errno ");
+    let split = |text: &str| -> Vec<String> {
+        let end = |c: char| c.is_whitespace() || "()[]{},:|".contains(c);
+        text.split_inclusive(end).map(str::to_string).collect()
+    };
+    let (found, expected) = (split(found), split(&expected));
+    let is_close = |a: &str, b: &str| {
+        let number = |text: &str| text.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<f64>().ok();
+        let has_all_digits = a.contains('.') && a.trim_start_matches(['-', '0', '.']).len() >= 15;
+        matches!((number(a), number(b)), (Some(a), Some(b)) if has_all_digits && (a - b).abs() <= 1e-15 * b.abs())
+    };
+    found.len() == expected.len() && found.iter().zip(&expected).all(|(a, b)| a == b || is_close(a, b))
+}
+
 macro_rules! programs {
     ($($name:ident),*) => {$(
         #[test]
@@ -43,7 +65,10 @@ macro_rules! programs {
             let expected = include_str!(concat!("programs/", stringify!($name), ".out")).replace("\r\n", "\n");
             for check in [true, false] {
                 let (stdout, stderr, code) = run(source, check);
-                assert_eq!((stdout, stderr.as_str(), code), (expected.clone(), "", 0), "check: {check}");
+                assert_eq!((stderr.as_str(), code), ("", 0), "check: {check}");
+                if !is_expected(&stdout, &expected) {
+                    assert_eq!(stdout, expected, "check: {check}");
+                }
             }
         }
     )*};

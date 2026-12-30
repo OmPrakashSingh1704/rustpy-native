@@ -24,3 +24,9 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
+      # The expected output of the tests comes from one system. This compares with
+      # the CPython of each.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python tests/compare.py

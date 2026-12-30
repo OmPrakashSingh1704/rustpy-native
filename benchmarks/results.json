@@ -1,0 +1,61 @@
+{
+ "python": "3.13.1",
+ "system": "Windows 11 with an Intel Core i5-1335U",
+ "rounds": 7,
+ "results": [
+  {
+   "name": "methods",
+   "about": "calling a method 3 million times",
+   "python": 459,
+   "native": 18
+  },
+  {
+   "name": "mandelbrot",
+   "about": "arithmetic with floats",
+   "python": 460,
+   "native": 20
+  },
+  {
+   "name": "sorting",
+   "about": "a list of a million numbers",
+   "python": 458,
+   "native": 26
+  },
+  {
+   "name": "fib",
+   "about": "recursive calls",
+   "python": 243,
+   "native": 17
+  },
+  {
+   "name": "matmul",
+   "about": "nested lists of floats",
+   "python": 172,
+   "native": 13
+  },
+  {
+   "name": "sieve",
+   "about": "a list of 2 million flags",
+   "python": 163,
+   "native": 24
+  },
+  {
+   "name": "dict_count",
+   "about": "a dict with numbers as keys",
+   "python": 373,
+   "native": 56
+  },
+  {
+   "name": "tree",
+   "about": "a binary tree of objects",
+   "python": 151,
+   "native": 43
+  },
+  {
+   "name": "word_count",
+   "about": "splitting text, a dict of words",
+   "python": 109,
+   "native": 83
+  }
+ ]
+}
