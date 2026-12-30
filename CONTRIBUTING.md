@@ -21,6 +21,8 @@ cargo test --test compiler generators    # one of them
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) says what is where. `cargo run -- emit ir FILE.py`
 is the quickest way to see what a change does.
 
+If you change the runtime or the IR, run `python playground/build.py` too, which tests the demo page.
+
 ## Tests
 
 `tests/programs/*.py` are compiled and run, with and without `--check`. The `.out` files hold

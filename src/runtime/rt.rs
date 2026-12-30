@@ -5,7 +5,7 @@
 // signatures must match the table in `mod.rs`.
 
 use std::cmp::Ordering;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::sync::Mutex;
 
 extern "C" {
@@ -20,30 +20,32 @@ const STACK_RESERVE: usize = 1 << 20;
 
 /// Runs the program. Called by the `main` that the driver generates.
 pub fn start() -> ! {
-    let program = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(|| {
-        let marker = 0u8;
-        let top = &marker as *const u8 as usize;
-        unsafe { py_main(top - STACK_SIZE + STACK_RESERVE) };
-        let mut code = 0;
-        unsafe {
-            let raised = py_take_raised();
-            if !raised.is_null() {
-                code = report(raised);
-                py_object_release(raised);
-            }
-        }
-        unsafe {
-            release_postponed();
-            #[cfg(rustpy_check)]
-            collect_circles();
-        }
-        close_files();
-        check_leaks();
-        code
-    });
+    let program = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(run_program);
     let code = program.expect("cannot start the main thread").join().unwrap_or(101);
     flush();
-    std::process::exit(code);
+    system::exit(code);
+}
+
+/// Returns the exit code.
+fn run_program() -> i32 {
+    let marker = 0u8;
+    let top = &marker as *const u8 as usize;
+    let mut code = 0;
+    unsafe {
+        // Programs in a browser count their calls instead.
+        py_main(top.wrapping_sub(STACK_SIZE - STACK_RESERVE));
+        let raised = py_take_raised();
+        if !raised.is_null() {
+            code = report(raised);
+            py_object_release(raised);
+        }
+        release_postponed();
+        #[cfg(rustpy_check)]
+        collect_circles();
+    }
+    close_files();
+    check_leaks();
+    code
 }
 
 // ---- Output ----
@@ -52,10 +54,9 @@ static OUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 fn flush() {
     let mut out = OUT.lock().unwrap();
-    let mut stdout = std::io::stdout().lock();
-    if stdout.write_all(&out).and_then(|_| stdout.flush()).is_err() {
+    if system::print(&out).is_err() {
         // Nobody is reading any more, for example after `| head`.
-        std::process::exit(1);
+        system::exit(1);
     }
     out.clear();
 }
@@ -66,7 +67,7 @@ fn write(text: &str) {
     out.extend_from_slice(text.as_bytes());
     let full = out.len() >= 1 << 16;
     drop(out);
-    if full || (text.contains('\n') && *TERMINAL.get_or_init(|| std::io::stdout().is_terminal())) {
+    if full || (text.contains('\n') && *TERMINAL.get_or_init(|| system::is_terminal())) {
         flush();
     }
 }
@@ -75,8 +76,8 @@ fn write(text: &str) {
 fn fatal(message: &str) -> ! {
     close_files();
     flush();
-    eprintln!("{message}");
-    std::process::exit(1);
+    system::print_error(&format!("{message}\n"));
+    system::exit(1);
 }
 
 // ---- Errors ----
@@ -150,7 +151,7 @@ fn catch<T>(run: impl FnOnce() -> T) -> Result<T, Raised> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|payload| match payload.downcast::<Raised>() {
         Ok(raised) => *raised,
         // A bug in the runtime, which has already been reported.
-        Err(_) => std::process::exit(101),
+        Err(_) => system::exit(101),
     })
 }
 
@@ -252,7 +253,7 @@ pub unsafe extern "C" fn py_raise(exception: *mut PyObject, line: i64) {
     if !*CATCHING.0.get() {
         let code = report(exception);
         close_files();
-        std::process::exit(code);
+        system::exit(code);
     }
     py_raised = exception;
 }
@@ -287,7 +288,7 @@ unsafe fn report(exception: *mut PyObject) -> i32 {
             "()" | "(None)" => 0,
             _ => args[1..args.len() - 1].parse::<i64>().map_or_else(
                 |_| {
-                    eprintln!("{message}");
+                    system::print_error(&format!("{message}\n"));
                     1
                 },
                 |code| code as i32,
@@ -296,7 +297,7 @@ unsafe fn report(exception: *mut PyObject) -> i32 {
     }
     let separator = if message.is_empty() { "" } else { ": " };
     let line = *attributes(exception).add(LINE) as i64;
-    eprintln!("{}", located(line, &format!("{}{separator}{message}", qualified_name(exception))));
+    system::print_error(&format!("{}\n", located(line, &format!("{}{separator}{message}", qualified_name(exception)))));
     1
 }
 
@@ -2215,6 +2216,9 @@ pub struct PyTuple {
     len: usize,
     /// The kinds of the items, one byte each. They are never freed.
     kinds: *const u8,
+    /// Compiled code expects the items at the same place everywhere.
+    #[cfg(target_pointer_width = "32")]
+    gap: u64,
 }
 
 fn tuple_size(len: usize) -> usize {
@@ -2241,7 +2245,13 @@ unsafe fn new_tuple(kinds: *const u8, len: i64) -> *mut PyTuple {
     #[cfg(rustpy_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tuple = heap::allocate_block(tuple_size(len as usize)) as *mut PyTuple;
-    tuple.write(PyTuple { refs: 1, len: len as usize, kinds });
+    tuple.write(PyTuple {
+        refs: 1,
+        len: len as usize,
+        kinds,
+        #[cfg(target_pointer_width = "32")]
+        gap: 0,
+    });
     tuple
 }
 
@@ -5043,31 +5053,15 @@ pub extern "C" fn py_float_mod(a: f64, b: f64, line: i64) -> f64 {
     div_mod(a, b).1
 }
 
-/// The `pow` of the GNU toolchain for Windows can be off in the last digits, so
-/// call the one in the system's C runtime, which is also what CPython uses.
-#[cfg(all(windows, target_env = "gnu"))]
+/// The `pow` of the system, see `system_function`.
 fn pow(a: f64, b: f64) -> f64 {
-    use std::ffi::{c_char, c_void};
-    extern "system" {
-        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
-        fn GetProcAddress(library: *mut c_void, name: *const c_char) -> *mut c_void;
-    }
     type Pow = extern "C" fn(f64, f64) -> f64;
     static POW: std::sync::OnceLock<Option<Pow>> = std::sync::OnceLock::new();
     let function = POW.get_or_init(|| unsafe {
-        let library = LoadLibraryA(c"ucrtbase.dll".as_ptr());
-        if library.is_null() {
-            return None;
-        }
         // A null address becomes `None`.
-        std::mem::transmute::<*mut c_void, Option<Pow>>(GetProcAddress(library, c"pow".as_ptr()))
+        std::mem::transmute::<*mut std::ffi::c_void, Option<Pow>>(system_function(c"pow"))
     });
     function.map_or_else(|| a.powf(b), |pow| pow(a, b))
-}
-
-#[cfg(not(all(windows, target_env = "gnu")))]
-fn pow(a: f64, b: f64) -> f64 {
-    a.powf(b)
 }
 
 #[no_mangle]
@@ -5160,6 +5154,8 @@ pub struct PyGenerator {
     /// Runs the body from where it stopped. Returns whether it yielded a value.
     /// Otherwise it has ended, by itself or with an exception.
     resume: unsafe extern "C" fn(*mut PyGenerator) -> u8,
+    #[cfg(target_pointer_width = "32")]
+    gap: u64,
     /// Where the body goes on: 0 at the start, or the number of a `yield`.
     state: i64,
     /// The latest value yielded, or the one returned. The generator owns it
@@ -5201,6 +5197,8 @@ pub unsafe extern "C" fn py_generator_new(
         refs: 1,
         len: places as usize,
         resume,
+        #[cfg(target_pointer_width = "32")]
+        gap: 0,
         state: 0,
         value: 0,
         has_value: 0,
@@ -5341,7 +5339,7 @@ unsafe fn aside(what: impl Fn() -> String, run: impl FnOnce()) {
     let raised = py_take_raised();
     if !raised.is_null() {
         flush();
-        eprintln!("Exception ignored in: {}", what());
+        system::print_error(&format!("Exception ignored in: {}\n", what()));
         report(raised);
         py_object_release(raised);
     }
@@ -5567,7 +5565,7 @@ enum Event {
 struct EventLoop {
     ready: std::collections::VecDeque<Event>,
     /// When to wake up which `sleep`, in order.
-    timers: Vec<(std::time::Instant, *mut PyTask)>,
+    timers: Vec<(system::Instant, *mut PyTask)>,
     /// The task whose coroutine runs right now. The queue has given it up, so
     /// `run` owns it.
     current: *mut PyTask,
@@ -5622,7 +5620,7 @@ pub unsafe extern "C" fn py_task_release(this: *mut PyTask) {
     }
     if !(*this).exception.is_null() && !(*this).retrieved && matches!((*this).work, Work::Coroutine(_)) {
         flush();
-        eprintln!("Task exception was never retrieved");
+        system::print_error("Task exception was never retrieved\n");
         aside(|| "a task".to_string(), || {
             report((*this).exception);
         });
@@ -5709,7 +5707,7 @@ pub unsafe extern "C" fn py_task_await(_outer: *mut PyGenerator, this: *mut PyTa
                 return 1;
             }
             let seconds = std::time::Duration::from_secs_f64(seconds.min(1e9));
-            let when = std::time::Instant::now() + seconds;
+            let when = system::Instant::now() + seconds;
             let at = events.timers.partition_point(|(other, _)| *other <= when);
             events.timers.insert(at, (when, retain_task(this)));
         }
@@ -5838,13 +5836,13 @@ pub unsafe extern "C" fn py_async_run(coroutine: *mut PyGenerator, line: i64) ->
                 raise::<()>(line, "RuntimeError: all tasks are waiting for each other");
                 break;
             };
-            let now = std::time::Instant::now();
+            let now = system::Instant::now();
             if *when > now {
                 flush();
-                std::thread::sleep(*when - now);
+                system::sleep(*when - now);
             }
         }
-        let now = std::time::Instant::now();
+        let now = system::Instant::now();
         let due = events().timers.partition_point(|(when, _)| *when <= now);
         for (_, task) in events().timers.drain(..due).collect::<Vec<_>>() {
             events().ready.push_back(Event::Awake(task));

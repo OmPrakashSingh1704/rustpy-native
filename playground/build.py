@@ -1,7 +1,7 @@
 """Builds the demo page: python playground/build.py [FOLDER]
 
-Needs the target wasm32-unknown-unknown and Node.js, which checks that the compiler
-works as WebAssembly. Writes the page to `site`, or to FOLDER.
+Needs the target wasm32-unknown-unknown, the component rust-src, and Node.js, which
+runs the examples and tests as the page does. Writes the page to `site`, or to FOLDER.
 """
 import json
 import os
@@ -23,20 +23,28 @@ def run(*command, **options):
 
 run("cargo", "build", "--release")
 run("cargo", "build", "--release", "-p", "rustpy-playground", "--target", "wasm32-unknown-unknown")
+# The runtime passes on errors by unwinding, for which WebAssembly needs a standard
+# library that was compiled for it. That is an unstable feature of cargo. The older kind
+# of exceptions also works in browsers from before 2025.
+unwinding = {**os.environ, "RUSTC_BOOTSTRAP": "1", "RUSTFLAGS": "-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=true"}
+run("cargo", "build", "--release", "-Zbuild-std=std,panic_unwind", "-p", "rustpy-playground-runtime",
+    "--target", "wasm32-unknown-unknown", env=unwinding)
 
-examples = []
+examples, expected = [], {}
 for name in ORDER:
     path = root / "examples" / f"{name}.py"
     result = run("cargo", "run", "--release", "--quiet", "--", "run", str(path), capture_output=True)
-    output = result.stdout.decode("utf-8").replace("\r\n", "\n")
-    examples.append({"name": name.replace("_", " "), "source": path.read_text("utf-8"), "output": output})
+    expected[name.replace("_", " ")] = result.stdout.decode("utf-8").replace("\r\n", "\n")
+    examples.append({"name": name.replace("_", " "), "source": path.read_text("utf-8")})
 wrong = 'total = 0\nfor n in [1, 2, 3]:\n    total += n\n\n# A variable keeps one type. This is found before the program runs:\ntotal = "six"\nprint(total)\n'
-examples.append({"name": "a type error", "source": wrong, "output": ""})
+examples.append({"name": "a type error", "source": wrong})
 
 shutil.copytree(here / "web", site, dirs_exist_ok=True)
-shutil.copy(target / "wasm32-unknown-unknown" / "release" / "rustpy_playground.wasm", site / "rustpy.wasm")
+built = target / "wasm32-unknown-unknown" / "release"
+shutil.copy(built / "rustpy_playground.wasm", site / "rustpy.wasm")
+shutil.copy(built / "rustpy_playground_runtime.wasm", site / "runtime.wasm")
 (site / "examples.js").write_text(f"const EXAMPLES = {json.dumps(examples, indent=1)};\n", "utf-8", newline="\n")
 speed = json.loads((root / "benchmarks" / "results.json").read_text("utf-8"))
 (site / "speed.js").write_text(f"const SPEED = {json.dumps(speed, indent=1)};\n", "utf-8", newline="\n")
-run("node", str(here / "check.mjs"), str(site))
+run("node", str(here / "check.mjs"), str(site), input=json.dumps(expected).encode())
 print(f"The page is in {site}")

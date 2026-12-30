@@ -94,7 +94,23 @@ error ends them.
 
 ## The demo page
 
-`playground` compiles the compiler itself to WebAssembly. Everything up to machine code
-works there; linking does not, so the page shows output that was recorded when it was
-built. `python playground/build.py` builds it, and `.github/workflows/pages.yml`
-publishes it. It needs the target `wasm32-unknown-unknown` and Node.js.
+The page in `playground` compiles and runs programs in the browser. It has two parts, both
+compiled to WebAssembly:
+
+- `playground/src` is the compiler. A browser cannot run the machine code that Cranelift
+  makes, so `playground/src/wasm.rs` translates the IR to WebAssembly instead. The page shows
+  Cranelift's code all the same.
+- `playground/runtime` is the runtime, from the same files as in executables. What it needs
+  from the operating system is in `src/runtime/system.rs`, and comes from the page.
+
+Pointers have 32 bits in WebAssembly, so the places of fields differ; the runtime checks that
+they are where the code generator expects them. `playground/web/run.js` joins a program and the
+runtime, which share one memory. A worker runs it, and the page ends the worker to stop it.
+
+Differences to executables: there are no files, the last digits of some functions of `math` can
+differ, and recursion cannot go as deep.
+
+`python playground/build.py` builds the page and runs the examples and most test programs in it.
+It needs Node.js, the target `wasm32-unknown-unknown` and the component `rust-src`.
+`.github/workflows/pages.yml` publishes the page. A new instruction in the IR needs code in both
+`src/codegen` and `playground/src/wasm.rs`.

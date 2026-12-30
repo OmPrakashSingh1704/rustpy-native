@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rustpy playground: from Python to machine code</title>
-<meta name="description" content="Type Python and see every stage of an ahead-of-time compiler, down to x86-64 machine code. Runs in your browser.">
+<meta name="description" content="Type Python, run it, and see every stage of an ahead-of-time compiler, down to machine code. Runs in your browser.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23b4410e'/><path d='M4 5l3 3-3 3M8.5 11.5H12' stroke='white' stroke-width='1.6' fill='none'/></svg>">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -13,17 +13,18 @@
 <header>
   <div>
     <h1>rustpy</h1>
-    <p>A compiler from a subset of Python to native programs, written in Rust. Edit the
-    program and see each stage. The compiler itself runs in this page.</p>
+    <p>A compiler from a subset of Python to machine code, written in Rust. Edit the program,
+    run it, and see each stage. Everything happens in your browser.</p>
   </div>
   <nav>
     <a href="https://github.com/OmPrakashSingh1704/rustpy-native">Source on GitHub</a>
     <a href="https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation">What is not supported</a>
     <a href="#speed">Speed</a>
-    <a href="https://codespaces.new/OmPrakashSingh1704/rustpy-native">Run programs in a Codespace</a>
+    <a href="https://codespaces.new/OmPrakashSingh1704/rustpy-native">Open a Codespace</a>
   </nav>
 </header>
 <main>
+  <div class="column">
   <section class="pane" aria-label="Program">
     <div class="bar">
       <label>Example <select id="examples"></select></label>
@@ -32,16 +33,26 @@
     </div>
     <div class="editor">
       <pre id="gutter" aria-hidden="true"></pre>
-      <textarea id="source" aria-label="Python program" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+      <textarea id="source" aria-label="Python program. Tab indents; press Escape first to leave with Tab" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
     </div>
   </section>
+  <section class="pane output" aria-label="Output">
+    <div class="bar">
+      <button id="run" type="button" class="primary" title="Ctrl+Enter">Run</button>
+      <span id="ran" role="status"></span>
+      <label class="toggle"><input type="checkbox" id="has-input"> Input</label>
+    </div>
+    <textarea id="input" hidden aria-label="Input, one line for each call of input()" placeholder="What input() reads, line by line" spellcheck="false"></textarea>
+    <pre id="output" tabindex="0" aria-label="What the program printed"></pre>
+  </section>
+  </div>
   <section class="pane" aria-label="Result">
     <div class="bar stages" id="stages" role="tablist" aria-label="Stages of the compiler"></div>
     <p class="about" id="about"></p>
     <pre id="view" role="tabpanel" tabindex="0"></pre>
   </section>
 </main>
-<footer id="status" role="status">Loading the compiler (1.5 MB)…</footer>
+<footer id="status" role="status">Loading the compiler (1.7 MB)…</footer>
 </div>
 <section class="speed" id="speed" aria-labelledby="speed-title">
   <h2 id="speed-title">Speed compared with CPython</h2>

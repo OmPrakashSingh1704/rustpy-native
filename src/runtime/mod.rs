@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("system.rs"));
 
 #[derive(Debug, PartialEq)]
 pub struct RuntimeFn {

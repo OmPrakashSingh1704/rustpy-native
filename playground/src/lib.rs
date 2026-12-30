@@ -1,16 +1,26 @@
 //! The compiler as WebAssembly, for the demo page in `docs`.
 //!
+//! There are two parts. This one compiles programs, also to WebAssembly, see
+//! [`wasm`]. The other one, in `runtime`, is what they need to run.
+//!
 //! The page reserves memory with [`reserve`], writes the program there, calls
-//! [`compile`], and reads the result, which is JSON, from [`result`].
+//! [`compile`], and reads the result, which is JSON, from [`result`]. The
+//! executable program is at [`program`].
+
+mod wasm;
 
 use rustpy_native::error::CompileError;
 use rustpy_native::modules::Sources;
 use rustpy_native::{codegen, driver, lexer, parser};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<String> = const { RefCell::new(String::new()) };
+    static PROGRAM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// The signatures of the functions of the runtime.
+    static RUNTIME: RefCell<HashMap<String, (Vec<u8>, Vec<u8>)>> = RefCell::new(HashMap::new());
 }
 
 /// Makes room for a program of `len` bytes, and returns where.
@@ -36,6 +46,23 @@ pub extern "C" fn compile(big_ints: bool) -> usize {
 #[no_mangle]
 pub extern "C" fn result() -> *const u8 {
     OUTPUT.with_borrow(|out| out.as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn program() -> *const u8 {
+    PROGRAM.with_borrow(|program| program.as_ptr())
+}
+
+/// Reads the runtime, instead of a program. Returns whether it was understood.
+#[no_mangle]
+pub extern "C" fn use_runtime() -> bool {
+    match INPUT.with_borrow(|module| wasm::exports(module)) {
+        Some(exports) => {
+            RUNTIME.set(exports);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Everything there is to show, up to the first stage that fails.
@@ -67,6 +94,12 @@ fn run_stages(source: &str, big_ints: bool, fields: &mut Vec<(&str, String)>) ->
     let (_, listing) = codegen::compile(&module, true).map_err(|e| format!("{{\"message\":{}}}", json(&e.to_string())))?;
     fields.push(("clif", json(&listing.clif)));
     fields.push(("asm", json(&listing.asm)));
+
+    let program = RUNTIME.with_borrow(|runtime| wasm::compile(&module, runtime));
+    let program = program.map_err(|message| format!("{{\"message\":{}}}", json(&message)))?;
+    let (size, data, table) = (program.module.len(), program.data, program.table);
+    fields.push(("program", format!("{{\"size\":{size},\"data\":{data},\"table\":{table}}}")));
+    PROGRAM.set(program.module);
     Ok(())
 }
 

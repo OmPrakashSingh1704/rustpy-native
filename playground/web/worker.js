@@ -1,13 +1,22 @@
-// Runs the compiler, so that the page stays responsive.
-let program;
+// Compiles programs, so that the page stays responsive.
+let compilerModule, runtimeBytes;
 
 async function start() {
-  program ??= WebAssembly.compileStreaming(fetch("rustpy.wasm"));
-  return (await WebAssembly.instantiate(await program, {})).exports;
+  compilerModule ??= WebAssembly.compileStreaming(fetch("rustpy.wasm"));
+  runtimeBytes ??= fetch("runtime.wasm").then((response) => response.arrayBuffer());
+  const wasm = (await WebAssembly.instantiate(await compilerModule, {})).exports;
+  put(wasm, new Uint8Array(await runtimeBytes));
+  if (!wasm.use_runtime()) throw new Error("the runtime is damaged");
+  return wasm;
+}
+
+function put(wasm, bytes) {
+  const at = wasm.reserve(bytes.length);
+  new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
 }
 
 let compiler = start();
-compiler.then(() => postMessage({ ready: true }), (error) => postMessage({ failed: String(error) }));
+compiler.catch((error) => postMessage({ failed: String(error) }));
 
 onmessage = async ({ data }) => {
   let wasm;
@@ -18,12 +27,14 @@ onmessage = async ({ data }) => {
   }
   const begin = performance.now();
   try {
-    const source = new TextEncoder().encode(data.source);
-    const at = wasm.reserve(source.length);
-    new Uint8Array(wasm.memory.buffer, at, source.length).set(source);
+    put(wasm, new TextEncoder().encode(data.source));
     const length = wasm.compile(data.big);
     const text = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.result(), length));
-    postMessage({ id: data.id, result: JSON.parse(text), time: performance.now() - begin });
+    const result = JSON.parse(text);
+    if (result.program) {
+      result.program.module = new Uint8Array(wasm.memory.buffer, wasm.program(), result.program.size).slice();
+    }
+    postMessage({ id: data.id, result, time: performance.now() - begin });
   } catch (error) {
     // The compiler crashed, so its memory cannot be trusted any more.
     compiler = start();

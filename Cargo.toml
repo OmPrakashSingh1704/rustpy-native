@@ -19,7 +19,7 @@ name = "rustpy"
 path = "src/main.rs"
 
 [workspace]
-members = ["playground"]
+members = ["playground", "playground/runtime"]
 
 [dependencies]
 cranelift-codegen = { version = "0.139", default-features = false, features = ["std", "unwind", "host-arch"] }

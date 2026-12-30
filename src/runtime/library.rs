@@ -5,8 +5,8 @@
 
 // ---- math ----
 
-/// The mathematical functions of the GNU toolchain for Windows can be off in
-/// the last digits, so take those of the system's C runtime, as for `pow`.
+/// Rust can bring its own versions of mathematical functions, which are off in
+/// the last digits at times. So take those of the system, as CPython does.
 #[cfg(all(windows, target_env = "gnu"))]
 unsafe fn system_function(name: &std::ffi::CStr) -> *mut std::ffi::c_void {
     use std::ffi::{c_char, c_void};
@@ -18,7 +18,24 @@ unsafe fn system_function(name: &std::ffi::CStr) -> *mut std::ffi::c_void {
     if library.is_null() { library } else { GetProcAddress(library, name.as_ptr()) }
 }
 
-#[cfg(not(all(windows, target_env = "gnu")))]
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+unsafe fn system_function(name: &std::ffi::CStr) -> *mut std::ffi::c_void {
+    use std::ffi::{c_char, c_int, c_void};
+    extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    const RTLD_LAZY: c_int = 1;
+    let library = if cfg!(target_os = "macos") { c"/usr/lib/libSystem.B.dylib" } else { c"libm.so.6" };
+    let library = dlopen(library.as_ptr(), RTLD_LAZY);
+    if library.is_null() { library } else { dlsym(library, name.as_ptr()) }
+}
+
+#[cfg(not(any(
+    all(windows, target_env = "gnu"),
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos"
+)))]
 unsafe fn system_function(_name: &std::ffi::CStr) -> *mut std::ffi::c_void {
     std::ptr::null_mut()
 }
@@ -283,7 +300,7 @@ impl Twister {
         let mut key = Vec::new();
         for i in 0..4 {
             let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            hasher.write_u128(std::time::UNIX_EPOCH.elapsed().map_or(i, |time| time.as_nanos() + i));
+            hasher.write_u128(system::since_1970().as_nanos() + i);
             let bits = hasher.finish();
             key.extend([bits as u32, (bits >> 32) as u32]);
         }
@@ -369,7 +386,7 @@ pub extern "C" fn py_random_below(limit: i64, _line: i64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn py_time_time_ns(_line: i64) -> i64 {
-    std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_nanos() as i64)
+    system::since_1970().as_nanos() as i64
 }
 
 #[no_mangle]
@@ -379,8 +396,8 @@ pub extern "C" fn py_time_time(line: i64) -> f64 {
 
 #[no_mangle]
 pub extern "C" fn py_time_counter_ns(_line: i64) -> i64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as i64
+    static START: std::sync::OnceLock<system::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(system::Instant::now).elapsed().as_nanos() as i64
 }
 
 #[no_mangle]
@@ -397,14 +414,14 @@ pub extern "C" fn py_time_sleep(seconds: f64, line: i64) {
         return raise(line, "ValueError: sleep length must be non-negative");
     }
     match std::time::Duration::try_from_secs_f64(seconds) {
-        Ok(time) => std::thread::sleep(time),
+        Ok(time) => system::sleep(time),
         Err(_) => raise(line, "OverflowError: timestamp out of range for platform time_t"),
     }
 }
 
 #[no_mangle]
 pub extern "C" fn py_sys_argv(_line: i64) -> *mut PyList {
-    let all: Vec<String> = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let all: Vec<String> = system::arguments();
     str_list(all.iter().map(String::as_str))
 }
 
@@ -413,6 +430,8 @@ pub extern "C" fn py_sys_platform(_line: i64) -> *const PyStr {
     new_str(match std::env::consts::OS {
         "windows" => "win32",
         "macos" => "darwin",
+        // In the playground.
+        "" | "unknown" => "browser",
         other => other,
     })
 }
@@ -541,7 +560,7 @@ fn char_len(byte: u8) -> usize {
 impl OpenFile {
     /// Reads more into the buffer. For a terminal, this is at most a line.
     fn fill(&mut self) -> std::io::Result<()> {
-        use std::io::{BufRead, Read};
+        use std::io::Read;
         self.buffer.drain(..self.used);
         self.used = 0;
         let before = self.buffer.len();
@@ -559,7 +578,7 @@ impl OpenFile {
                 count?;
             }
             Raw::Input => {
-                std::io::stdin().lock().read_until(b'\n', &mut self.buffer)?;
+                system::read_line(&mut self.buffer)?;
             }
             Raw::Output | Raw::Errors => {}
         }
@@ -873,7 +892,7 @@ pub unsafe extern "C" fn py_file_write(number: i64, new: *const PyStr, line: i64
         match file.raw {
             Raw::Errors => {
                 flush();
-                let _ = std::io::stderr().write_all(new.as_bytes());
+                system::print_error(new);
             }
             Raw::Output => write(new),
             _ => {

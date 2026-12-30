@@ -7,12 +7,8 @@ const STAGES = [
   ["ast", "Syntax tree", "The parser finds the structure."],
   ["ir", "IR", "Types are known now. Each function appears once for every combination of argument types it is called with, and calls that count references have been added."],
   ["clif", "Cranelift IR", "The input of the code generator: basic blocks with typed values."],
-  ["asm", "Machine code", "What an executable for Linux on x86-64 contains, before linking. Names starting with py_ are functions of the runtime."],
-  ["output", "Output", ""],
+  ["asm", "Machine code", "What an executable for Linux on x86-64 contains, before linking. Names starting with py_ are functions of the runtime. This page runs the same program as WebAssembly instead."],
 ];
-const RECORDED = "Recorded when this page was built, from the executable that the compiler makes of this example.";
-const EDITED = "This page compiles programs but cannot run them. To run your own, use a Codespace or install the compiler; both links are above.";
-
 let stage = "ir", result = {}, latest = 0, timer;
 const tabs = $("stages");
 STAGES.forEach(([key, name], i) => {
@@ -42,7 +38,7 @@ function show() {
   let reached = true;
   for (const [key] of STAGES) {
     const tab = $(`tab-${key}`);
-    const present = key === "output" ? !error : key in result;
+    const present = key in result;
     // The first stage without a result is the one that failed.
     tab.classList.toggle("failed", Boolean(error) && !present && reached);
     tab.disabled = !present && !(error && reached);
@@ -59,10 +55,6 @@ function show() {
   if (failed) {
     view.textContent = describe(error);
     $("about").textContent = "The program was rejected here.";
-  } else if (stage === "output") {
-    const known = example();
-    view.textContent = known ? known.output : "";
-    $("about").textContent = known ? RECORDED : EDITED;
   } else {
     view.textContent = result[stage] ?? "";
     $("about").textContent = STAGES.find(([key]) => key === stage)[2];
@@ -85,6 +77,11 @@ function number() {
 }
 
 const worker = new Worker("worker.js");
+function compileNow() {
+  clearTimeout(timer);
+  timer = undefined;
+  compile();
+}
 function compile() {
   worker.postMessage({ id: ++latest, source: source.value, big: $("big").checked });
 }
@@ -94,7 +91,8 @@ worker.onmessage = ({ data }) => {
     status.textContent = `The compiler could not be loaded: ${data.failed}`;
     return;
   }
-  if (data.ready || data.id !== latest) return;
+  if (data.id !== latest) return;
+  compiled = data.id;
   result = data.result;
   const { error, warnings = [] } = result;
   status.className = error ? "error" : "";
@@ -103,16 +101,156 @@ worker.onmessage = ({ data }) => {
     : `Compiled in ${Math.max(1, Math.round(data.time))} ms.${warnings.map((w) => ` Warning: ${w}.`).join("")}`;
   number();
   show();
+  if (runNext) run();
+};
+
+// ---- Running ----
+
+const output = $("output"), button = $("run"), ran = $("ran");
+const MOST = 500_000;
+// Whether to run as soon as the program is compiled, and what is there to run.
+let runNext = false, compiled = null, runner, running = false, printed = 0;
+
+function newRunner() {
+  runner = new Worker("runner.js", { type: "module" });
+  runner.onmessage = ({ data }) => {
+    if (data.output) data.output.forEach(print);
+    if (!data.done) return;
+    const time = data.time < 1 ? "less than 1 ms" : `${Math.round(data.time)} ms`;
+    if (data.crash) print({ stream: 2, text: `The program crashed: ${data.crash}\n` });
+    finish(data.code ? `Ended with exit code ${data.code} after ${time}` : `Ran in ${time}`);
+  };
+}
+newRunner();
+
+function finish(text) {
+  running = false;
+  button.textContent = "Run";
+  ran.textContent = text;
+}
+
+function stop(text) {
+  runner.terminate();
+  newRunner();
+  finish(text);
+}
+
+function print({ stream, text }) {
+  if (!running) return;
+  text = text.slice(0, MOST - printed);
+  printed += text.length;
+  const part = document.createElement("span");
+  part.className = ["", "", "errors", "typed"][stream];
+  part.textContent = text;
+  const atEnd = output.scrollTop + output.clientHeight >= output.scrollHeight - 8;
+  output.append(part);
+  if (atEnd) output.scrollTop = output.scrollHeight;
+  if (printed >= MOST) stop("Stopped, because it printed too much");
+}
+
+function run() {
+  if (running) stop("");
+  if (compiled !== latest) {
+    // Continues when the result is there.
+    runNext = true;
+    return;
+  }
+  runNext = false;
+  output.classList.remove("old");
+  output.replaceChildren();
+  if (!result.program) {
+    running = true;
+    print({ stream: 2, text: `${describe(result.error)}\n` });
+    return finish("Not compiled");
+  }
+  printed = 0;
+  running = true;
+  button.textContent = "Stop";
+  ran.textContent = "Running…";
+  runner.postMessage({ program: result.program, input: $("has-input").checked ? $("input").value : "" });
+}
+button.onclick = () => (running ? stop("Stopped") : run());
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    if (timer) compileNow();
+    run();
+  }
+});
+$("has-input").onchange = () => {
+  $("input").hidden = !$("has-input").checked;
+  if ($("has-input").checked) $("input").focus();
 };
 
 source.oninput = () => {
   number();
+  output.classList.add("old");
   $("examples").value = example()?.name ?? "";
   clearTimeout(timer);
-  timer = setTimeout(compile, 150);
+  timer = setTimeout(compileNow, 150);
+  latest++; // What is compiled is out of date from now on.
 };
+// ---- Indenting ----
+
+/// Replaces a part of the program, so that it can be undone.
+function replace(start, end, text) {
+  source.setSelectionRange(start, end);
+  const done = text ? document.execCommand("insertText", false, text) : start === end || document.execCommand("delete");
+  if (!done) {
+    source.setRangeText(text, start, end, "end");
+    source.oninput();
+  }
+}
+
+// Escape lets the next Tab leave the editor, for those who use only a keyboard.
+let leaving = false;
+source.onblur = () => { leaving = false; };
+source.onkeydown = (event) => {
+  const { key, shiftKey } = event;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+  if (key === "Escape") leaving = true;
+  if (key === "Shift" || key === "Escape" || (key === "Tab" && leaving)) return;
+  leaving = false;
+
+  const { value, selectionStart: start, selectionEnd: end } = source;
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  const before = value.slice(lineStart, start);
+  if (key === "Tab" && !shiftKey && !value.slice(start, end).includes("\n")) {
+    event.preventDefault();
+    replace(start, end, " ".repeat(4 - (before.length % 4)));
+  } else if (key === "Tab") {
+    event.preventDefault();
+    // A selection that ends at the start of a line does not include that line.
+    const last = end > start && value[end - 1] === "\n" ? end - 1 : end;
+    const next = value.indexOf("\n", last);
+    const lineEnd = next < 0 ? value.length : next;
+    const old = value.slice(lineStart, lineEnd);
+    const lines = old.split("\n");
+    const changed = lines.map((line) => (shiftKey ? line.replace(/^( {1,4}|\t)/, "") : line && `    ${line}`));
+    const text = changed.join("\n");
+    if (text === old) return;
+    replace(lineStart, lineEnd, text);
+    if (start === end) {
+      const at = Math.max(lineStart, start + text.length - old.length);
+      source.setSelectionRange(at, at);
+    } else {
+      source.setSelectionRange(lineStart, lineStart + text.length);
+    }
+  } else if (key === "Enter" && !shiftKey) {
+    event.preventDefault();
+    const indent = before.match(/^[ \t]*/)[0];
+    const code = before.replace(/#.*$/, "").trim();
+    const opens = code.endsWith(":");
+    const closes = /^(return|pass|break|continue|raise)\b/.test(code) && !/[([{,\\]$/.test(code);
+    replace(start, end, `\n${opens ? `${indent}    ` : closes ? indent.replace(/( {1,4}|\t)$/, "") : indent}`);
+  } else if (key === "Backspace" && start === end && before && !before.trim() && before.endsWith(" ")) {
+    event.preventDefault();
+    replace(start - ((before.length - 1) % 4 + 1), start, "");
+  }
+};
+
 source.onscroll = () => { gutter.scrollTop = source.scrollTop; };
-$("big").onchange = compile;
+$("big").onchange = () => { output.classList.add("old"); compile(); };
 
 const list = $("examples");
 list.add(new Option("your own", ""));
@@ -122,6 +260,7 @@ list.onchange = () => {
   const chosen = EXAMPLES.find((e) => e.name === list.value);
   history.replaceState(null, "", location.pathname);
   load(chosen.source, chosen.big);
+  run();
 };
 
 function load(text, big) {
@@ -154,7 +293,10 @@ function shared() {
     if (typeof code === "string") return [code, big];
   } catch { /* Not a link of ours. */ }
 }
-load(...((location.hash && shared()) || [EXAMPLES[0].source, EXAMPLES[0].big]));
+// A program from a link only runs when asked to.
+const linked = location.hash && shared();
+load(...(linked || [EXAMPLES[0].source, EXAMPLES[0].big]));
+if (!linked) run();
 
 $("speed-about").textContent = `Not measured in your browser: these are the best of ${SPEED.rounds} runs of each program on ${SPEED.system}, with CPython ${SPEED.python}. The times include starting the program.`;
 const longest = Math.max(...SPEED.results.map((r) => r.python));

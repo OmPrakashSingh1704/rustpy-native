@@ -78,7 +78,7 @@ pub unsafe extern "C" fn py_bytes_of_list(list: *const PyList, line: i64) -> *co
 #[no_mangle]
 pub extern "C" fn py_bytes_zeros(count: i64, line: i64) -> *const PyStr {
     guard(|| match usize::try_from(count) {
-        Ok(count) if count < 1 << 40 => new_bytes(&vec![0; count]),
+        Ok(count) if (count as u64) < 1 << 40 => new_bytes(&vec![0; count]),
         Ok(_) => fail(line, "MemoryError"),
         Err(_) => fail(line, "ValueError: negative count"),
     })
