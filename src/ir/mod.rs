@@ -185,6 +185,11 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::StrReplace => (&rt::STR_REPLACE, false),
         Method::StrStartsWith => (&rt::STR_STARTS_WITH, false),
         Method::StrEndsWith => (&rt::STR_ENDS_WITH, false),
+        Method::StrMatches => (&rt::STR_MATCHES, false),
+        Method::StrExpandTabs => (&rt::STR_EXPAND_TABS, false),
+        Method::StrCasefold => (&rt::STR_CASEFOLD, false),
+        Method::StrTranslate => (&rt::STR_TRANSLATE, true),
+        Method::StrFormat => (&rt::STR_FORMAT, true),
         Method::StrFind => (&rt::STR_FIND, true),
         Method::StrCount => (&rt::STR_COUNT, false),
         Method::StrChars => (&rt::STR_CHARS, false),
@@ -1735,6 +1740,7 @@ impl<'a> Lowering<'a> {
                 self.store_pattern(pattern, Pending::Value(inside));
             }
             (Pattern::Tuple(parts, pos), pending) if parts.iter().any(Pattern::is_starred) => {
+                self.at = *pos;
                 let value = self.finish(pending);
                 let star = parts.iter().position(Pattern::is_starred).expect("checked");
                 let items = self.unpack_rest(value, star, parts.len() - star - 1, *pos);
@@ -1774,8 +1780,24 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Takes an owned tuple or list apart into owned items.
-    fn unpack(&mut self, (object, ty): Value, count: usize, pos: Pos) -> Vec<Value> {
+    /// Turns a string or bytes that will be taken apart into a list.
+    fn characters(&mut self, (object, ty): Value) -> Value {
+        let function = match ty {
+            Type::Str => &rt::STR_CHARS,
+            Type::Bytes => &rt::BYTES_ITEMS,
+            _ => return (object, ty),
+        };
+        let list = self.runtime(function, vec![object]);
+        self.unhold(object);
+        self.release((object, ty));
+        let list = (list, ty.item().list());
+        self.hold(list);
+        list
+    }
+
+    /// Takes an owned tuple, list or string apart into owned items.
+    fn unpack(&mut self, value: Value, count: usize, pos: Pos) -> Vec<Value> {
+        let (object, ty) = self.characters(value);
         let types = match ty {
             Type::Tuple(types) => types.to_vec(),
             _ => vec![ty.item(); count],
@@ -1809,7 +1831,8 @@ impl<'a> Lowering<'a> {
 
     /// Like [`Self::unpack`], with a list of everything between the first
     /// `before` and the last `after` items.
-    fn unpack_rest(&mut self, (object, ty): Value, before: usize, after: usize, pos: Pos) -> Vec<Value> {
+    fn unpack_rest(&mut self, value: Value, before: usize, after: usize, pos: Pos) -> Vec<Value> {
+        let (object, ty) = self.characters(value);
         let mut items = Vec::new();
         self.hold((object, ty));
         match ty {

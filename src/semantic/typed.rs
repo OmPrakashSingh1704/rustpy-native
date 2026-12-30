@@ -1208,6 +1208,16 @@ pub enum Method {
     StrReplace,
     StrStartsWith,
     StrEndsWith,
+    /// (tuple of parts, start, end, whether they are suffixes)
+    StrMatches,
+    /// (size)
+    StrExpandTabs,
+    StrCasefold,
+    /// (dict)
+    StrTranslate,
+    /// (tuple of values, what they are, see `Template` in the runtime, whether it
+    /// is `format_map`)
+    StrFormat,
     /// (prefix or suffix, whether it is a suffix)
     StrRemove,
     /// (part, start, end, 1 to start on the right plus 2 to fail if missing)

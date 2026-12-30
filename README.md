@@ -108,8 +108,8 @@ number that needs more than 63 bits switches to a larger form by itself.
   `<=`, `in`, comprehensions; sets of numbers are printed in the same order as in Python
 - `None` in place of any value: `d.get(key)`, `[1, None, 3]`, functions that sometimes
   return nothing
-- strings: indexing, slices, `in`, `+`, `*`, `%`, and most methods, such as `split`,
-  `join`, `replace`, `find`, `strip`, `title`, `isdigit`, `splitlines` and `zfill`
+- strings: indexing, slices, `in`, `+`, `*`, `%`, unpacking (`a, b = s`) and all methods,
+  such as `split`, `join`, `replace`, `find`, `strip`, `format` and `translate`
 - tuples: indexing, slices, `+`, comparing, unpacking (`a, b = b, a`, also nested and
   in loops), and as dict keys
 - `x = y = 5`, `first, *rest = x`, `del x`, `:=`

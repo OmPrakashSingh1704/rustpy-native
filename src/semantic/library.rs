@@ -6,6 +6,7 @@ use crate::runtime::NATIVES;
 /// The codes of `py_str_is` in the runtime.
 const QUESTIONS: &[&str] = &[
     "isdigit", "isdecimal", "isnumeric", "isalpha", "isalnum", "isspace", "isupper", "islower", "istitle", "isascii",
+    "isidentifier", "isprintable",
 ];
 
 /// The codes of `py_str_case` in the runtime.
@@ -131,6 +132,9 @@ impl<'a> Analyzer<'a> {
         if name == "encode" {
             return self.recode(cx, *object, name, args, keywords);
         }
+        if let "format" | "format_map" = name {
+            return self.format_method(cx, *object, name, args, keywords, pos);
+        }
         self.text_method(cx, object, name, args, keywords, Type::Str, pos)
     }
 
@@ -151,6 +155,7 @@ impl<'a> Analyzer<'a> {
         let names: &[&str] = match name {
             "split" | "rsplit" => &["sep", "maxsplit"],
             "splitlines" => &["keepends"],
+            "expandtabs" => &["tabsize"],
             "replace" => &["", "", "count"],
             _ => &[],
         };
@@ -217,20 +222,35 @@ impl<'a> Analyzer<'a> {
                 let most = given.get(2).copied().flatten().map_or(Ok(int(-1)), |arg| self.index(cx, arg))?;
                 (Method::StrReplace, vec![old, new, most], Type::Str)
             }
-            ("startswith", [Some(part)]) => {
-                (Method::StrStartsWith, vec![self.part(cx, part, of, false)?], Type::Bool)
+            ("startswith" | "endswith", [Some(part), bounds @ ..]) if bounds.len() <= 2 => {
+                let mut parts = self.affixes(cx, part, of)?;
+                let is_suffix = name == "endswith";
+                let is_tuple = matches!(parts.ty, Type::Tuple(_));
+                if !is_tuple && bounds.is_empty() {
+                    (if is_suffix { Method::StrEndsWith } else { Method::StrStartsWith }, vec![parts], Type::Bool)
+                } else {
+                    if !is_tuple {
+                        parts = Expr { ty: Type::tuple(vec![Type::Str]), pos: parts.pos, kind: ExprKind::Tuple(vec![parts]) };
+                    }
+                    let [start, end] = self.bounds(cx, bounds, pos)?;
+                    (Method::StrMatches, vec![parts, start, end, bool(is_suffix)], Type::Bool)
+                }
             }
-            ("endswith", [Some(part)]) => (Method::StrEndsWith, vec![self.part(cx, part, of, false)?], Type::Bool),
+            ("expandtabs", [] | [_]) => {
+                let size = given.first().copied().flatten().map_or(Ok(int(8)), |arg| self.index(cx, arg))?;
+                (Method::StrExpandTabs, vec![size], Type::Str)
+            }
+            ("casefold", []) => (Method::StrCasefold, vec![], Type::Str),
+            ("translate", [Some(table)]) if of == Type::Str => {
+                (Method::StrTranslate, vec![self.translation(cx, table)?], Type::Str)
+            }
             ("removeprefix" | "removesuffix", [Some(part)]) => {
                 let part = self.part(cx, part, of, false)?;
                 (Method::StrRemove, vec![part, bool(name == "removesuffix")], Type::Str)
             }
             ("find" | "rfind" | "index" | "rindex" | "count", [Some(part), bounds @ ..]) if bounds.len() <= 2 => {
                 let mut args = vec![self.part(cx, part, of, true)?];
-                for (i, default) in [0, i64::MAX].into_iter().enumerate() {
-                    let bound = bounds.get(i).copied().flatten().filter(|arg| !is_none(arg));
-                    args.push(bound.map_or(Ok(int(default)), |arg| self.index(cx, arg))?);
-                }
+                args.extend(self.bounds(cx, bounds, pos)?);
                 if name == "count" {
                     (Method::StrCount, args, Type::Int)
                 } else {
@@ -261,6 +281,15 @@ impl<'a> Analyzer<'a> {
             }
         };
         Ok(Expr { kind: ExprKind::Method { method, object, args }, ty, pos })
+    }
+
+    /// Types the arguments that limit a search to a part of a text.
+    fn bounds(&mut self, cx: &mut Context, given: &[Option<&ast::Expr>], pos: Pos) -> Result<[Expr; 2]> {
+        let mut bound = |i: usize, default| match given.get(i).copied().flatten() {
+            Some(arg) if arg.kind != ast::ExprKind::None => self.index(cx, arg),
+            _ => Ok(Expr { kind: ExprKind::Int(default), ty: Type::Int, pos }),
+        };
+        Ok([bound(0, 0)?, bound(1, i64::MAX)?])
     }
 
     /// Types the call of a builtin that takes numbers or text. Gives the

@@ -1,0 +1,71 @@
+strasse 7 False
+σασ 3 False
+ʼn 2 False
+fine 4 False
+i̇i 3 True
+ı 1 True
+ᎠᎠᏰ 3 False
+ss 2 False
+ΐ 3 False
+abc def 7 True
+ 0 True
+True ['A', 'b', 'C', 'ß']
+'a       b' 'a   b' 'a  b' 'ab'
+'        |' '    |' '   |' '|'
+'12345678        |' '12345678    |' '12345678 |' '12345678|'
+'a\n        b       c' 'a\n    b   c' 'a\n   b  c' 'a\nbc'
+'ab\r        c' 'ab\r    c' 'ab\r   c' 'ab\rc'
+'é       ü' 'é   ü' 'é  ü' 'éü'
+'no tabs' 'no tabs' 'no tabs' 'no tabs'
+'' '' '' ''
+ab b'a   bc  d' ['  ', 'a ']
+[True, True, True, False, False, False, True, False, True, True, True, False, False, True, False, True, True, True, True, True]
+[True, True, True, False, False, False, True, False, False, False, False, False, True, True, False, False, False]
+['', 'abc', 'a b', 'a\n', '\t', '\x7f', 'é', '\xa0', '\xad', '\u200b', '\u2028', '\u3000', 'é', '😀', '\ue000', '\u0378', '\ufeff']
+True
+True False True False
+['a.py', 'b.txt']
+True False True True
+True True True False
+True True True
+True True True True
+True False
+{97: 120, 98: 121, 99: 122} xxyyzz d
+he001 1r0
+{97: 98, 99: None, 100: None}
+{97: '1', 98: None, 233: 'ee'} {97: 'x', 98: 99}
+1eecd
+[A]Bc abc ac
+ABc 😀e
+{97: 120, 98: 121, 99: 122, 100: None, 101: 'EE'} xyzEEf
+yesbc a!bc
+['Hi there', 'abc']
+the first two maketrans arguments must have equal length
+the first two maketrans arguments must have equal length
+string keys in translate table must be of length 1
+character mapping must be in range(0x110000)
+character mapping must be in range(0x110000)
+character mapping must be in range(0x110000)
+character mapping must return integer, None or str
+x y
+é ü ñ
+h ['e', 'l', 'l', 'o']
+h ['e', 'l', 'l'] o
+['é'] !
+p q 5
+r s
+a b
+c d
+0 a b
+1 c d
+a ['b', 'c']
+d []
+{'a': 'b', 'c': 'd'} ['ba', 'dc'] {'x': 'y', 'z': 'w'}
+mn m n
+256
+97 [98, 99]
+a ['b', 'c', 'd', 4]
+['a|b', 'not enough values to unpack (expected 2, got 1)', 'not enough values to unpack (expected 2, got 0)', 'too many values to unpack (expected 2)', 'é|ü']
+[('a', 'b', []), ('not enough values to unpack (expected at least 2, got 1)', '', []), ('not enough values to unpack (expected at least 2, got 0)', '', []), ('a', 'b', ['c', 'd'])]
+cannot unpack non-iterable NoneType object
+a b

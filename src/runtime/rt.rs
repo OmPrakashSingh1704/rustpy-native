@@ -1152,7 +1152,8 @@ fn is_digit(c: char) -> bool {
 }
 
 /// Answers the questions `isdigit`, `isdecimal`, `isnumeric`, `isalpha`,
-/// `isalnum`, `isspace`, `isupper`, `islower`, `istitle` and `isascii`.
+/// `isalnum`, `isspace`, `isupper`, `islower`, `istitle`, `isascii`,
+/// `isidentifier` and `isprintable`.
 #[no_mangle]
 pub unsafe extern "C" fn py_str_is(s: *const PyStr, which: i64) -> u8 {
     let text = text(s);
@@ -1175,7 +1176,9 @@ pub unsafe extern "C" fn py_str_is(s: *const PyStr, which: i64) -> u8 {
             };
             text.chars().all(fits) && text.chars().any(is_cased)
         }
-        _ => text.is_ascii(),
+        9 => text.is_ascii(),
+        10 => is_identifier(text),
+        _ => text.chars().all(is_printable),
     };
     result as u8
 }
@@ -1858,8 +1861,9 @@ fn str_repr(text: &str, out: &mut String) {
             '\t' => out.push_str("\\t"),
             '\\' => out.push_str("\\\\"),
             c if c == quote => out.extend(['\\', c]),
-            '\0'..='\x1f' | '\x7f'..='\u{a0}' | '\u{ad}' => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
+            '\0'..='\x1f' | '\x7f' => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if is_printable(c) => out.push(c),
+            c => out.push_str(&ascii(c.encode_utf8(&mut [0; 4]))),
         }
     }
     out.push(quote);
@@ -4766,13 +4770,7 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
                         _ => value_repr(kind, value, &mut body),
                     }
                     if code == 'a' {
-                        let escape = |c: char| match c as u32 {
-                            0..=0x7f => c.to_string(),
-                            n @ 0x80..=0xff => format!("\\x{n:02x}"),
-                            n @ 0x100..=0xffff => format!("\\u{n:04x}"),
-                            n => format!("\\U{n:08x}"),
-                        };
-                        body = body.chars().map(escape).collect();
+                        body = ascii(&body);
                     }
                     if let Some(precision) = precision {
                         body = body.chars().take(precision).collect();

@@ -57,7 +57,7 @@ impl<'a> Analyzer<'a> {
             ("decode", _) => return self.recode(cx, *object, name, args, keywords),
             ("hex", []) => return Ok(Self::method_call(Method::BytesHex, *object, Vec::new(), Type::Str)),
             ("isascii", []) => return Ok(Self::method_call(Method::BytesIsAscii, *object, Vec::new(), Type::Bool)),
-            ("isdecimal" | "isnumeric" | "encode" | "format", _) => {
+            ("isdecimal" | "isnumeric" | "isidentifier" | "isprintable" | "casefold" | "encode" | "format" | "format_map", _) => {
                 return err(pos, format!("'bytes' object has no attribute '{name}'"));
             }
             _ => {}

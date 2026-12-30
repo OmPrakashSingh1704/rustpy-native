@@ -27,6 +27,7 @@ mod mixed;
 pub mod optional;
 mod scopes;
 mod sets;
+mod text;
 pub mod typed;
 
 use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, MODULE_MARK};
@@ -1148,8 +1149,23 @@ impl<'a> Analyzer<'a> {
                     self.some(&mut value, "TypeError: cannot unpack non-iterable NoneType object");
                     value = self.mixed_items(cx, value)?;
                 }
+                let is_text = matches!((&target.kind, value.ty.some()), (ast::ExprKind::Tuple(_), Type::Str | Type::Bytes));
+                if is_text {
+                    // As a list, it can get other items later.
+                    self.some(&mut value, "TypeError: cannot unpack non-iterable NoneType object");
+                    let method = if value.ty == Type::Str { Method::StrChars } else { Method::BytesItems };
+                    let ty = value.ty.item().list();
+                    value = Self::method_call(method, value, Vec::new(), ty);
+                }
                 let mut pattern = self.bind(cx, target, value.ty, None)?;
-                let ty = self.pattern_type(cx, &pattern, value.ty);
+                let ty = match &pattern {
+                    // Only a list of the rest has to have the same type.
+                    Pattern::Tuple(parts, _) if is_text => {
+                        let rest = parts.iter().find(|part| part.is_starred());
+                        rest.map_or(value.ty, |rest| self.pattern_type(cx, rest, value.ty))
+                    }
+                    _ => self.pattern_type(cx, &pattern, value.ty),
+                };
                 self.refine(cx, &mut value, ty);
                 if let ast::ExprKind::Chain(_) = target.kind {
                     // One target can say something about the types of the others.
@@ -1520,6 +1536,9 @@ impl<'a> Analyzer<'a> {
         if let ("from_bytes", Some("int")) = (name, self.builtin_type(cx, object)) {
             return self.int_from_bytes(cx, args, keywords, pos);
         }
+        if let ("maketrans", Some("str")) = (name, self.builtin_type(cx, object)) {
+            return self.make_translation(cx, args, keywords, pos);
+        }
         if let Some(call) = self.bytes_function(cx, object, name, args)? {
             return Ok(call);
         }
@@ -1761,6 +1780,13 @@ impl<'a> Analyzer<'a> {
                         let mut types = vec![*item; targets.len()];
                         if let Some(star) = star {
                             types[star] = ty;
+                        }
+                        types
+                    }
+                    (Type::Str | Type::Bytes, _) => {
+                        let mut types = vec![ty.item(); targets.len()];
+                        if let Some(star) = star {
+                            types[star] = ty.item().list();
                         }
                         types
                     }

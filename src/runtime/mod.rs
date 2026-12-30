@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("mixed.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("system.rs"));
 
 #[derive(Debug, PartialEq)]
 pub struct RuntimeFn {
@@ -212,6 +212,13 @@ runtime! {
     STR_REMOVE = "py_str_remove"(Ptr, Ptr, Bool) -> Ptr;
     STR_STARTS_WITH = "py_str_starts_with"(Ptr, Ptr) -> Bool;
     STR_ENDS_WITH = "py_str_ends_with"(Ptr, Ptr) -> Bool;
+    // (string, tuple of parts, start, end, whether they are suffixes)
+    STR_MATCHES = "py_str_matches"(Ptr, Ptr, I64, I64, Bool) -> Bool;
+    STR_EXPAND_TABS = "py_str_expand_tabs"(Ptr, I64) -> Ptr;
+    STR_CASEFOLD = "py_str_casefold"(Ptr) -> Ptr;
+    STR_TRANSLATE = "py_str_translate"(Ptr, Ptr, I64) -> Ptr or error;
+    // (format, tuple of values, what they are, whether it is `format_map`)
+    STR_FORMAT = "py_str_format"(Ptr, Ptr, Ptr, Bool, I64) -> Ptr or error;
     STR_FIND = "py_str_find"(Ptr, Ptr, I64, I64, I64, I64) -> I64 or error;
     STR_COUNT = "py_str_count"(Ptr, Ptr, I64, I64) -> I64;
     STR_PAD = "py_str_pad"(Ptr, I64, Ptr, I64, I64) -> Ptr or error;
