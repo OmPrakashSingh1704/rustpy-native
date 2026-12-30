@@ -2733,6 +2733,18 @@ impl<'a> Lowering<'a> {
                 self.fail_if(certain, message, expr.pos);
                 self.none(expr.ty)
             }
+            ExprKind::Method { method: Method::ListToTuple, object, .. }
+                if matches!((&object.kind, object.ty), (ExprKind::Slice { step: None, .. }, Type::List(_))) =>
+            {
+                // Without a list for the slice.
+                let ExprKind::Slice { base, lower, upper, .. } = &object.kind else { unreachable!("just checked") };
+                let later: Vec<&Expr> = lower.iter().chain(upper).map(|e| &**e).collect();
+                let list = self.operand_before(base, &later);
+                let (lower, upper) = (self.int_or(lower, 0), self.int_or(upper, i64::MAX));
+                let result = self.runtime(&rt::LIST_SLICE_TO_TUPLE, vec![list.value.0, lower, upper]);
+                self.done(list);
+                result
+            }
             ExprKind::Method { method, object, args } => self.method(expr, *method, object, args),
             ExprKind::Extreme { args, max } => {
                 self.line = expr.pos.line;

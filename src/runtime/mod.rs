@@ -307,6 +307,7 @@ runtime! {
     TUPLE_TO_LIST = "py_tuple_to_list"(Ptr, I64, I64) -> Ptr or error;
     TUPLE_FIND = "py_tuple_find"(Ptr, I64, I64) -> I64 or error;
     LIST_TO_TUPLE = "py_list_to_tuple"(Ptr) -> Ptr;
+    LIST_SLICE_TO_TUPLE = "py_list_slice_to_tuple"(Ptr, I64, I64) -> Ptr;
     // The number is the kind that all items get.
     TUPLE_CONVERT = "py_tuple_convert"(Ptr, I64, I64) -> Ptr or error;
     TUPLE_SLICE = "py_tuple_slice"(Ptr, I64, I64, I64, I64) -> Ptr or error;
