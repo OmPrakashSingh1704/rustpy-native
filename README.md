@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+    <img src="docs/logo-light.png" alt="RustPy" width="320">
+  </picture>
+</p>
+
 # rustpy-native
 
 [![CI](https://github.com/OmPrakashSingh1704/rustpy-native/actions/workflows/ci.yml/badge.svg)](https://github.com/OmPrakashSingh1704/rustpy-native/actions/workflows/ci.yml)
