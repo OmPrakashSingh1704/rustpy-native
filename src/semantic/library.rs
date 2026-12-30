@@ -225,7 +225,7 @@ impl<'a> Analyzer<'a> {
             ("startswith" | "endswith", [Some(part), bounds @ ..]) if bounds.len() <= 2 => {
                 let mut parts = self.affixes(cx, part, of)?;
                 let is_suffix = name == "endswith";
-                let is_tuple = matches!(parts.ty, Type::Tuple(_));
+                let is_tuple = parts.ty.is_tuple();
                 if !is_tuple && bounds.is_empty() {
                     (if is_suffix { Method::StrEndsWith } else { Method::StrStartsWith }, vec![parts], Type::Bool)
                 } else {

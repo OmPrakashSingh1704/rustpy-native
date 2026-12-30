@@ -1,0 +1,10 @@
+True True True
+True False True
+h ['e', 'l', 'l', 'o'] ('e', 'l', 'l', 'o') True
+(1, 2, 3) (9, 0, 1, 2)
+5.0 1180591620717411303430
+[True, False, True]
+(1, 2)     x frozenset({1})
+0.010 a b
+x 1c
+(3, 4) a 2j (2, 2)

@@ -200,7 +200,7 @@ impl<'a> Analyzer<'a> {
     fn has_format(&self, ty: Type) -> bool {
         match ty {
             Type::Class(class) => self.has_method(class, "__format__"),
-            Type::List(item) | Type::Dict(_, item) | Type::Optional(item) => self.has_format(*item),
+            Type::List(item) | Type::Row(item) | Type::Dict(_, item) | Type::Optional(item) => self.has_format(*item),
             Type::Tuple(all) | Type::Mixed(all) => all.iter().any(|ty| self.has_format(*ty)),
             _ => false,
         }
@@ -210,7 +210,11 @@ impl<'a> Analyzer<'a> {
     /// of what `of` says.
     pub(super) fn affixes(&mut self, cx: &mut Context, arg: &ast::Expr, of: Type) -> Result<Expr> {
         let value = self.expr(cx, arg)?;
-        let Type::Tuple(types) = value.ty else { return self.part(cx, arg, of, false) };
+        let types = match value.ty {
+            Type::Tuple(types) => types,
+            Type::Row(item) => std::slice::from_ref(item),
+            _ => return self.part(cx, arg, of, false),
+        };
         if let Some(ty) = types.iter().find(|ty| ![of, Type::Unknown].contains(ty)) {
             return err(arg.pos, format!("expected a tuple of {of} here, found {ty} in it"));
         }
