@@ -119,6 +119,16 @@ impl<'a> Analyzer<'a> {
         let is_range = self.is_builtin_call(source, "range");
         let mut value = if is_range { self.sequence(cx, source)? } else { self.list_or(cx, source)? };
         self.some(&mut value, "TypeError: cannot convert 'NoneType' object to bytes");
+        if let (Type::Class(class), []) = (value.ty, options) {
+            if self.has_method(class, "__bytes__") {
+                let data = self.invoke(cx, value, "__bytes__", Given::plain(Vec::new()), 0, pos)?;
+                if !matches!(data.ty, Type::Bytes | Type::Unknown) {
+                    return err(pos, format!("'__bytes__' must return bytes, not {}", data.ty));
+                }
+                return Ok(data);
+            }
+            self.as_index(cx, &mut value)?;
+        }
         match value.ty {
             Type::Str if options.is_empty() && keywords.is_empty() => {
                 return err(pos, "string argument without an encoding");

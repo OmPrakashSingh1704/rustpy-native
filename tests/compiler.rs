@@ -130,13 +130,17 @@ programs!(
     generator_modules,
     generators,
     higher_order,
+    index_and_bytes,
     inheritance,
     iterators,
     itertools_module,
     lazy_arguments,
     linked,
     lists,
+    local_classes,
+    local_classes_more,
     logic,
+    many_attributes,
     math_module,
     members,
     methods,
@@ -155,18 +159,23 @@ programs!(
     mixed_trees,
     mixed_types,
     nested_classes,
+    not_implemented,
+    not_implemented_operators,
     number_extras,
     object_keys,
     object_protocols,
     optional,
     optional_generators,
+    outside_attributes,
     ownership,
     primes,
+    property_targets,
     random_module,
     set_arguments,
     set_objects,
     sets,
     several_bases,
+    slice_objects,
     strings,
     text,
     text_format,
@@ -180,6 +189,7 @@ programs!(
     tuples_long,
     tuples_of_text,
     unpacking,
+    unrelated_equality,
 );
 
 /// Each program prints "start" and must then fail with the given message.
@@ -424,7 +434,7 @@ fn endless_wrapping() {
 fn class_errors() {
     let class = "class A:\n  def __init__(self, n): self.n = n\n  def f(self): return 1\n";
     let error_in = |line: &str| error(&format!("{class}{line}\n"));
-    assert_eq!(error_in("A(1).z"), "4:5 'A' has no attribute 'z'; a method such as __init__ must assign it");
+    assert_eq!(error_in("A(1).z"), "4:5 'A' has no attribute 'z', and nothing assigns it");
     assert_eq!(error_in("A(1).z()"), "4:5 'A' has no method 'z'");
     assert_eq!(error_in("A()"), "4:1 'A.__init__' takes 1 argument(s), got 0");
     assert_eq!(error_in("A(1) < A(2)"), "4:8 cannot compare A with A, because '__lt__' is not defined");
@@ -445,7 +455,9 @@ fn class_member_errors() {
     let class = "class A:\n  @property\n  def x(self): return 1\n  @staticmethod\n  def f(a): return a\n";
     let error_in = |line: &str| error(&format!("{class}{line}\n"));
     assert_eq!(error_in("A().x = 5"), "6:1 the property 'x' of 'A' cannot be assigned, because it has no setter");
-    assert_eq!(error_in("a = A()\na.x, b = 1, 2"), "7:2 the property 'x' can only be assigned on its own, as in 'object.x = value'");
+    assert_eq!(error_in("a = A()\na.x, b = 1, 2"), "7:2 the property 'x' of 'A' cannot be assigned, because it has no setter");
+    assert_eq!(error_in("del A().x"), "6:1 the property 'x' of 'A' cannot be deleted, because it has no deleter");
+    assert_eq!(error_in("a = A()\na.y = 1\ndel a.y"), "8:6 cannot delete 'y': only properties with a deleter can be deleted yet");
     assert_eq!(error_in("A().x()"), "6:4 this is int, which cannot be called");
     assert_eq!(error_in("A.f(1, 2)"), "6:2 'A.f' takes 1 argument(s), got 2");
     assert_eq!(error_in("A.y = 2"), "6:1 'A' has no class variable 'y'; assign it in the class body first");
@@ -457,6 +469,24 @@ fn class_member_errors() {
     assert_eq!(error("class A:\n  def __iter__(self): return A()\nfor x in A(): pass\n"),
         "3:10 '__iter__' returns an object of 'A', which has no '__next__'");
     assert_eq!(error("a = 1 @ 2\n"), "1:7 unsupported operand types for @: int and int");
+}
+
+#[test]
+fn local_class_errors() {
+    assert_eq!(error("def f():\n  n = 0\n  class A:\n    def g(self): return n\n  n = 1\n  return A().g()\nf()\n"),
+        "4:5 a method cannot use the variable 'n' of a function around its class, because it can change after the class is defined; keep it in an object or a list");
+    assert_eq!(error("def f(x):\n  if x:\n    class A: pass\n  else:\n    class A: pass\nf(1)\n"),
+        "3:5 'A' is the name of a class and of something else in this function, which is not supported");
+    assert_eq!(error("def f(x):\n  class A:\n    @staticmethod\n    def g(): return x\n  return A.g()\nf(1)\n"),
+        "3:5 only methods that get an object can use the variable 'x' of a function around their class");
+}
+
+#[test]
+fn not_implemented_errors() {
+    assert_eq!(error("def f(): return NotImplemented\nf()\n"),
+        "1:17 NotImplemented can only be returned by the methods for operators and comparisons");
+    assert_eq!(error("class A:\n  def __eq__(self, o):\n    try: return NotImplemented\n    finally: pass\nA() == A()\n"),
+        "3:17 'return NotImplemented' in a 'try' or 'with' block is not supported yet");
 }
 
 #[test]

@@ -982,6 +982,9 @@ pub enum Pattern {
     Starred(Box<Pattern>),
     /// Assigns one value to several targets.
     Chain(Vec<Pattern>),
+    /// Assigns a hidden variable, and then calls a method that uses it, such as
+    /// the setter of a property.
+    Call { var: VarRef, call: Expr },
 }
 
 impl Pattern {
@@ -1102,8 +1105,9 @@ pub enum ExprKind {
     /// Assigns a hidden variable for the time that `body` is evaluated.
     Let { var: VarRef, value: Box<Expr>, body: Box<Expr> },
     /// Creates an object, and calls the function `init` for it. The first
-    /// `positional` arguments have no names.
-    New { class: usize, init: Option<(usize, Vec<Passed>)>, args: Vec<Expr>, positional: usize },
+    /// `positional` arguments have no names. Before that, the object gets some
+    /// variables in hidden attributes.
+    New { class: usize, init: Option<(usize, Vec<Passed>)>, args: Vec<Expr>, positional: usize, captures: Vec<(Field, Expr)> },
     /// The constructor of the builtin exceptions, for an existing object.
     InitException { object: Box<Expr>, args: Vec<Expr> },
     /// Calls a method of the argument with index `object`, whose class selects

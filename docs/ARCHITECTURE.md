@@ -96,7 +96,22 @@ one variable, the program is loaded and typed again with one copy for both place
 
 `src/library/_builtins.py` has functions for uses of builtins and operators that are easier
 to write in Python: `sum(items, start)`, `x in range(...)` and `a ** -b`. `replace_builtin`
-in `src/modules.rs` puts calls of them into the program.
+in `src/modules.rs` puts calls of them into the program. It also has the class `slice`, which
+objects get for `x[a:b]`.
+
+## Classes
+
+If code outside of a class assigns an attribute that no method assigns, the analysis notes it
+and starts again with that attribute (`analyze_types` in `src/semantic/mod.rs`).
+
+A class in a function gets a name such as `f.<locals>.C` and is one class for the whole
+program, however often the function runs. The variables of the function that its methods use
+are kept in hidden attributes of each object, which `ExprKind::New` sets before `__init__`
+runs. Methods read them first.
+
+`return NotImplemented` raises a hidden exception. The analysis knows which methods can do
+that (`Instance::declines`), and only calls of those catch it, see `with_fallback` in
+`src/semantic/classes.rs`.
 
 ## Generators
 

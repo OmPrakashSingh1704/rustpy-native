@@ -165,7 +165,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// The local variable of an instance that a capture stands for.
-    fn captured_variable(&mut self, instance: usize, capture: &Capture) -> usize {
+    pub(super) fn captured_variable(&mut self, instance: usize, capture: &Capture) -> usize {
         let mut name = capture.name_in(self.owner_key(instance));
         if self.instances[instance].renamed.contains(&name) {
             name.push_str("@value");
@@ -316,7 +316,7 @@ impl<'a> Analyzer<'a> {
         };
         if let Some(class) = self.class_named(cx, name) {
             early(cx.defined.contains(&class.0.name) || self.classes[class.0.id].pos.line == 0)?;
-            return Ok(Some(self.class_value(class, pos)));
+            return self.class_value(cx, class, pos).map(Some);
         }
         // In the body of a class, a method can have another name.
         let name = &cx.scoped(name).to_string();
@@ -333,13 +333,22 @@ impl<'a> Analyzer<'a> {
     }
 
     /// A class as a function that creates objects.
-    pub(super) fn class_value(&mut self, class: Class, pos: Pos) -> Expr {
+    pub(super) fn class_value(&mut self, cx: &Context, class: Class, pos: Pos) -> Result<Expr> {
+        let captures = self.captured_attributes(cx, class, pos)?.into_iter().map(|(_, value)| value).collect();
         let data = &self.classes[class.0.id];
         let (name, lookup) = (&class.0.name, data.lookup.clone());
         let imported = with_module(name).contains(MODULE_MARK);
         let module = if data.pos.line == 0 || imported { "" } else { "__main__." };
         let id = self.callable(CallableKey::Class(lookup), classes::last_part(name), format!("class '{module}{}'", qualified(name)));
-        self.value(id, Vec::new(), pos)
+        Ok(self.value(id, captures, pos))
+    }
+
+    /// The types of what the methods of a class use of functions around it.
+    fn captured_types(&self, class: &str) -> Vec<Type> {
+        let Some(local) = self.local_classes.get(class) else { return Vec::new() };
+        let info = self.classes.iter().find(|c| c.lookup == *class).expect("the class exists").info;
+        let ty = |capture: &Capture| info.field(&capture.hidden()).map_or(Type::Unknown, |field| self.fields[field.id].ty);
+        local.captures.iter().map(ty).collect()
     }
 
     /// A method of a class as a function whose first argument is the object.
@@ -427,6 +436,10 @@ impl<'a> Analyzer<'a> {
         let mut args: Vec<ast::Expr> = params.iter().map(|name| variable(name)).collect();
         params.extend(named.iter().map(|name| format!("argument {name}")));
         let keywords = named.iter().map(|name| (name.to_string(), variable(&format!("argument {name}")))).collect();
+        if let CallableKey::Class(name) = key {
+            // The function value has what the class captures.
+            params.extend(self.local_classes.get(name).into_iter().flat_map(|class| &class.captures).map(Capture::hidden));
+        }
         let call = match key {
             CallableKey::Bound { .. } => {
                 params.push("the object".into());
@@ -552,6 +565,9 @@ impl<'a> Analyzer<'a> {
                     let mut types: Vec<Type> = order.iter().map(|i| given.values[*i].ty).collect();
                     if let CallableKey::Bound { .. } = key {
                         types.push(self.callables[info.id].object);
+                    }
+                    if let CallableKey::Class(name) = &key {
+                        types.extend(self.captured_types(name));
                     }
                     let Some(function) = self.specialize(&wrapper, types, pos)? else { continue };
                     if let CallableKey::Bound { .. } = key {
@@ -829,6 +845,9 @@ impl<'a> Analyzer<'a> {
                         Captured { ty: self.instances[parent].locals[index].ty, cell: c.cell }
                     };
                     captures.iter().map(captured).collect()
+                }
+                CallableKey::Class(name) => {
+                    self.captured_types(&name).into_iter().map(|ty| Captured { ty, cell: false }).collect()
                 }
                 CallableKey::Bound { .. } => vec![Captured { ty: self.callables[id].object, cell: false }],
                 _ => Vec::new(),

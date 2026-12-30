@@ -6,7 +6,7 @@
 pub mod ast;
 pub mod generators;
 
-use crate::error::{err, Pos, Result, LIBRARY_FILES};
+use crate::error::{err, Pos, Result, LIBRARY_FILES, SLICE};
 use crate::lexer::token::{Token, TokenKind};
 use ast::*;
 
@@ -315,6 +315,7 @@ impl Parser<'_> {
             TokenKind::RightShiftEqual => Some(BinaryOp::Shr),
             _ => return Ok(StmtKind::Expr(target)),
         };
+        let target = sliced_item(target);
         assignable(&target)?;
         if matches!(target.kind, ExprKind::Tuple(_)) && (op.is_some() || annotation.is_some()) {
             return err(target.pos, "this kind of assignment needs a single target");
@@ -354,7 +355,8 @@ impl Parser<'_> {
         Ok(target)
     }
 
-    /// Parses `name` or `name, (name, *name)`.
+    /// Parses `name` or `name, (name, *name)`, where names can also be items
+    /// and attributes.
     fn target_list(&mut self) -> Result<Expr> {
         self.nested(|p| {
             let pos = p.pos();
@@ -367,7 +369,10 @@ impl Parser<'_> {
                     p.expect(&TokenKind::RightParen)?;
                 } else {
                     let starred = p.eat(&TokenKind::Star);
-                    let target = Expr { kind: ExprKind::Name(p.identifier()?), pos };
+                    let target = p.postfix()?;
+                    if !matches!(target.kind, ExprKind::Name(_) | ExprKind::Attribute { .. } | ExprKind::Index { .. }) {
+                        return err(pos, "expected a name, an item or an attribute");
+                    }
                     targets.push(if starred { Expr { kind: ExprKind::Starred(Box::new(target)), pos } } else { target });
                 }
                 if !p.eat(&TokenKind::Comma) {
@@ -445,6 +450,7 @@ impl Parser<'_> {
         let mut clauses = Vec::new();
         while self.eat(&TokenKind::For) {
             let target = self.loop_target()?;
+            only_names(&target)?;
             let iterable = self.or_expression()?;
             let mut conditions = Vec::new();
             while self.eat(&TokenKind::If) {
@@ -567,8 +573,8 @@ impl Parser<'_> {
     }
 
     fn class(&mut self, decorators: Vec<Expr>) -> Result<StmtKind> {
-        if self.in_function || self.blocks > self.classes.len() as u32 {
-            return err(self.pos(), "classes can only be defined at the top level or directly in a class");
+        if !self.in_function && self.blocks > self.classes.len() as u32 {
+            return err(self.pos(), "classes can only be defined at the top level, in a function or directly in a class");
         }
         self.advance();
         let name = self.identifier()?;
@@ -594,9 +600,13 @@ impl Parser<'_> {
             // Every class derives from it anyway.
             bases.pop();
         }
+        let outer = (self.in_function, self.blocks, self.loops, self.can_yield, self.in_async);
+        (self.in_function, self.blocks, self.loops, self.can_yield, self.in_async) =
+            (false, self.classes.len() as u32, 0, false, false);
         self.classes.push(name.clone());
         let body = self.block();
         self.classes.pop();
+        (self.in_function, self.blocks, self.loops, self.can_yield, self.in_async) = outer;
         Ok(StmtKind::ClassDef(ClassDef { name, bases, body: body?, decorators }))
     }
 
@@ -1265,11 +1275,32 @@ fn push_text(parts: &mut Vec<FStringPart>, text: &str) {
 /// Collects the targets of `del`, which can be in parentheses.
 fn deleted(target: Expr, out: &mut Vec<Expr>) -> Result<()> {
     match target.kind {
-        ExprKind::Name(_) | ExprKind::Index { .. } => out.push(target),
+        ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Attribute { .. } => out.push(target),
+        ExprKind::Slice { .. } => out.push(sliced_item(target)),
         ExprKind::Tuple(targets) => return targets.into_iter().try_for_each(|target| deleted(target, out)),
-        _ => return err(target.pos, "'del' only supports names and items, as in 'del x' and 'del d[key]'"),
+        _ => return err(target.pos, "'del' only supports names, items and attributes, as in 'del x' and 'del d[key]'"),
     }
     Ok(())
+}
+
+/// Makes `base[slice(lower, upper, step)]` of `base[lower:upper:step]`.
+fn sliced_item(target: Expr) -> Expr {
+    let ExprKind::Slice { base, lower, upper, step } = target.kind else { return target };
+    let pos = target.pos;
+    let bound = |bound: Option<Box<Expr>>| bound.map_or(Expr { kind: ExprKind::None, pos }, |bound| *bound);
+    let args = [lower, upper, step].map(bound).into();
+    let index = Expr { kind: ExprKind::Call { function: SLICE.into(), args, keywords: Vec::new() }, pos };
+    Expr { kind: ExprKind::Index { base, index: Box::new(index) }, pos }
+}
+
+/// Checks the target of a comprehension, whose variables are its own.
+fn only_names(target: &Expr) -> Result<()> {
+    match &target.kind {
+        ExprKind::Name(_) => Ok(()),
+        ExprKind::Tuple(targets) => targets.iter().try_for_each(only_names),
+        ExprKind::Starred(target) => only_names(target),
+        _ => err(target.pos, "a comprehension can only assign to names"),
+    }
 }
 
 /// Checks that an expression can be the target of an assignment.

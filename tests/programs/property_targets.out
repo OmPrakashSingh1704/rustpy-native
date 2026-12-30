@@ -1,0 +1,27 @@
+set 1
+1 2
+set 5
+set 0
+0
+set 1
+1
+set a
+0 a
+set b
+1 b
+set 9
+9 9
+item 0 p
+item a q
+item 1 r
+{0: 'p', 'a': 'q', 1: 'r'}
+set 1
+set 9
+1 9
+deleting
+gone
+4
+s 3
+d
+deleting
+[2] 5

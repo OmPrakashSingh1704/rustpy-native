@@ -129,18 +129,20 @@ number that needs more than 63 bits switches to a larger form by itself.
 - default values, keyword arguments, `*args`, `**kwargs`, `f(*items)`, `f(**options)`
 - classes: attributes, methods, class variables, inheritance also from several classes,
   overriding, `super()`, `isinstance`, `issubclass`, `type(x)`, `is`;
-  `@property`, `@staticmethod`, `@classmethod` and other
-  decorators of methods and classes; nested classes and other code in a class body
+  `@property` with setter and deleter, `@staticmethod`, `@classmethod` and other
+  decorators of methods and classes; classes in
+  classes and functions; new attributes from outside, as in `obj.x = 1`;
+  other code in a class body
 - exceptions: `try` with `except`, `else` and `finally`, `raise`, `assert`, `with`,
   the builtin exception classes and subclasses of them; every runtime error except
   running out of memory can be caught
 - special methods: `__init__`, `__str__`, `__repr__`, `__eq__`, `__lt__` and the
   other comparisons, `__hash__`, `__len__`, `__bool__`, `__contains__`,
-  `__getitem__`, `__setitem__`, `__delitem__`, `__getattr__`, `__iter__`, `__next__`,
+  `__getitem__`, `__setitem__`, `__delitem__` (also with slices), `__getattr__`, `__iter__`, `__next__`,
   `__reversed__`, `__call__`, `__enter__`, `__exit__`, `__format__`, `__int__`,
-  `__float__`, `__abs__`, `__round__`, `__divmod__`, `__neg__`, `__pos__`,
+  `__float__`, `__index__`, `__bytes__`, `__abs__`, `__round__`, `__divmod__`, `__neg__`, `__pos__`,
   `__invert__`, and `+ - * / // % ** @ & | ^ << >>` with their reflected and
-  in-place forms
+  in-place forms; they can return `NotImplemented`
 - modules: `import` of your own files and packages, and parts of `math`, `cmath`, `random`,
   `sys`, `time`, `os` and `os.path`; `deque`, `Counter`, `defaultdict` and `OrderedDict` from
   `collections`; most of `itertools`; `datetime` with fixed time zones

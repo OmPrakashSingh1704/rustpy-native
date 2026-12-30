@@ -30,14 +30,16 @@ mod sets;
 mod text;
 pub mod typed;
 
-use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, MODULE_MARK};
+use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, LOCALS, MODULE_MARK, SLICE};
 use crate::parser::ast::{self, BinaryOp, LogicalOp, UnaryOp};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use calls::Given;
+pub(crate) use classes::name_inner_classes;
 use classes::ClassData;
 use functions::Callable;
 use generators::viewed;
 use scopes::label;
+pub(crate) use scopes::local_classes;
 use typed::*;
 
 #[derive(Debug)]
@@ -56,7 +58,24 @@ pub fn analyze(module: &ast::Module) -> Result<Analysis> {
     })
 }
 
+/// Attributes that are not visible in the methods of a class: its name and that
+/// of the attribute.
+type Extra = BTreeSet<(String, String)>;
+
+/// Code outside of a class can give its objects more attributes. Which class that
+/// is only shows with the types, so the analysis then starts again.
 fn analyze_types(module: &ast::Module) -> Result<Analysis> {
+    let mut extra = Extra::new();
+    loop {
+        let known = extra.len();
+        let result = analyze_with(module, &mut extra);
+        if extra.len() == known {
+            return result;
+        }
+    }
+}
+
+fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
     let nested = classes::with_nested_names(module);
     let module = nested.as_ref().unwrap_or(module);
     let extended = exceptions::with_builtin_classes(module);
@@ -78,8 +97,15 @@ fn analyze_types(module: &ast::Module) -> Result<Analysis> {
             return err(stmt.pos, format!("function '{}' is defined twice", def.name));
         }
     }
-    let (classes, fields) = classes::collect(module, &mut functions, &mut module_names)?;
-    let module_cells = scopes::scan(module, &mut functions)?;
+    let (classes, fields) = classes::collect(module, &mut functions, &mut module_names, extra)?;
+    let (module_cells, local_classes) = scopes::scan(module, &mut functions)?;
+    let before = extra.len();
+    for (name, class) in &local_classes {
+        extra.extend(class.captures.iter().map(|capture| (name.clone(), capture.hidden())));
+    }
+    if extra.len() > before {
+        return err(Pos::default(), "more attributes were found");
+    }
     for source in functions.values() {
         for name in &source.globals {
             if functions.contains_key(name) || classes.iter().any(|c| c.info.0.name == *name) {
@@ -96,6 +122,7 @@ fn analyze_types(module: &ast::Module) -> Result<Analysis> {
         }
     }
 
+    let known = extra.len();
     let mut deleted_globals = HashSet::new();
     for source in functions.values() {
         let mut deleted = HashSet::new();
@@ -103,7 +130,13 @@ fn analyze_types(module: &ast::Module) -> Result<Analysis> {
         deleted_globals.extend(deleted.intersection(&source.globals).cloned());
     }
 
+    let mut assigned = HashSet::new();
+    classes::attribute_targets(&module.body, &|_| false, &mut assigned);
+
     let mut analyzer = Analyzer {
+        extra,
+        local_classes,
+        assigned_attributes: assigned,
         functions,
         deleted_globals,
         module_names,
@@ -120,6 +153,9 @@ fn analyze_types(module: &ast::Module) -> Result<Analysis> {
         callables: Vec::new(),
         live: Vec::new(),
         has_asyncio: exceptions::any_statement(&module.body, &|stmt| matches!(stmt.kind, ast::StmtKind::ImportAsyncio)),
+        uses_not_implemented: exceptions::any_statement(&module.body, &|stmt| {
+            matches!(&stmt.kind, ast::StmtKind::Return(Some(value)) if exceptions::gives_not_implemented(value))
+        }),
     };
     for settled in [false, true] {
         (analyzer.settled, analyzer.changed) = (settled, true);
@@ -127,6 +163,9 @@ fn analyze_types(module: &ast::Module) -> Result<Analysis> {
             analyzer.changed = false;
             analyzer.round(module)?;
         }
+    }
+    if analyzer.extra.len() > known {
+        return err(Pos::default(), "more attributes were found");
     }
     analyzer.find_live();
     analyzer.strict = true;
@@ -286,6 +325,9 @@ struct Source<'a> {
     parent: String,
     /// What is passed to it after the arguments.
     captures: Vec<scopes::Capture>,
+    /// For a method of a class in a function, what it uses of the functions
+    /// around the class. The object has it in hidden attributes.
+    attributes: Vec<scopes::Capture>,
     /// Nested functions of functions around this one that it uses, by name.
     outer: HashMap<String, String>,
     /// Its variables that nested functions use while they can still change.
@@ -327,6 +369,7 @@ impl<'a> Source<'a> {
             bound: false,
             parent: String::new(),
             captures: Vec::new(),
+            attributes: Vec::new(),
             outer: HashMap::new(),
             cells: HashSet::new(),
         })
@@ -356,6 +399,8 @@ struct Instance {
     returned: bool,
     /// Whether calls always end with an exception.
     never_returns: bool,
+    /// Whether it can return `NotImplemented`.
+    declines: bool,
 }
 
 impl Default for Type {
@@ -372,6 +417,12 @@ struct Analyzer<'a> {
     fields: Vec<FieldInfo>,
     /// The functions for [`HOOKS`], by class and position.
     hooks: HashMap<(usize, usize), usize>,
+    /// The attributes that only code outside of a class assigns.
+    extra: &'a mut Extra,
+    /// The classes that functions define, by name.
+    local_classes: HashMap<String, scopes::LocalClass>,
+    /// All attributes that the program assigns in any way.
+    assigned_attributes: HashSet<String>,
     /// Every name the module assigns, directly or through `global`. Class
     /// variables are called `Class.variable`.
     module_names: HashSet<String>,
@@ -397,6 +448,8 @@ struct Analyzer<'a> {
     live: Vec<bool>,
     /// Whether the program imports `asyncio`.
     has_asyncio: bool,
+    /// Whether the program contains `return NotImplemented`.
+    uses_not_implemented: bool,
 }
 
 /// The variables certainly assigned at a program point; `None` if the point is
@@ -492,7 +545,9 @@ impl<'a> Analyzer<'a> {
             straight: instance != 0,
             captured: HashSet::new(),
         };
-        let typed = self.block(&mut cx, body)?;
+        let mut typed = Vec::new();
+        self.load_attributes(&mut cx, &mut typed)?;
+        typed.extend(self.block(&mut cx, body)?);
         if cx.flow.is_some() {
             // Control can reach the end, which returns None.
             self.returns(&cx, Type::None, Pos::default())?;
@@ -569,6 +624,10 @@ impl<'a> Analyzer<'a> {
             locals.push(new);
             locals.len() - 1
         })))
+    }
+
+    fn variable_type(&mut self, cx: &Context, var: VarRef) -> Type {
+        self.variable(cx, var).ty
     }
 
     fn variable(&mut self, cx: &Context, var: VarRef) -> &mut Variable {
@@ -955,6 +1014,7 @@ impl<'a> Analyzer<'a> {
                 let mut value = self.expr(cx, value)?;
                 let source = base;
                 let base = self.expr(cx, base)?;
+                self.no_slice(base.ty, index)?;
                 if base.ty.is_mixed() {
                     let make = |base, value: Option<ast::Expr>| {
                         vec![ast::StmtKind::AssignIndex { base, index: index.clone(), value: value.expect("given") }]
@@ -974,6 +1034,7 @@ impl<'a> Analyzer<'a> {
             }
             ast::StmtKind::AugAssignIndex { base, index, op, value } => {
                 let found = self.expr(cx, base)?.ty;
+                self.no_slice(found, index)?;
                 if found.is_mixed() {
                     let make = |base, _| {
                         vec![ast::StmtKind::AugAssignIndex { base, index: index.clone(), op: *op, value: value.clone() }]
@@ -1092,6 +1153,7 @@ impl<'a> Analyzer<'a> {
                 }
                 Stmt::UpdateAttribute { target, value }
             }
+            ast::StmtKind::Return(Some(value)) if exceptions::gives_not_implemented(value) => self.decline(cx, value, pos)?,
             ast::StmtKind::Return(value) => {
                 let mut value = match value {
                     Some(value) => Some(self.expr(cx, value)?),
@@ -1107,6 +1169,10 @@ impl<'a> Analyzer<'a> {
                         "__len__" => self.whole(value),
                         _ => {}
                     }
+                }
+                if value.as_ref().is_some_and(|value| self.never_returns(value)) {
+                    cx.flow = None;
+                    return Ok(value.map(Stmt::Expr));
                 }
                 self.returns(cx, value.as_ref().map_or(Type::None, |v| v.ty), pos)?;
                 if let Some(value) = &mut value {
@@ -1215,9 +1281,20 @@ impl<'a> Analyzer<'a> {
             }
             return Ok(Stmt::Delete { var, name: name.clone(), checked, pos });
         }
+        if let ast::ExprKind::Attribute { object, name } = &target.kind {
+            let object = self.expr(cx, object)?;
+            if object.ty == Type::Unknown && !self.strict {
+                return Ok(Stmt::Expr(object));
+            }
+            if !self.is_property_of(&object, name) {
+                return err(target.pos, format!("cannot delete '{name}': only properties with a deleter can be deleted yet"));
+            }
+            return self.delete_property(cx, object, name, pos).map(Stmt::Expr);
+        }
         let ast::ExprKind::Index { base, index } = &target.kind else { unreachable!("the parser checks targets") };
         let source = base;
         let base = self.expr(cx, base)?;
+        self.no_slice(base.ty, index)?;
         if base.ty.is_mixed() {
             let make = |base, _| {
                 let kind = ast::ExprKind::Index { base: Box::new(base), index: index.clone() };
@@ -1367,6 +1444,7 @@ impl<'a> Analyzer<'a> {
         let mut typed = Vec::new();
         for arg in args {
             let mut arg = self.expr(cx, arg)?;
+            self.as_index(cx, &mut arg)?;
             self.some(&mut arg, "TypeError: 'NoneType' object cannot be interpreted as an integer");
             self.only_int(cx, &mut arg, "TypeError: '{}' object cannot be interpreted as an integer")?;
             self.whole(&mut arg);
@@ -1443,6 +1521,7 @@ impl<'a> Analyzer<'a> {
 
     fn index(&mut self, cx: &mut Context, index: &ast::Expr) -> Result<Expr> {
         let mut index = self.expr(cx, index)?;
+        self.as_index(cx, &mut index)?;
         self.some(&mut index, "TypeError: indices must be integers or slices, not NoneType");
         self.only_int(cx, &mut index, "TypeError: indices must be integers or slices, not {}")?;
         self.fit(&mut index, Builtin::Index);
@@ -1775,7 +1854,14 @@ impl<'a> Analyzer<'a> {
                 Pattern::Var(self.assign(cx, &name, ty, pos)?)
             }
             ast::ExprKind::Index { base, index } => {
-                let (mut base, index) = self.subscript(cx, base, index)?;
+                let typed = self.expr(cx, base)?;
+                if let Type::Class(_) = typed.ty {
+                    let index = self.expr(cx, index)?;
+                    return self.bind_call(cx, ty, pos, |s, cx, value| {
+                        s.invoke(cx, typed, "__setitem__", Given::plain(vec![index, value]), 0, pos)
+                    });
+                }
+                let (mut base, index) = self.subscript_of(cx, typed, index)?;
                 self.item_type(cx, &mut base, ty, pos)?;
                 self.known_items(&base)?;
                 Pattern::Item { base, index }
@@ -1785,6 +1871,12 @@ impl<'a> Analyzer<'a> {
                     return Ok(Pattern::Var(self.assign(cx, &variable, ty, pos)?));
                 }
                 let object = self.expr(cx, object)?;
+                if self.is_property_of(&object, name) {
+                    return self.bind_call(cx, ty, pos, |s, cx, value| match s.set_property(cx, object, name, value, pos)? {
+                        Ok(call) => Ok(call),
+                        Err(_) => unreachable!("this is a property"),
+                    });
+                }
                 let (object, field) = self.attribute_target(cx, object, name, ty, pos)?;
                 Pattern::Attribute { object, field: field.unwrap_or(Field { slot: 0, id: 0 }) }
             }
@@ -1838,6 +1930,23 @@ impl<'a> Analyzer<'a> {
         })
     }
 
+    /// A target that needs a call to assign it.
+    fn bind_call(
+        &mut self,
+        cx: &mut Context,
+        ty: Type,
+        pos: Pos,
+        call: impl FnOnce(&mut Self, &mut Context, Expr) -> Result<Expr>,
+    ) -> Result<Pattern> {
+        let name = format!("target@{}:{}", pos.line, pos.col);
+        let var = self.assign(cx, &name, ty, pos)?;
+        let value = self.load(cx, &name, pos)?;
+        if value.ty == Type::Unknown {
+            return Ok(Pattern::Var(var));
+        }
+        Ok(Pattern::Call { var, call: call(self, cx, value)? })
+    }
+
     /// What the variables of a pattern say about the type of its value, of
     /// which `source` is known.
     fn pattern_type(&mut self, cx: &Context, pattern: &Pattern, source: Type) -> Type {
@@ -1845,7 +1954,7 @@ impl<'a> Analyzer<'a> {
             return self.pattern_type(cx, pattern, *inner).or_none();
         }
         match (pattern, source) {
-            (Pattern::Var(var), _) => self.variable(cx, *var).ty,
+            (Pattern::Var(var) | Pattern::Call { var, .. }, _) => self.variable(cx, *var).ty,
             (Pattern::Item { base, .. }, _) => base.ty.item(),
             (Pattern::Attribute { field, .. }, _) => self.fields.get(field.id).map_or(Type::Unknown, |field| field.ty),
             (Pattern::Starred(pattern), _) => self.pattern_type(cx, pattern, source),
@@ -2694,6 +2803,15 @@ impl<'a> Analyzer<'a> {
                     certain.get_or_insert_with(|| cx.flow.clone());
                     let equality = matches!(op, ast::CompareOp::Eq | ast::CompareOp::Ne);
                     let none = left == Type::None || right.ty == Type::None;
+                    let defines = |ty: Type| matches!(ty, Type::Class(class)
+                        if self.has_method(class, "__eq__") || self.has_method(class, "__ne__"));
+                    if none && equality && rest.len() == 1 && (defines(left) || defines(right.ty)) {
+                        let object = if left == Type::None { right } else { *first };
+                        return Ok(self.equals_none(cx, object, *op, pos)?.expect("this is an object"));
+                    }
+                    if rest.len() == 1 && self.can_order(left, *op, right.ty) {
+                        return self.ordering(cx, *first, *op, right, pos);
+                    }
                     if none && (equality || !self.strict) {
                         left = right.ty;
                         typed.push((*op, right));
@@ -2715,8 +2833,18 @@ impl<'a> Analyzer<'a> {
                             if rest.len() > 1 {
                                 return err(right.pos, "'__ne__' in a chain of comparisons is not supported");
                             }
-                            let result = self.invoke(cx, *first, "__ne__", Given::plain(vec![right]), 0, pos)?;
+                            let differ = |s: &mut Self, left: Expr, mut right: Vec<Expr>, _: Type| {
+                                s.reflected_unequal(cx, left, right.remove(0), pos)
+                            };
+                            let result = if self.uses_not_implemented {
+                                self.with_fallback(cx, *first, "__ne__", vec![right], pos, differ)?
+                            } else {
+                                self.invoke(cx, *first, "__ne__", Given::plain(vec![right]), 0, pos)?
+                            };
                             return Ok(Expr { kind: ExprKind::Truthy(Box::new(result)), ty: Type::Bool, pos });
+                        }
+                        if equality && rest.len() == 1 && a.0.group != b.0.group && (defines(left) || defines(right.ty)) {
+                            return self.equals_other(cx, *first, *op, right, pos);
                         }
                         self.comparable(a, *op, b, right.pos)?;
                         left = right.ty;
@@ -2889,17 +3017,47 @@ impl<'a> Analyzer<'a> {
         if base.ty.is_mixed() {
             return self.mixed_index(cx, base, index, pos);
         }
-        if base.ty.is_tuple() {
-            return self.tuple_item(cx, base, index, pos);
-        }
         if let Type::Class(_) = base.ty {
             let index = self.expr(cx, index)?;
             return self.invoke(cx, base, "__getitem__", Given::plain(vec![index]), 0, pos);
+        }
+        if let Some(part) = self.slice_value(cx, &base, index)? {
+            let given = Given::plain(vec![base, part]);
+            return self.call_directly(cx, &format!("_part{MODULE_MARK}_builtins"), None, Some(given), pos);
+        }
+        if base.ty.is_tuple() {
+            return self.tuple_item(cx, base, index, pos);
         }
         let (base, index) = self.subscript_of(cx, base, index)?;
         self.known_items(&base)?;
         let ty = base.ty.item();
         Ok(Expr { kind: ExprKind::Index { base: Box::new(base), index: Box::new(index) }, ty, pos })
+    }
+
+    /// The index into a list and the like, if it is an object that `slice` made.
+    fn slice_value(&mut self, cx: &mut Context, base: &Expr, index: &ast::Expr) -> Result<Option<Expr>> {
+        let exists = self.functions.contains_key(&format!("_part{MODULE_MARK}_builtins"));
+        let is_sequence = matches!(base.ty, Type::List(_) | Type::Str | Type::Bytes | Type::Tuple(_) | Type::Row(_));
+        if !exists || !is_sequence || !matches!(index.kind, ast::ExprKind::Name(_) | ast::ExprKind::Attribute { .. } | ast::ExprKind::Call { .. }) {
+            return Ok(None);
+        }
+        let flow = cx.flow.clone();
+        let value = self.expr(cx, index)?;
+        if matches!(value.ty, Type::Class(class) if class.0.name == SLICE) {
+            return Ok(Some(value));
+        }
+        cx.flow = flow;
+        Ok(None)
+    }
+
+    /// Fails for a slice of something else than an object, where it would have
+    /// to change.
+    fn no_slice(&self, base: Type, index: &ast::Expr) -> Result<()> {
+        let is_slice = matches!(&index.kind, ast::ExprKind::Call { function, .. } if function == SLICE);
+        if is_slice && !matches!(base, Type::Class(_) | Type::Unknown) {
+            return err(index.pos, format!("a slice of {base} cannot be assigned or deleted yet"));
+        }
+        Ok(())
     }
 
     /// Types `base[lower:upper:step]`.
@@ -2915,6 +3073,15 @@ impl<'a> Analyzer<'a> {
         if base.ty.is_mixed() {
             return self.mixed_slice(cx, *base, [lower, upper, step], pos);
         }
+        if let Type::Class(class) = base.ty {
+            if self.is_library_class(class) {
+                return err(pos, format!("cannot slice {}", base.ty));
+            }
+            let bound = |bound: &Option<Box<ast::Expr>>| bound.as_ref().map_or(ast::Expr { kind: ast::ExprKind::None, pos }, |b| (**b).clone());
+            let args = [lower, upper, step].map(bound);
+            let index = self.call(cx, SLICE, &args, &[], pos)?;
+            return self.invoke(cx, *base, "__getitem__", Given::plain(vec![index]), 0, pos);
+        }
         let has_step = step.is_some();
         let mut bound = |bound: &Option<Box<ast::Expr>>| -> Result<Option<Box<Expr>>> {
             let Some(bound) = bound else { return Ok(None) };
@@ -2922,6 +3089,10 @@ impl<'a> Analyzer<'a> {
                 return Ok(None);
             }
             let mut value = self.expr(cx, bound)?;
+            if value.ty == Type::None && matches!(value.kind, ExprKind::Load { .. } | ExprKind::Attribute { .. }) {
+                return Ok(None);
+            }
+            self.as_index(cx, &mut value)?;
             self.soften(&mut value);
             self.only_int(cx, &mut value, "TypeError: slice indices must be integers or None or have an __index__ method")?;
             self.clamp(&mut value);
@@ -3431,6 +3602,7 @@ impl<'a> Analyzer<'a> {
         }
         if let "hex" | "oct" | "bin" = name {
             let mut value = typed.pop().unwrap();
+            self.as_index(cx, &mut value)?;
             self.some(&mut value, "TypeError: 'NoneType' object cannot be interpreted as an integer");
             if !matches!(value.ty, Type::Int | Type::Big | Type::Bool | Type::Unknown) {
                 return err(value.pos, format!("{name}() needs an int, not {}", value.ty));

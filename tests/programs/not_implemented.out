@@ -1,0 +1,9 @@
+[V1, V2, V3] V4 a True
+False True False False odd
+True False
+unsupported operand type(s) for +: 'P' and 'P'
+unsupported operand type(s) for +: 'P' and 'int'
+True True False
+False True True False
+True True False
+True True False
