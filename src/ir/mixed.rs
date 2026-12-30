@@ -121,7 +121,13 @@ impl<'a> Lowering<'a> {
         };
         let number = self.int(kind(value.1));
         let item = self.define(|dst| Instruction::ToItem { dst, src: value.0 });
-        self.runtime(&rt::MIXED_NEW, vec![number, item])
+        match self.renewed.filter(|_| matches!(value.1, Type::Int | Type::Big | Type::Float | Type::Bool)) {
+            Some(var) => {
+                let old = self.read(var);
+                self.runtime(&rt::MIXED_RENEW, vec![old, number, item])
+            }
+            None => self.runtime(&rt::MIXED_NEW, vec![number, item]),
+        }
     }
 
     /// Converts an owned mixed value to a type that includes it, where that

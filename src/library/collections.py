@@ -434,8 +434,11 @@ class Counter(_Dict):
             for key, count in iterable.items():
                 self._data[key] = count + self._data.get(key, 0)
         else:
+            data = self._data
+            if isinstance(iterable, list) and __count_items(data, iterable):
+                return
             for key in iterable:
-                self._data[key] = self._data.get(key, 0) + 1
+                data[key] = data.get(key, 0) + 1
 
     def subtract(self, iterable=None, /):
         if iterable is None:

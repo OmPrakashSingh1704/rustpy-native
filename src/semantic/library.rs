@@ -1,7 +1,7 @@
 //! String methods, and builtins that are one call to the runtime.
 
 use super::*;
-use crate::runtime::NATIVES;
+use crate::runtime::{Kind, NATIVES};
 
 /// The codes of `py_str_is` in the runtime.
 const QUESTIONS: &[&str] = &[
@@ -44,6 +44,9 @@ impl<'a> Analyzer<'a> {
         let native = special.or_else(|| NATIVES.iter().find(|native| native.name == name)).unwrap_or_else(|| panic!("no native function {name}"));
         assert_eq!(native.params.len(), args.len(), "arguments of {name}");
         for (arg, kind) in args.iter_mut().zip(native.params) {
+            if let (Kind::Values, Type::List(_)) | (Kind::Entries, Type::Dict(..)) = (kind, arg.ty) {
+                continue;
+            }
             self.soften(arg);
             let wanted = kind.to_type();
             match wanted {

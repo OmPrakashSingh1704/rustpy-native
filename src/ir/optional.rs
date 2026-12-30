@@ -225,9 +225,13 @@ impl<'a> Lowering<'a> {
 
     /// Evaluates an expression as a value of another type. It is owned.
     pub(super) fn expr_as(&mut self, expr: &Expr, to: Type) -> Reg {
+        let renewed = self.renewed;
         let value = self.expr(expr);
         self.at = expr.pos;
-        self.convert((value, expr.ty), to)
+        self.renewed = renewed;
+        let result = self.convert((value, expr.ty), to);
+        self.renewed = None;
+        result
     }
 
     /// Like [`Self::operand_unless`], as a value of another type.

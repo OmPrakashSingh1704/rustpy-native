@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("json.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("alloc.rs"), include_str!("hash.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("json.rs"), include_str!("system.rs"));
 
 /// The part that is only in modules for CPython.
 pub const PYTHON_SOURCE: &str = include_str!("python.rs");
@@ -42,6 +42,8 @@ runtime! {
     // Mixed values. The first argument is the kind of the second one, which this
     // takes over.
     MIXED_NEW = "py_mixed_new"(I64, I64) -> Ptr;
+    // For a number that replaces the first argument in a variable.
+    MIXED_RENEW = "py_mixed_renew"(Ptr, I64, I64) -> Ptr;
     MIXED_RELEASE = "py_mixed_release"(Ptr);
     MIXED_TO_STR = "py_mixed_to_str"(Ptr) -> Ptr or error;
     MIXED_TYPE_NAME = "py_mixed_type_name"(Ptr) -> Ptr;
@@ -441,6 +443,10 @@ pub enum Kind {
     Ints,
     /// Any value that JSON can have, also None.
     Json,
+    /// A list of values of any type.
+    Values,
+    /// A dict of any type.
+    Entries,
 }
 
 impl Kind {
@@ -457,6 +463,8 @@ impl Kind {
             Kind::Floats => Type::Float.list(),
             Kind::Ints => Type::Int.list(),
             Kind::Json => Type::Json.or_none(),
+            Kind::Values => Type::Unknown.list(),
+            Kind::Entries => Type::dict(Type::Unknown, Type::Unknown),
         }
     }
 }
@@ -546,6 +554,10 @@ natives! {
     "time_counter_ns"() -> Int;
     "time_sleep"(Float) -> Nothing;
     "time_zone_offset"(Int) -> Int;
+    "date_to_days"(Int, Int, Int) -> Int;
+    "date_to_us"(Int, Int, Int, Int, Int, Int, Int) -> Int;
+    "date_from_days"(Int) -> Int;
+    "time_from_us"(Int) -> Int;
     "sys_argv"() -> Texts;
     "sys_platform"() -> Text;
     // (path, mode, encoding, what to do with errors, how to treat line ends)
@@ -580,11 +592,13 @@ natives! {
     "os_variable"(Text) -> Text;
     // Patterns and templates are numbers. -1 stands for an error.
     "re_compile"(Text, Int) -> Int;
+    "count_items"(Entries, Values) -> Truth;
     "json_read"(Text) -> Json;
     "json_problem"() -> Text;
     "json_problem_place"() -> Int;
     "json_begin"() -> Nothing;
     "json_result"() -> Text;
+    "json_write"(Values, Text, Text, Text, Truth, Truth, Truth, Truth) -> Truth;
     "json_end"() -> Nothing;
     "json_put"(Text) -> Nothing;
     "json_put_int"(Int) -> Nothing;

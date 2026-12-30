@@ -42,6 +42,26 @@ pub extern "C" fn py_mixed_new(kind: i64, value: u64) -> *mut PyMixed {
     mixed
 }
 
+/// Like [`py_mixed_new`], for a number that the caller will store in a variable
+/// instead of `old`. If nothing else has `old`, it gets the number and another
+/// owner, which the caller removes as usual.
+#[no_mangle]
+pub unsafe extern "C" fn py_mixed_renew(old: *mut PyMixed, kind: i64, value: u64) -> *mut PyMixed {
+    if !old.is_null() {
+        check_alive(old);
+        let is_plain = match (*old).kind as i64 {
+            KIND_INT | KIND_FLOAT | KIND_BOOL => true,
+            KIND_BIG => is_small((*old).value),
+            _ => false,
+        };
+        if (*old).refs == 1 && is_plain {
+            ((*old).refs, (*old).kind, (*old).value) = (2, kind as usize, value);
+            return old;
+        }
+    }
+    py_mixed_new(kind, value)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn py_mixed_release(mixed: *mut PyMixed) {
     if mixed.is_null() {
@@ -60,7 +80,7 @@ pub unsafe extern "C" fn py_mixed_release(mixed: *mut PyMixed) {
     }
     static WAITING: Single<Waiting> = Single(std::cell::UnsafeCell::new(Waiting { depth: 0, values: Vec::new() }));
     let (kind, value) = ((*mixed).kind as i64, (*mixed).value);
-    if let KIND_INT | KIND_FLOAT | KIND_BOOL | KIND_STR = kind {
+    if let KIND_INT | KIND_BIG | KIND_FLOAT | KIND_BOOL | KIND_STR = kind {
         release_values(kind, [&value]);
     } else {
         let waiting = WAITING.0.get();
@@ -128,6 +148,11 @@ pub unsafe extern "C" fn py_mixed_fail(message: *const PyStr, mixed: *const PyMi
 /// `a op b` for values of any kinds. `op` is a `CompareOp` as an integer.
 #[no_mangle]
 pub unsafe extern "C" fn py_values_compare(first: i64, a: u64, second: i64, b: u64, op: i64, line: i64) -> u8 {
+    match (resolve(first, a), resolve(second, b)) {
+        ((KIND_INT, a), (KIND_INT, b)) => return satisfies(Some((a as i64).cmp(&(b as i64))), op),
+        ((KIND_FLOAT, a), (KIND_FLOAT, b)) => return satisfies(f64::from_bits(a).partial_cmp(&f64::from_bits(b)), op),
+        _ => {}
+    }
     guard(|| {
         if op < 2 {
             return (kinds_equal(first, a, second, b) == (op == 0)) as u8;

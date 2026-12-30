@@ -80,7 +80,7 @@ impl<'a> Lowering<'a> {
         self.narrowed(word, self.at)
     }
 
-    pub(super) fn big_divmod(&mut self, expr: &Expr, left: &Expr, right: &Expr) -> Reg {
+    pub(super) fn big_divmod(&mut self, expr: &Expr, left: &Expr, right: &Expr) -> [Value; 2] {
         let Type::Tuple(&[_, rest_type]) = expr.ty else { unreachable!("divmod gives two numbers") };
         let lhs = self.big_operand(left, &[right]);
         let rhs = self.big_operand(right, &[]);
@@ -94,7 +94,7 @@ impl<'a> Lowering<'a> {
         self.unhold(quotient);
         self.done(rhs);
         self.done(lhs);
-        self.tuple(vec![(quotient, Type::Big), (rest, rest_type)])
+        [(quotient, Type::Big), (rest, rest_type)]
     }
 
     /// A builtin function whose argument or result is a big integer. `None` if

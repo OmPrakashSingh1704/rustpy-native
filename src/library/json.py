@@ -1,7 +1,7 @@
 # What `loads` returns has the type `Json` of the compiler: a value that says
 # itself whether it is a text, a number, a list and so on, see
 # `src/semantic/typed.rs`. The runtime reads it. Writing is done here, because it
-# must work for all types.
+# must work for all types. For the usual ones, the runtime does it.
 
 
 class JSONDecodeError(ValueError):
@@ -96,9 +96,10 @@ def _write_list(value, level, options, default):
         __json_put("[]")
         return
     separator = "[" + options.newline(level + 1)
+    later = options.item_separator + options.newline(level + 1)
     for item in value:
         __json_put(separator)
-        separator = options.item_separator + options.newline(level + 1)
+        separator = later
         _write(item, level + 1, options, default)
     __json_put(options.newline(level) + "]")
 
@@ -189,7 +190,8 @@ def dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_
     options = _Options(skipkeys, ensure_ascii, allow_nan, spaces, item_separator, key_separator, sort_keys)
     __json_begin()
     try:
-        _write(obj, 0, options, default)
+        if not __json_write([obj], item_separator, key_separator, options.indent, options.is_split, ensure_ascii, allow_nan, sort_keys):
+            _write(obj, 0, options, default)
     except RecursionError:
         # In a browser, the stack can end before `_MOST_LEVELS`.
         if check_circular and _is_circular(obj):

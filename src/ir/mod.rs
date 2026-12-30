@@ -253,6 +253,11 @@ struct Lowering<'a> {
     flags: Vec<Option<LocalId>>,
     /// The cell of each source variable that has one.
     cells: Vec<Option<LocalId>>,
+    /// Hidden variables that would only be copies of others at the moment.
+    copies: Vec<(VarRef, VarRef)>,
+    /// The variable that gets the value of the expression, as soon as that is known.
+    /// A mixed value can then be used again for the new number.
+    renewed: Option<VarRef>,
     registers: u32,
     /// A block without a terminator is still being filled.
     blocks: Vec<(Vec<Instruction>, Option<Terminator>)>,
@@ -538,6 +543,8 @@ impl<'a> Lowering<'a> {
             locals: source.locals.iter().map(|v| machine_type(v.ty)).collect(),
             flags: Vec::new(),
             cells: Vec::new(),
+            copies: Vec::new(),
+            renewed: None,
             registers: 0,
             blocks: vec![(Vec::new(), None)],
             current: BlockId(0),
@@ -1424,8 +1431,10 @@ impl<'a> Lowering<'a> {
                     self.assign(*var, value);
                     return;
                 }
-                let new = self.expr(value);
-                self.replace(*var, (new, value.ty));
+                let ty = self.variable_type(*var);
+                self.renewed = ty.is_mixed().then_some(*var);
+                let new = self.expr_as(value, ty);
+                self.replace(*var, (new, ty));
             }
             Stmt::AssignIndex { base, index, value } => {
                 // Python evaluates the value first.
@@ -1525,6 +1534,12 @@ impl<'a> Lowering<'a> {
                         extend(self, list);
                         self.store_attribute(object.value.0, *field, (list, ty));
                         self.done(object);
+                    }
+                    // The list in a value of several types stays where it is.
+                    ExprKind::Cast { .. } | ExprKind::Unwrap { .. } => {
+                        let list = self.expr(target);
+                        extend(self, list);
+                        self.release((list, ty));
                     }
                     _ => unreachable!("only variables, items and attributes are extended"),
                 }
@@ -1749,12 +1764,44 @@ impl<'a> Lowering<'a> {
         tuple
     }
 
+    /// The quotient and the rest, which the caller owns.
+    fn divmod(&mut self, expr: &Expr, left: &Expr, right: &Expr) -> [Value; 2] {
+        if let Type::Tuple([Type::Big, _]) = expr.ty {
+            return self.big_divmod(expr, left, right);
+        }
+        let after = |ty: Type| if ty == Type::Big { Type::Float } else { ty };
+        let lhs = (self.number(left), after(left.ty));
+        let rhs = (self.number(right), after(right.ty));
+        let ints = left.ty != Type::Float && right.ty != Type::Float;
+        let (lhs, rhs) = if ints {
+            (self.to_int(lhs), self.to_int(rhs))
+        } else {
+            (self.to_float(lhs), self.to_float(rhs))
+        };
+        if let (true, ExprKind::Int(divisor @ 1..)) = (ints, &right.kind) {
+            let quotient = self.define(|dst| Instruction::IntFloorDivConst { dst, lhs, divisor: *divisor });
+            let rest = self.define(|dst| Instruction::IntModConst { dst, lhs, divisor: *divisor });
+            return [(quotient, Type::Int), (rest, Type::Int)];
+        }
+        let (ty, functions) = if ints {
+            (Type::Int, [&rt::INT_FLOOR_DIV, &rt::INT_MOD])
+        } else {
+            (Type::Float, [&rt::FLOAT_FLOOR_DIV, &rt::FLOAT_MOD])
+        };
+        functions.map(|function| (self.runtime_line(function, vec![lhs, rhs], expr.pos), ty))
+    }
+
     /// Evaluates a value for a pattern, without making a tuple that would be
     /// taken apart at once, as in `a, b = b, a`.
     fn pending(&mut self, pattern: &Pattern, value: &Expr) -> Pending {
         match (pattern, &value.kind) {
             (Pattern::Tuple(parts, _), ExprKind::Tuple(items)) if !parts.iter().any(Pattern::is_starred) => {
                 Pending::Tuple(parts.iter().zip(items).map(|(part, item)| self.pending(part, item)).collect())
+            }
+            (Pattern::Tuple(parts, _), ExprKind::DivMod { left, right }) if parts.len() == 2 && !parts.iter().any(Pattern::is_starred) => {
+                let items = self.divmod(value, left, right);
+                items.iter().for_each(|item| self.hold(*item));
+                Pending::Tuple(items.map(Pending::Value).into())
             }
             _ => {
                 let value = (self.expr(value), value.ty);
@@ -2357,6 +2404,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn load_variable(&mut self, var: VarRef, name: &str, checked: bool, pos: Pos) -> Reg {
+        let var = self.copies.iter().rev().find(|(copy, _)| *copy == var).map_or(var, |(_, source)| *source);
         if checked {
             let flag = match var {
                 VarRef::Local(index) if self.cells[index].is_some() => {
@@ -2523,6 +2571,8 @@ impl<'a> Lowering<'a> {
 
     /// Evaluates an expression. The result is owned by the caller.
     fn expr(&mut self, expr: &Expr) -> Reg {
+        // Only for what is evaluated last.
+        let renewed = self.renewed.take();
         match &expr.kind {
             ExprKind::Int(value) => self.int(*value),
             ExprKind::BigInt(digits) => self.constant(Constant::Number(digits.clone())),
@@ -2720,23 +2770,8 @@ impl<'a> Lowering<'a> {
                 self.done(base);
                 result
             }
-            ExprKind::DivMod { left, right } if matches!(expr.ty, Type::Tuple([Type::Big, _])) => self.big_divmod(expr, left, right),
             ExprKind::DivMod { left, right } => {
-                let after = |ty: Type| if ty == Type::Big { Type::Float } else { ty };
-                let lhs = (self.number(left), after(left.ty));
-                let rhs = (self.number(right), after(right.ty));
-                let ints = left.ty != Type::Float && right.ty != Type::Float;
-                let (lhs, rhs) = if ints {
-                    (self.to_int(lhs), self.to_int(rhs))
-                } else {
-                    (self.to_float(lhs), self.to_float(rhs))
-                };
-                let (ty, functions) = if ints {
-                    (Type::Int, [&rt::INT_FLOOR_DIV, &rt::INT_MOD])
-                } else {
-                    (Type::Float, [&rt::FLOAT_FLOOR_DIV, &rt::FLOAT_MOD])
-                };
-                let items = functions.map(|function| (self.runtime_line(function, vec![lhs, rhs], expr.pos), ty));
+                let items = self.divmod(expr, left, right);
                 self.tuple(items.to_vec())
             }
             ExprKind::Append { list, value } => {
@@ -2833,7 +2868,13 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Conditional { condition, then_value, else_value } => {
                 let condition = self.expr(condition);
-                self.choose(condition, expr.ty, |s| s.expr_as(then_value, expr.ty), |s| s.expr_as(else_value, expr.ty))
+                let branch = |value| {
+                    move |s: &mut Self| {
+                        s.renewed = renewed;
+                        s.expr_as(value, expr.ty)
+                    }
+                };
+                self.choose(condition, expr.ty, branch(then_value), branch(else_value))
             }
             ExprKind::CallValue { callee, targets, args } => self.call_value(expr, callee, targets, args),
             ExprKind::Function { function, captures } if captures.is_empty() => {
@@ -2868,8 +2909,20 @@ impl<'a> Lowering<'a> {
                 name
             }
             ExprKind::Let { var, value, body } => {
+                if let ExprKind::Load { var: source, checked: false, .. } = value.kind {
+                    let is_same = self.variable_type(source) == self.variable_type(*var) && value.ty == self.variable_type(source);
+                    let changes = |var| self.is_shared(var) || reaches(body, var, false);
+                    if is_same && !changes(source) && !changes(*var) {
+                        self.copies.push((*var, source));
+                        self.renewed = renewed;
+                        let result = self.expr(body);
+                        self.copies.pop();
+                        return result;
+                    }
+                }
                 let new = self.expr(value);
                 self.replace(*var, (new, value.ty));
+                self.renewed = renewed;
                 let result = self.expr(body);
                 if value.ty.is_heap() {
                     let null = self.define(|dst| Instruction::ConstNull { dst });

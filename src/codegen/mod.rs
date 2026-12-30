@@ -23,12 +23,18 @@ const EXPORTED: &str = "py_call";
 /// Holds the pending exception, see `py_raised` in the runtime.
 const RAISED: &str = "py_raised";
 
+mod hash {
+    include!("../runtime/hash.rs");
+}
+
 /// Offsets in the runtime's `PyList`. The length is there in all objects.
 const LIST_LEN: i32 = 8;
 const LIST_ITEMS: i32 = 24;
 /// Where the items of a tuple start, see `PyTuple` in the
 /// runtime, and the attributes in a `PyObject`.
 const TUPLE_ITEMS: i64 = 24;
+/// The kind of integers of any size in the runtime.
+const BIG_KIND: i64 = 21;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -62,16 +68,20 @@ pub fn compile(module: &ir::Module, want_listing: bool) -> Result<(Vec<u8>, List
     let mut data = Vec::new();
     for (i, text) in module.strings.iter().enumerate() {
         // The layout of `PyStr` in the runtime: a reference count of -1, which
-        // marks an immortal string, then the length, the capacity, the number of
-        // characters and the contents.
+        // marks an immortal string, then the length, the capacity or here the hash,
+        // the number of characters and the contents.
         // Big integers have a sign there instead.
-        let (contents, chars) = match text {
-            Constant::Text(text) => (text.as_bytes().to_vec(), text.chars().count()),
-            Constant::Number(digits) => (digits.iter().flat_map(|digit| digit.to_ne_bytes()).collect(), 0),
+        let (contents, chars, hash) = match text {
+            Constant::Text(text) => (text.as_bytes().to_vec(), text.chars().count(), hash::hash_bytes(text.as_bytes())),
+            Constant::Number(digits) => {
+                let bytes: Vec<u8> = digits.iter().flat_map(|digit| digit.to_ne_bytes()).collect();
+                let capacity = bytes.len() as u64;
+                (bytes, 0, capacity)
+            }
         };
         let mut bytes = (-1i64).to_ne_bytes().to_vec();
         bytes.extend_from_slice(&contents.len().to_ne_bytes());
-        bytes.extend_from_slice(&contents.len().to_ne_bytes());
+        bytes.extend_from_slice(&hash.to_ne_bytes());
         bytes.extend_from_slice(&chars.to_ne_bytes());
         bytes.extend_from_slice(&contents);
         data.push(define_data(&mut object, &format!("str.{i}"), Linkage::Local, false, Some(bytes))?);
@@ -420,7 +430,8 @@ impl<'a, 'b> Translator<'a, 'b> {
             Instruction::IntFloorDivConst { dst, lhs, divisor } => {
                 let lhs = self.get(lhs);
                 let quotient = self.builder.ins().sdiv_imm_s(lhs, divisor);
-                let remainder = self.builder.ins().srem_imm_s(lhs, divisor);
+                let product = self.builder.ins().imul_imm_s(quotient, divisor);
+                let remainder = self.builder.ins().isub(lhs, product);
                 let sign = self.builder.ins().sshr_imm_u(remainder, 63);
                 (dst, self.builder.ins().iadd(quotient, sign))
             }
@@ -539,6 +550,14 @@ impl<'a, 'b> Translator<'a, 'b> {
             }
             Instruction::CallRuntime { dst, function, ref args } => {
                 let args: Vec<Value> = args.iter().map(|a| self.get(*a)).collect();
+                if self.count_reference(function, &args)? {
+                    return Ok(());
+                }
+                if function.name == "py_mixed_renew" {
+                    let value = self.renew(function, &args)?;
+                    self.set(dst.expect("it returns a value"), value);
+                    return Ok(());
+                }
                 let value = match self.small_ints(function, &args)? {
                     Some(value) => value,
                     None => self.call_runtime(function, &args)?,
@@ -551,6 +570,78 @@ impl<'a, 'b> Translator<'a, 'b> {
         };
         self.set(dst, value);
         Ok(())
+    }
+
+    /// Adds or removes an owner of an object without a call, unless the runtime has
+    /// to do more: the object has no other owner, it is immortal, or a checked build
+    /// has marked it as freed. Every object starts with its reference count. Returns
+    /// false for other functions.
+    fn count_reference(&mut self, function: &'static RuntimeFn, args: &[Value]) -> Result<bool, Error> {
+        let (change, can_be_null) = match function.name {
+            "py_retain" => (1, false),
+            "py_retain_or_none" | "py_object_retain" => (1, true),
+            "py_release" | "py_mixed_release" | "py_list_release" | "py_dict_release" | "py_tuple_release" | "py_set_release"
+            | "py_object_release" => (-1, true),
+            _ => return Ok(false),
+        };
+        let object = args[0];
+        let (long, next) = (self.builder.create_block(), self.builder.create_block());
+        if can_be_null {
+            let exists = self.builder.create_block();
+            self.builder.ins().brif(object, exists, &[], next, &[]);
+            self.builder.switch_to_block(exists);
+        }
+        self.builder.set_cold_block(long);
+        let count = self.builder.ins().load(types::I64, MemFlagsData::trusted(), object, 0);
+        let least = if change > 0 { 0 } else { 1 };
+        let usual = self.builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, count, least);
+        let short = self.builder.create_block();
+        self.builder.ins().brif(usual, short, &[], long, &[]);
+        self.builder.switch_to_block(short);
+        let count = self.builder.ins().iadd_imm_s(count, change);
+        self.builder.ins().store(MemFlagsData::trusted(), count, object, 0);
+        self.builder.ins().jump(next, &[]);
+        self.builder.switch_to_block(long);
+        self.call_runtime(function, args)?;
+        self.builder.ins().jump(next, &[]);
+        self.builder.switch_to_block(next);
+        Ok(true)
+    }
+
+    /// Puts a number into a mixed value that has one owner and holds a number of the
+    /// same kind, as `py_mixed_renew` does. The kind of big integers needs a look at
+    /// the number, because large ones are objects.
+    fn renew(&mut self, function: &'static RuntimeFn, args: &[Value]) -> Result<Value, Error> {
+        let (old, kind, value) = (args[0], args[1], args[2]);
+        let (exists, short, long, next) =
+            (self.builder.create_block(), self.builder.create_block(), self.builder.create_block(), self.builder.create_block());
+        self.builder.set_cold_block(long);
+        self.builder.ins().brif(old, exists, &[], long, &[]);
+        self.builder.switch_to_block(exists);
+        let flags = MemFlagsData::trusted();
+        let owners = self.builder.ins().load(types::I64, flags, old, 0);
+        let known = self.builder.ins().load(types::I64, flags, old, LIST_LEN);
+        let number = self.builder.ins().load(types::I64, flags, old, TUPLE_ITEMS as i32);
+        let is_alone = self.builder.ins().icmp_imm_s(IntCC::Equal, owners, 1);
+        let is_same = self.builder.ins().icmp(IntCC::Equal, known, kind);
+        let is_other = self.builder.ins().icmp_imm_s(IntCC::NotEqual, kind, BIG_KIND);
+        let is_odd = self.builder.ins().ireduce(types::I8, number);
+        let is_odd = self.builder.ins().band_imm_u(is_odd, 1);
+        let is_plain = self.builder.ins().bor(is_other, is_odd);
+        let usual = self.builder.ins().band(is_alone, is_same);
+        let usual = self.builder.ins().band(usual, is_plain);
+        self.builder.ins().brif(usual, short, &[], long, &[]);
+        self.builder.switch_to_block(short);
+        let owners = self.builder.ins().iconst(types::I64, 2);
+        self.builder.ins().store(flags, owners, old, 0);
+        self.builder.ins().store(flags, value, old, TUPLE_ITEMS as i32);
+        self.builder.ins().jump(next, &[BlockArg::Value(old)]);
+        self.builder.switch_to_block(long);
+        let new = self.call_runtime(function, args)?.expect("it returns a value");
+        self.builder.ins().jump(next, &[BlockArg::Value(new)]);
+        let result = self.builder.append_block_param(next, types::I64);
+        self.builder.switch_to_block(next);
+        Ok(result)
     }
 
     /// Most integers are small, and `src/runtime/bigint.rs` keeps the number n as
@@ -642,13 +733,14 @@ impl<'a, 'b> Translator<'a, 'b> {
                 }
                 ("py_big_floor_div" | "py_big_mod", _, Some(other)) => {
                     // See `IntFloorDivConst`.
-                    let rest = ins.srem(number, other);
+                    let quotient = ins.sdiv(number, other);
+                    let product = self.builder.ins().imul(quotient, other);
+                    let rest = self.builder.ins().isub(number, product);
                     let sign = self.builder.ins().sshr_imm_u(rest, 63);
                     let value = if name == "py_big_mod" {
                         let correction = self.builder.ins().band(sign, other);
                         self.builder.ins().iadd(rest, correction)
                     } else {
-                        let quotient = self.builder.ins().sdiv(number, other);
                         self.builder.ins().iadd(quotient, sign)
                     };
                     let double = self.builder.ins().ishl_imm_u(value, 1);

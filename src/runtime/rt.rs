@@ -248,6 +248,7 @@ pub struct PyStr {
     /// read-only memory. The program has one thread, so no atomics are needed.
     refs: i64,
     len: usize,
+    /// For literals, the hash.
     capacity: usize,
     /// The number of characters. Equal to `len` if the text is all ASCII, which
     /// makes indexing fast.
@@ -443,6 +444,13 @@ unsafe fn push(s: *mut PyStr, text: &str, chars: usize) {
     (*s).chars += chars;
 }
 
+/// For texts such as numbers, in which each byte is a character.
+fn new_ascii(text: &str) -> *const PyStr {
+    let s = heap::allocate(text.len());
+    unsafe { push(s, text, text.len()) };
+    s
+}
+
 fn new_str(text: &str) -> *const PyStr {
     let s = heap::allocate(text.len());
     unsafe { push(s, text, text.chars().count()) };
@@ -546,12 +554,12 @@ fn int_repr(n: i64, buffer: &mut [u8; 20]) -> &str {
 
 #[no_mangle]
 pub extern "C" fn py_int_to_str(n: i64) -> *const PyStr {
-    new_str(int_repr(n, &mut [0; 20]))
+    new_ascii(int_repr(n, &mut [0; 20]))
 }
 
 #[no_mangle]
 pub extern "C" fn py_float_to_str(n: f64) -> *const PyStr {
-    new_str(&float_repr(n))
+    new_ascii(float_repr(n, &mut [0; 32]))
 }
 
 #[no_mangle]
@@ -563,36 +571,127 @@ fn bool_repr(b: u8) -> &'static str {
     if b != 0 { "True" } else { "False" }
 }
 
+/// Text on the stack that numbers are written to.
+struct NumberText {
+    bytes: [u8; 32],
+    len: usize,
+}
+
+impl std::fmt::Write for NumberText {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let end = self.len + text.len();
+        self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// The digits of a positive number without the point, and the exponent of the first.
+fn shortest_digits(n: f64, digits: &mut [u8; 20]) -> (usize, i32) {
+    use std::fmt::Write;
+    let read = |text: &[u8], digits: &mut [u8; 20]| {
+        let (mut count, mut at) = (0, 0);
+        while text[at] != b'e' {
+            if text[at] != b'.' {
+                digits[count] = text[at];
+                count += 1;
+            }
+            at += 1;
+        }
+        let negative = text[at + 1] == b'-';
+        let size = text[at + 1 + negative as usize..].iter().fold(0, |sum, digit| sum * 10 + (digit - b'0') as i32);
+        (count, if negative { -size } else { size })
+    };
+    let mut text = NumberText { bytes: [0; 32], len: 0 };
+    write!(text, "{n:e}").expect("fits");
+    let (count, exponent) = read(&text.bytes[..text.len], digits);
+    // Rust and Python agree on how many digits are needed. When two such decimals
+    // are equally close, Python takes the even one, which is also how Rust rounds
+    // to a given precision. The number is then an odd multiple of half of the last
+    // place, 10 ** place / 2, and so it has exactly `place - 1` factors of two.
+    let place = exponent - (count as i32 - 1);
+    let bits = n.to_bits();
+    let (power, fraction) = ((bits >> 52) as i32, bits & ((1 << 52) - 1));
+    let twos = match power {
+        0 => fraction.trailing_zeros() as i32 - 1074,
+        _ => (fraction | 1 << 52).trailing_zeros() as i32 + power - 1075,
+    };
+    if twos == place - 1 {
+        let even = format!("{n:.*e}", count - 1);
+        if even.parse() == Ok(n) {
+            return read(even.as_bytes(), digits);
+        }
+    }
+    (count, exponent)
+}
+
 /// Formats like Python's `repr`: the shortest digits that round-trip, with an
 /// exponent when it is below -4 or at least 16.
-fn float_repr(n: f64) -> String {
+fn float_repr(n: f64, buffer: &mut [u8; 32]) -> &str {
     if n.is_nan() {
-        return "nan".into();
+        return "nan";
     }
     if n.is_infinite() {
-        return if n > 0.0 { "inf" } else { "-inf" }.into();
+        return if n > 0.0 { "inf" } else { "-inf" };
     }
-    // Rust and Python agree on how many digits are needed. When two such
-    // decimals are equally close, Python takes the even one, which is also how
-    // Rust rounds to a given precision.
-    let mut scientific = format!("{n:e}");
-    let precision = scientific.split('e').next().unwrap().split_once('.').map_or(0, |(_, f)| f.len());
-    let even = format!("{n:.precision$e}");
-    let rounded = even.parse() == Ok(n);
-    if rounded {
-        scientific = even;
+    let mut len = 0;
+    let mut put = |bytes: &[u8]| {
+        buffer[len..len + bytes.len()].copy_from_slice(bytes);
+        len += bytes.len();
+    };
+    if n.is_sign_negative() {
+        put(b"-");
     }
-    let (digits, exponent) = scientific.split_once('e').unwrap();
-    let exponent: i32 = exponent.parse().unwrap();
-    if n != 0.0 && !(-4..16).contains(&exponent) {
-        let sign = if exponent < 0 { '-' } else { '+' };
-        return format!("{digits}e{sign}{:02}", exponent.abs());
+    let size = n.abs();
+    if size < 1e15 && size == size as i64 as f64 {
+        put(int_repr(size as i64, &mut [0; 20]).as_bytes());
+        put(b".0");
+    } else {
+        let mut digits = [0; 20];
+        let (count, exponent) = shortest_digits(size, &mut digits);
+        let digits = &digits[..count];
+        if !(-4..16).contains(&exponent) {
+            put(&digits[..1]);
+            if count > 1 {
+                put(b".");
+                put(&digits[1..]);
+            }
+            put(if exponent < 0 { b"e-" } else { b"e+" });
+            if exponent.abs() < 10 {
+                put(b"0");
+            }
+            put(int_repr(exponent.abs() as i64, &mut [0; 20]).as_bytes());
+        } else if exponent < 0 {
+            put(&b"0.000"[..(1 - exponent) as usize]);
+            put(digits);
+        } else {
+            let whole = exponent as usize + 1;
+            put(&digits[..whole.min(count)]);
+            put(&b"0000000000000000"[..whole.saturating_sub(count)]);
+            put(b".");
+            put(if count > whole { &digits[whole..] } else { b"0" });
+        }
     }
-    let decimals = precision as i32 - exponent;
-    if rounded && decimals > 0 {
-        return format!("{n:.*}", decimals as usize);
+    std::str::from_utf8(&buffer[..len]).unwrap()
+}
+
+/// `n` with a few decimals, rounded as Python does it: exactly, and halves to even.
+/// For numbers whose digits fit in an integer.
+fn fixed_digits(n: f64, decimals: usize) -> Option<i64> {
+    let bits = n.to_bits();
+    // The number is `fraction` / 2 ** `shift`.
+    let shift = 1075 - (bits >> 52) as i32;
+    if !(1..=120).contains(&shift) {
+        return None;
     }
-    format!("{n:?}")
+    let fraction = bits & ((1 << 52) - 1) | 1 << 52;
+    if decimals > 10 {
+        return None;
+    }
+    let scaled = fraction as u128 * 10u64.pow(decimals as u32) as u128;
+    let digits = i64::try_from(scaled >> shift).ok().filter(|digits| *digits < i64::MAX)?;
+    let (rest, half) = (scaled & ((1 << shift) - 1), 1 << (shift - 1));
+    Some(digits + (rest > half || rest == half && digits & 1 == 1) as i64)
 }
 
 #[no_mangle]
@@ -602,7 +701,7 @@ pub extern "C" fn py_print_int(n: i64) {
 
 #[no_mangle]
 pub extern "C" fn py_print_float(n: f64) {
-    write(&float_repr(n));
+    write(float_repr(n, &mut [0; 32]));
 }
 
 #[no_mangle]
@@ -1099,14 +1198,35 @@ fn without_underscores(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// White space around numbers is ignored, and digits can be of any script.
+/// White space around numbers is ignored, except for the separators from 0x1c to
+/// 0x1f. Digits can be of any script.
 fn number_text(text: &str) -> String {
     let digit = |c: char| decimal_value(c).map_or(c, |value| (b'0' + value as u8) as char);
-    text.trim_matches(is_space).chars().map(digit).collect()
+    text.trim_matches(char::is_whitespace).chars().map(digit).collect()
+}
+
+/// Reads the usual integers of up to 18 digits quickly. `None` says nothing.
+fn parse_short_int(text: &str) -> Option<i64> {
+    let bytes = text.trim_ascii().as_bytes();
+    let (negative, digits) = match bytes {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        _ => (false, bytes),
+    };
+    if !(1..=18).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let size = digits.iter().fold(0, |sum, digit| sum * 10 + (digit - b'0') as i64);
+    Some(if negative { -size } else { size })
 }
 
 /// Reads an integer. The error is `true` if it is only too large.
 fn parse_int(text: &str, mut base: u32) -> Result<i64, bool> {
+    if base == 10 {
+        if let Some(value) = parse_short_int(text) {
+            return Ok(value);
+        }
+    }
     let text = number_text(text);
     let (negative, mut digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -1159,6 +1279,13 @@ pub unsafe extern "C" fn py_str_to_int(s: *const PyStr, base: i64, line: i64) ->
 #[no_mangle]
 pub unsafe extern "C" fn py_str_to_float(s: *const PyStr, line: i64) -> f64 {
     guard(|| {
+        // Most texts have nothing special, not even `inf` or underscores.
+        let plain = text(s).trim_ascii();
+        if plain.bytes().all(|c| matches!(c, b'0'..=b'9' | b'.' | b'-' | b'+' | b'e' | b'E')) {
+            if let Ok(value) = plain.parse() {
+                return value;
+            }
+        }
         let digits = number_text(text(s));
         // Only digits can have underscores between them, unlike the "e".
         let misplaced = digits.contains('_') && digits.contains(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E'))
@@ -1504,7 +1631,7 @@ unsafe fn value_repr(kind: i64, value: u64, out: &mut String) {
     let (kind, value) = resolve(kind, value);
     match kind {
         KIND_INT => out.push_str(int_repr(value as i64, &mut [0; 20])),
-        KIND_FLOAT => out.push_str(&float_repr(f64::from_bits(value))),
+        KIND_FLOAT => out.push_str(float_repr(f64::from_bits(value), &mut [0; 32])),
         KIND_BOOL => out.push_str(bool_repr(value as u8)),
         KIND_STR => str_repr(text(value as *const PyStr), out),
         KIND_SHOWN => out.push_str(text(value as *const PyStr)),
@@ -3082,9 +3209,12 @@ pub struct PyDict {
     /// All entries before this one have been removed.
     first: usize,
     /// Open addressing with linear probing: 0 for a free place, or else the
-    /// index of an entry plus 1. The size is a power of two, or 0.
+    /// index of an entry plus 1. The size is a power of two, or 0 as long as there
+    /// are at most [`SMALL_DICT`] entries, which are searched one by one.
     table: Vec<u32>,
 }
+
+const SMALL_DICT: usize = 8;
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -3098,24 +3228,19 @@ struct Entry {
 /// This can call `__hash__`, and looking for a key `__eq__`. These can fail, and
 /// even change the dict.
 unsafe fn hash_key(kind: i64, key: u64) -> u64 {
-    fn mix(state: u64, word: u64) -> u64 {
-        let product = (state ^ word) as u128 * 0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835;
-        (product as u64) ^ ((product >> 64) as u64)
-    }
     if kind & 255 == KIND_INT {
         return mix(1, key) | 1 << 63;
     }
     let (kind, key) = resolve_value(kind, key);
     let hash = match kind {
         KIND_STR | KIND_BYTES => {
-            let bytes = raw(key as *const PyStr);
-            let mut chunks = bytes.chunks_exact(8);
-            let mut hash = bytes.len() as u64;
-            for chunk in &mut chunks {
-                hash = mix(hash, u64::from_le_bytes(chunk.try_into().unwrap()));
+            let text = key as *const PyStr;
+            // Constants of the program have their hash here.
+            #[cfg(target_pointer_width = "64")]
+            if (*text).capacity >> 63 != 0 {
+                return (*text).capacity as u64;
             }
-            let tail = chunks.remainder().iter().fold(0, |tail, byte| tail << 8 | *byte as u64);
-            mix(hash, tail)
+            hash_bytes(raw(text))
         }
         KIND_TUPLE => {
             let tuple = key as *const PyTuple;
@@ -3262,32 +3387,54 @@ impl PyDict {
     }
 
     unsafe fn find(this: *const PyDict, hash: u64, key: u64) -> Option<usize> {
-        Self::find_kind::<true>(this, hash, (*this).kind, key)
+        // Comparing these runs no code of the program.
+        match (*this).kind & 255 {
+            KIND_INT => dict(this).find_plain(hash, |other| other == key),
+            KIND_STR if key != 0 => {
+                let bytes = raw(key as *const PyStr);
+                dict(this).find_plain(hash, |other| other == key || other != 0 && raw(other as *const PyStr) == bytes)
+            }
+            _ => Self::find_kind::<true>(this, hash, (*this).kind, key),
+        }
+    }
+
+    #[inline(always)]
+    fn find_plain(&self, hash: u64, is_key: impl Fn(u64) -> bool) -> Option<usize> {
+        let is_found = |entry: &Entry| entry.hash == hash && is_key(entry.key);
+        if self.table.is_empty() {
+            return self.entries.iter().position(is_found);
+        }
+        let mask = self.table.len() - 1;
+        let mut place = hash as usize & mask;
+        loop {
+            let index = (self.table[place] as usize).checked_sub(1)?;
+            if is_found(&self.entries[index]) {
+                return Some(index);
+            }
+            place = (place + 1) & mask;
+        }
     }
 
     /// Like [`Self::find`], for a key of a kind that keys in the dict may not
     /// have, unless `SAME` says that they do.
     unsafe fn find_kind<const SAME: bool>(this: *const PyDict, hash: u64, kind: i64, key: u64) -> Option<usize> {
-        let mask = dict(this).table.len().checked_sub(1)?;
-        let mut place = hash as usize & mask;
+        let size = dict(this).table.len();
+        let mask = size.wrapping_sub(1);
+        // For a small dict, this is the index of an entry.
+        let mut place = if size == 0 { 0 } else { hash as usize & mask };
         loop {
             // Comparing objects can change the dict, so nothing is kept.
             let now = dict(this);
-            let index = (now.table[place] as usize).checked_sub(1)?;
-            let entry = now.entries[index];
-            if SAME && now.kind & 255 == KIND_INT {
-                // This runs no code of the program.
-                if entry.hash == hash && entry.key == key {
-                    return Some(index);
-                }
-            } else if entry.hash == hash {
+            let index = if size == 0 { place } else { (now.table[place] as usize).checked_sub(1)? };
+            let entry = if size == 0 { *now.entries.get(index)? } else { now.entries[index] };
+            if entry.hash == hash {
                 let equal = if SAME {
                     values_equal(now.kind, entry.key, key)
                 } else {
                     kinds_equal(now.kind & 255, entry.key, kind & 255, key)
                 };
                 let now = dict(this);
-                let same = now.table.len() == mask + 1
+                let same = now.table.len() == size
                     && now.entries.get(index).is_some_and(|now| (now.hash, now.key) == (hash, entry.key));
                 if !same {
                     return Self::find_kind::<SAME>(this, hash, kind, key);
@@ -3311,13 +3458,16 @@ impl PyDict {
 
     /// Makes room for `more` entries and drops the removed ones.
     fn rebuild(&mut self, more: usize) {
-        let size = ((self.len + more) * 2).next_power_of_two().max(8);
+        let size = if self.len + more <= SMALL_DICT { 0 } else { ((self.len + more) * 2).next_power_of_two() };
         if size > u32::MAX as usize {
             fatal("MemoryError: dict is too large");
         }
         self.entries.retain(|entry| entry.hash != 0);
         self.first = 0;
         self.table.clear();
+        if size == 0 {
+            return;
+        }
         self.table.resize(size, 0);
         for (index, entry) in self.entries.iter().enumerate() {
             Self::place(&mut self.table, entry.hash, index);
@@ -3327,11 +3477,18 @@ impl PyDict {
     /// Adds a key that is not there yet. Takes ownership of key and value.
     fn insert(&mut self, hash: u64, key: u64, value: u64) -> &mut Entry {
         // Two thirds full, counting removed entries.
-        if (self.entries.len() + 1) * 3 > self.table.len() * 2 {
-            self.rebuild(self.len + 1);
+        let is_full = match self.table.len() {
+            0 => self.entries.len() == SMALL_DICT,
+            size => (self.entries.len() + 1) * 3 > size * 2,
+        };
+        if is_full {
+            // Large dicts grow in larger steps.
+            self.rebuild(if self.table.is_empty() { 1 } else { self.len + 1 });
         }
         let index = self.entries.len();
-        Self::place(&mut self.table, hash, index);
+        if !self.table.is_empty() {
+            Self::place(&mut self.table, hash, index);
+        }
         self.entries.push(Entry { hash, key, value });
         self.len += 1;
         &mut self.entries[index]
@@ -4682,15 +4839,34 @@ fn format_float(n: f64, spec: &Spec, line: i64) -> *const PyStr {
     }
     let mut exponent = String::new();
     let mut digits = match (spec.kind.to_ascii_lowercase(), spec.precision) {
-        ('f' | '%', precision) => format!("{size:.*}", precision.unwrap_or(6)),
+        ('f' | '%', precision) => {
+            let decimals = precision.unwrap_or(6);
+            match fixed_digits(size, decimals) {
+                Some(value) => {
+                    let mut buffer = [b'0'; 20];
+                    let len = int_repr(value, &mut buffer).len().max(decimals + 1);
+                    let all = std::str::from_utf8(&buffer[20 - len..]).unwrap();
+                    let (whole, rest) = all.split_at(len - decimals);
+                    let mut text = String::with_capacity(len + 2);
+                    text.push_str(whole);
+                    if decimals > 0 {
+                        text.push('.');
+                        text.push_str(rest);
+                    }
+                    text
+                }
+                None => format!("{size:.decimals$}"),
+            }
+        }
         ('e', precision) => {
             let (digits, power) = scientific(size, precision.unwrap_or(6));
             exponent = exponent_text(power);
             digits
         }
         (' ', None) => {
-            let text = float_repr(size);
-            let (digits, power) = text.split_once('e').unwrap_or((&text, ""));
+            let mut buffer = [0; 32];
+            let text = float_repr(size, &mut buffer);
+            let (digits, power) = text.split_once('e').unwrap_or((text, ""));
             if !power.is_empty() {
                 exponent = format!("e{power}");
             }

@@ -293,20 +293,19 @@ def _permutations(pool, r):
     n = len(pool)
     if r > n:
         return
-    indices = list(range(n))
     cycles = list(range(n, n - r, -1))
-    yield tuple([pool[i] for i in indices[:r]])
+    yield tuple(pool[:r])
     while True:
         i = r - 1
         while i >= 0:
             cycles[i] -= 1
             if cycles[i] == 0:
-                indices.append(indices.pop(i))
+                pool.append(pool.pop(i))
                 cycles[i] = n - i
             else:
                 j = n - cycles[i]
-                indices[i], indices[j] = indices[j], indices[i]
-                yield tuple([pool[k] for k in indices[:r]])
+                pool[i], pool[j] = pool[j], pool[i]
+                yield tuple(pool[:r])
                 break
             i -= 1
         else:

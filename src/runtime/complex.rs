@@ -22,8 +22,9 @@ unsafe fn complex(object: *const PyStr) -> Complex {
 
 /// How complex numbers show floats.
 fn part_repr(n: f64) -> String {
-    let text = float_repr(n);
-    text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
+    let mut buffer = [0; 32];
+    let text = float_repr(n, &mut buffer);
+    text.strip_suffix(".0").unwrap_or(text).to_string()
 }
 
 fn complex_repr((real, imag): Complex) -> String {

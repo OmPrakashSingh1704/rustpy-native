@@ -23,28 +23,14 @@ def _day_of_year(year, month, day):
 
 
 def _to_ordinal(year, month, day):
-    y = year - 1
-    return y * 365 + y // 4 - y // 100 + y // 400 + _day_of_year(year, month, day)
+    return __date_to_days(year, month, day)
 
 
 def _from_ordinal(n):
     if n < 1 or n > 3652059:
         raise OverflowError("date value out of range")
-    n -= 1
-    n400, n = divmod(n, 146097)
-    n100, n = divmod(n, 36524)
-    n4, n = divmod(n, 1461)
-    n1, n = divmod(n, 365)
-    year = n400 * 400 + n100 * 100 + n4 * 4 + n1 + 1
-    if n1 == 4 or n100 == 4:
-        return year - 1, 12, 31
-    # This is the month or the one after it.
-    month = (n + 50) // 32
-    before = _day_of_year(year, month, 0)
-    if before > n:
-        month -= 1
-        before = _day_of_year(year, month, 0)
-    return year, month, n - before + 1
+    packed = __date_from_days(n)
+    return packed >> 9, packed >> 5 & 15, packed & 31
 
 
 def _check_date(year, month, day):
@@ -110,15 +96,23 @@ def _ratio(x):
 
 
 def _whole(value, factor):
-    # Microseconds as a whole number, and what is left.
+    # Microseconds as a whole number
     if isinstance(value, float):
         if value != value:
             raise ValueError("cannot convert float NaN to integer")
         whole = int(value)
-        rest = (value - whole) * factor
-        return whole * factor + int(rest), rest - int(rest)
+        return whole * factor + int((value - whole) * factor)
     else:
-        return value * factor, 0.0
+        return value * factor
+
+
+def _rest(value, factor):
+    # What `_whole` leaves out
+    if isinstance(value, float):
+        rest = (value - int(value)) * factor
+        return rest - int(rest)
+    else:
+        return 0.0
 
 
 def _offset_text(us, colon):
@@ -242,18 +236,27 @@ def _strftime(form, year, month, day, hour, minute, second, us, offset, zone):
 
 class timedelta:
     def __init__(self, days=0, seconds=0, microseconds=0, milliseconds=0, minutes=0, hours=0, weeks=0):
-        us, rest = _whole(microseconds, 1)
-        for whole, part in (_whole(milliseconds, 1000), _whole(seconds, 1000000), _whole(minutes, 60000000),
-                            _whole(hours, 3600000000), _whole(days, _DAY_US), _whole(weeks, 7 * _DAY_US)):
-            us += whole
-            rest += part
+        if (isinstance(microseconds, float) or isinstance(milliseconds, float) or isinstance(seconds, float)
+                or isinstance(minutes, float) or isinstance(hours, float) or isinstance(days, float)
+                or isinstance(weeks, float)):
+            us = (_whole(microseconds, 1) + _whole(milliseconds, 1000) + _whole(seconds, 1000000)
+                  + _whole(minutes, 60000000) + _whole(hours, 3600000000) + _whole(days, _DAY_US)
+                  + _whole(weeks, 7 * _DAY_US))
+            rest = (_rest(microseconds, 1) + _rest(milliseconds, 1000) + _rest(seconds, 1000000)
+                    + _rest(minutes, 60000000) + _rest(hours, 3600000000) + _rest(days, _DAY_US)
+                    + _rest(weeks, 7 * _DAY_US))
+        else:
+            # int() changes nothing here.
+            total = (int(weeks) * 7 + int(days)) * 24 + int(hours)
+            us = ((total * 60 + int(minutes)) * 60 + int(seconds)) * 1000000 + int(milliseconds) * 1000 + int(microseconds)
+            rest = 0.0
         if rest:
             extra = round(rest)
             if abs(rest - int(rest)) == 0.5:
                 odd = us % 2
                 extra = 2 * round((rest + odd) * 0.5) - odd
             us += extra
-        count, us = divmod(us, _DAY_US)
+        count, us = divmod(us, 86400000000)
         if not -2147483648 <= count <= 2147483647:
             raise OverflowError("Python int too large to convert to C int")
         if abs(count) > 999999999:
@@ -819,8 +822,8 @@ class datetime(date):
 
     def _us(self):
         # Since the start of 1970, as if this was in UTC.
-        seconds = (self.toordinal() - 719163) * 86400 + self._hour * 3600 + self._minute * 60 + self._second
-        return seconds * 1000000 + self._microsecond
+        return __date_to_us(self._year, self._month, self._day, self._hour, self._minute, self._second,
+                            self._microsecond)
 
     def _offset(self):
         zone = self._tzinfo
@@ -941,10 +944,13 @@ def _new_time(hour, minute, second, microsecond, tzinfo):
 
 
 def _from_us(us, tzinfo):
-    days, us = divmod(us, _DAY_US)
-    year, month, day = _from_ordinal(days + 719163)
-    seconds = us // 1000000
-    return datetime(year, month, day, seconds // 3600, seconds // 60 % 60, seconds % 60, us % 1000000, tzinfo)
+    days, us = divmod(us, 86400000000)
+    if not -719162 <= days <= 2932896:
+        raise OverflowError("date value out of range")
+    date = __date_from_days(days + 719163)
+    time = __time_from_us(us)
+    return datetime(date >> 9, date >> 5 & 15, date & 31, time >> 32, time >> 26 & 63, time >> 20 & 63,
+                    time & 1048575, tzinfo)
 
 
 def _timestamp_us(timestamp):

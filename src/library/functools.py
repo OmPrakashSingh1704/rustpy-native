@@ -63,6 +63,12 @@ class cache:
 
     def __call__(self, *args):
         memo = self._memo
+        if self._limit < 0:
+            # Most results are not None, and then one search is enough.
+            known = memo.get(args)
+            if known is not None:
+                self._hits += 1
+                return known
         if args in memo:
             self._hits += 1
             result = memo[args]

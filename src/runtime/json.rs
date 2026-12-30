@@ -8,6 +8,15 @@ struct JsonReader<'t> {
     text: &'t str,
     at: usize,
     depth: usize,
+    /// Keys that were read before, at a place that their hash says. Records with the
+    /// same keys then share them, which saves memory.
+    keys: [(u64, *mut PyStr); 64],
+}
+
+impl Drop for JsonReader<'_> {
+    fn drop(&mut self) {
+        self.keys.iter().for_each(|(_, key)| unsafe { py_release(*key) });
+    }
 }
 
 /// What is wrong, and the position in bytes.
@@ -122,9 +131,8 @@ impl JsonReader<'_> {
                 return Err(("Expecting property name enclosed in double quotes", self.at));
             }
             self.at += 1;
-            let key = self.string()? as u64;
+            let (hash, key) = self.key()?;
             let value = self.member(line).inspect_err(|_| py_release(key as *mut PyStr))?;
-            let hash = hash_key(KIND_STR, key);
             match PyDict::find(dict, hash, key) {
                 // The last one counts.
                 Some(index) => {
@@ -206,6 +214,26 @@ impl JsonReader<'_> {
         Ok((KIND_BIG, value))
     }
 
+    /// The text of a key after its quote, which the caller owns, and its hash.
+    unsafe fn key(&mut self) -> Result<(u64, u64), JsonError> {
+        let rest = &self.text.as_bytes()[self.at..];
+        let len = rest.iter().position(|byte| matches!(byte, b'"' | b'\\' | 0..=0x1f)).unwrap_or(0);
+        if rest.get(len) != Some(&b'"') {
+            let key = self.string()? as u64;
+            return Ok((hash_key(KIND_STR, key), key));
+        }
+        let plain = &self.text[self.at..self.at + len];
+        self.at += len + 1;
+        let hash = hash_bytes(plain.as_bytes());
+        let known = &mut self.keys[hash as usize % 64];
+        if known.0 != hash || text(known.1) != plain {
+            py_release(known.1);
+            *known = (hash, new_str(plain) as *mut PyStr);
+        }
+        py_retain(known.1);
+        Ok((hash, known.1 as u64))
+    }
+
     /// The text after a quote, which the caller owns.
     fn string(&mut self) -> Result<*const PyStr, JsonError> {
         let bytes = self.text.as_bytes();
@@ -275,7 +303,7 @@ impl JsonReader<'_> {
 /// below say what is wrong.
 #[no_mangle]
 pub unsafe extern "C" fn py_json_read(source: *const PyStr, line: i64) -> *mut PyMixed {
-    let mut reader = JsonReader { text: text(source), at: 0, depth: 0 };
+    let mut reader = JsonReader { text: text(source), at: 0, depth: 0, keys: [(0, std::ptr::null_mut()); 64] };
     *JSON_PROBLEM.0.get() = ("", -1);
     reader.skip_space();
     let result = reader.value(line).and_then(|value| {
@@ -356,15 +384,18 @@ pub unsafe extern "C" fn py_json_put_int_big(value: u64, _line: i64) {
 /// Only for finite ones.
 #[no_mangle]
 pub unsafe extern "C" fn py_json_put_float(value: f64, _line: i64) {
-    json_out().push_str(&float_repr(value));
+    json_out().push_str(float_repr(value, &mut [0; 32]));
 }
 
 /// Writes a text as JSON has it.
 #[no_mangle]
 pub unsafe extern "C" fn py_json_put_quoted(value: *const PyStr, ascii: u8, _line: i64) {
-    let out = json_out();
+    json_quote(text(value), ascii != 0, json_out());
+}
+
+fn json_quote(text: &str, ascii: bool, out: &mut String) {
     out.push('"');
-    let mut rest = text(value);
+    let mut rest = text;
     // Most characters stay as they are.
     while let Some(at) = rest.bytes().position(|byte| !matches!(byte, b' '..=b'~') || matches!(byte, b'"' | b'\\')) {
         out.push_str(&rest[..at]);
@@ -378,7 +409,7 @@ pub unsafe extern "C" fn py_json_put_quoted(value: *const PyStr, ascii: u8, _lin
             '\t' => out.push_str("\\t"),
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
-            _ if ascii != 0 && c > '~' || c < ' ' => {
+            _ if ascii && c > '~' || c < ' ' => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
                     out.push_str(&format!("\\u{unit:04x}"));
                 }
@@ -388,6 +419,151 @@ pub unsafe extern "C" fn py_json_put_quoted(value: *const PyStr, ascii: u8, _lin
     }
     out.push_str(rest);
     out.push('"');
+}
+
+/// Writes the usual values. Everything else is left to `_write` in the library.
+struct JsonWriter<'t> {
+    out: &'t mut String,
+    item_separator: &'t str,
+    key_separator: &'t str,
+    indent: Option<&'t str>,
+    ascii: bool,
+    allow_nan: bool,
+    sort_keys: bool,
+}
+
+impl JsonWriter<'_> {
+    /// Returns false for a value that this cannot write.
+    unsafe fn value(&mut self, kind: i64, value: u64, level: usize) -> bool {
+        if level > JSON_MAX_DEPTH {
+            return false;
+        }
+        match resolve(kind, value) {
+            (KIND_NONE, _) | (KIND_OBJECT, 0) => self.out.push_str("null"),
+            (KIND_STR, value) => json_quote(text(value as *const PyStr), self.ascii, self.out),
+            (KIND_BOOL, value) => self.out.push_str(if value != 0 { "true" } else { "false" }),
+            (KIND_INT, value) => self.out.push_str(int_repr(value as i64, &mut [0; 20])),
+            (KIND_FLOAT, value) => match f64::from_bits(value) {
+                value if value.is_finite() => self.out.push_str(float_repr(value, &mut [0; 32])),
+                _ if !self.allow_nan => return false,
+                value if value.is_nan() => self.out.push_str("NaN"),
+                value => self.out.push_str(if value > 0.0 { "Infinity" } else { "-Infinity" }),
+            },
+            (KIND_LIST, value) => {
+                let list = value as *const PyList;
+                return self.items((*list).len, level, |s, i| s.value((*list).kind, items(list)[i], level + 1));
+            }
+            (KIND_TUPLE, value) => {
+                let tuple = value as *const PyTuple;
+                return self.items((*tuple).len, level, |s, i| s.value(tuple_kind(tuple, i), tuple_items(tuple)[i], level + 1));
+            }
+            (KIND_DICT, value) => return self.dict(dict(value as *const PyDict), level),
+            _ => return false,
+        }
+        true
+    }
+
+    fn newline(&mut self, level: usize) {
+        if let Some(indent) = self.indent {
+            self.out.push('\n');
+            (0..level).for_each(|_| self.out.push_str(indent));
+        }
+    }
+
+    unsafe fn items(&mut self, count: usize, level: usize, mut item: impl FnMut(&mut Self, usize) -> bool) -> bool {
+        if count == 0 {
+            self.out.push_str("[]");
+            return true;
+        }
+        self.out.push('[');
+        for i in 0..count {
+            if i > 0 {
+                self.out.push_str(self.item_separator);
+            }
+            self.newline(level + 1);
+            if !item(self, i) {
+                return false;
+            }
+        }
+        self.newline(level);
+        self.out.push(']');
+        true
+    }
+
+    unsafe fn dict(&mut self, dict: &PyDict, level: usize) -> bool {
+        if dict.len == 0 {
+            self.out.push_str("{}");
+            return true;
+        }
+        self.out.push('{');
+        if self.sort_keys {
+            let mut entries: Vec<&Entry> = dict.live().collect();
+            if entries.iter().any(|entry| resolve(dict.kind, entry.key).0 != KIND_STR) {
+                return false;
+            }
+            entries.sort_by_key(|entry| text(resolve(dict.kind, entry.key).1 as *const PyStr));
+            if !self.entries(entries.into_iter(), dict, level) {
+                return false;
+            }
+        } else if !self.entries(dict.live(), dict, level) {
+            return false;
+        }
+        self.newline(level);
+        self.out.push('}');
+        true
+    }
+
+    unsafe fn entries<'e>(&mut self, entries: impl Iterator<Item = &'e Entry>, dict: &PyDict, level: usize) -> bool {
+        for (i, entry) in entries.enumerate() {
+            if i > 0 {
+                self.out.push_str(self.item_separator);
+            }
+            self.newline(level + 1);
+            match resolve(dict.kind, entry.key) {
+                (KIND_STR, key) => json_quote(text(key as *const PyStr), self.ascii, self.out),
+                (kind @ (KIND_INT | KIND_BOOL | KIND_NONE), key) => {
+                    self.out.push('"');
+                    self.value(kind, key, 0);
+                    self.out.push('"');
+                }
+                _ => return false,
+            }
+            self.out.push_str(self.key_separator);
+            if !self.value(dict.value_kind(), entry.value, level + 1) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Writes the only item of a list, or nothing if the library has to do it.
+#[no_mangle]
+pub unsafe extern "C" fn py_json_write(
+    values: *const PyList,
+    item_separator: *const PyStr,
+    key_separator: *const PyStr,
+    indent: *const PyStr,
+    is_split: u8,
+    ascii: u8,
+    allow_nan: u8,
+    sort_keys: u8,
+    _line: i64,
+) -> u8 {
+    let mut writer = JsonWriter {
+        out: json_out(),
+        item_separator: text(item_separator),
+        key_separator: text(key_separator),
+        indent: (is_split != 0).then(|| text(indent)),
+        ascii: ascii != 0,
+        allow_nan: allow_nan != 0,
+        sort_keys: sort_keys != 0,
+    };
+    let done = writer.value((*values).kind, items(values)[0], 0);
+    if !done {
+        writer.out.clear();
+    }
+    done as u8
 }
 
 /// A list or dict whose items are being shown or compared. Loaded data can contain

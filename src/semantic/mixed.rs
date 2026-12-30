@@ -292,10 +292,16 @@ impl<'a> Analyzer<'a> {
         if part.ty.can_be_none() {
             types.insert(0, Type::None);
         }
-        let last = types.pop().expect("there are several types");
-        let mut result = self.arms(parts, [&chosen[..], &[last]].concat(), pos, failure, build, first)?;
+        let mut arms = Vec::new();
         for ty in types.into_iter().rev() {
-            let arm = self.arms(parts, [&chosen[..], &[ty]].concat(), pos, failure, build, first)?;
+            arms.push((ty, self.arms(parts, [&chosen[..], &[ty]].concat(), pos, failure, build, first)?));
+        }
+        // The types that lead to errors are asked for last. None has to be the first,
+        // because the others are only told apart for values that exist.
+        arms.sort_by_key(|(ty, arm)| if *ty == Type::None { 2 } else { !matches!(arm, Arms::Fail(..)) as u8 });
+        let mut arms = arms.into_iter();
+        let (_, mut result) = arms.next().expect("there are several types");
+        for (ty, arm) in arms {
             let value = Box::new(same(part));
             let kind = if ty == Type::None {
                 let right = Box::new(Expr { kind: ExprKind::None, ty: Type::None, pos });

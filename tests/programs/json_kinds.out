@@ -1,0 +1,11 @@
+[null, 1] [1.5, null] [true, null] [1, [2, "a"], null] {"1": [null, 1180591620717411303424]}
+[1, "x"] [1, 2] {"a": 1} {"null": 1, "true": 2, "1.5": 3, "7": 4}
+{"b": 1, "a": 2} {
+ "x": {
+  "y": {}
+ }
+} {"a": 2, "b": 1} {"1": 2, "2": 1}
+Object of type set is not JSON serializable
+Object of type bytes is not JSON serializable
+Out of range float values are not JSON compliant: nan
+[1, [2, 3]] "a" 3 null

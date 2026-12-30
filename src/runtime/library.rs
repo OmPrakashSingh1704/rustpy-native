@@ -1337,3 +1337,63 @@ pub unsafe extern "C" fn py_os_has_variable(name: *const PyStr, _line: i64) -> u
 pub unsafe extern "C" fn py_os_variable(name: *const PyStr, _line: i64) -> *const PyStr {
     new_str(&variable(text(name)).unwrap_or_default().to_string_lossy())
 }
+
+/// Counts items for `Counter`, or does nothing and returns false if only the library
+/// can do it.
+#[no_mangle]
+pub unsafe extern "C" fn py_count_items(counts: *mut PyDict, list: *const PyList, _line: i64) -> u8 {
+    let kind = (*list).kind & 255;
+    let fits = matches!(kind, KIND_INT | KIND_BIG | KIND_STR) && (*counts).kind & 255 == kind && dict(counts).value_kind() & 255 == KIND_BIG;
+    if !fits || kind == KIND_STR && items(list).contains(&0) {
+        return 0;
+    }
+    for key in items(list) {
+        let count = dict_slot(counts, *key);
+        let old = if *count == 0 { py_big_from_int(0) } else { *count };
+        *count = py_big_add(old, py_big_from_int(1));
+        py_big_release(old);
+    }
+    1
+}
+
+/// Days before each month of a year that is not a leap year.
+const DAYS_BEFORE: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+
+/// The number of a day, where 1 is the first day of year 1.
+#[no_mangle]
+pub extern "C" fn py_date_to_days(year: i64, month: i64, day: i64, _line: i64) -> i64 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let before = year - 1;
+    let month_start = DAYS_BEFORE[(month - 1).rem_euclid(12) as usize] + (month > 2 && leap) as i64;
+    before * 365 + before.div_euclid(4) - before.div_euclid(100) + before.div_euclid(400) + month_start + day
+}
+
+/// Microseconds since the start of 1970, for valid values.
+#[no_mangle]
+pub extern "C" fn py_date_to_us(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, us: i64, line: i64) -> i64 {
+    let days = py_date_to_days(year, month, day, line) - 719163;
+    (((days * 24 + hour) * 60 + minute) * 60 + second) * 1_000_000 + us
+}
+
+/// The date for the number of a day from 1 to 3652059: the day in the lowest 5 bits,
+/// the month in the next 4, and then the year.
+#[no_mangle]
+pub extern "C" fn py_date_from_days(days: i64, _line: i64) -> i64 {
+    // Years start in March here, so that a leap day is the last one.
+    let days = days + 305;
+    let (era, day) = (days / 146097, days % 146097);
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 { (month + 3, 0) } else { (month - 9, 1) };
+    (era * 400 + year + next) << 9 | month << 5 | day
+}
+
+/// The time for the microseconds of a day: 20 bits for microseconds, 6 for seconds, 6
+/// for minutes, and then the hour.
+#[no_mangle]
+pub extern "C" fn py_time_from_us(us: i64, _line: i64) -> i64 {
+    let (seconds, us) = (us / 1_000_000, us % 1_000_000);
+    (seconds / 3600) << 32 | (seconds / 60 % 60) << 26 | (seconds % 60) << 20 | us
+}
