@@ -13,6 +13,7 @@
 //! A class as a value is a function that creates objects, see `functions.rs`.
 //! That is also what `cls` is in a class method.
 
+use crate::made_classes;
 use crate::copies;
 use crate::named_tuples::{UNHASHABLE, UNORDERED};
 use super::*;
@@ -259,7 +260,7 @@ fn read_body<'a>(
         if let ast::StmtKind::FunctionDef(method) = &item.kind {
             let name = &method.name;
             let special = name.starts_with("__") && name.ends_with("__");
-            let known = OPERATORS.contains(&name.as_str()) || HOOKS.iter().any(|(n, _)| n == name);
+            let known = OPERATORS.contains(&name.as_str()) || HOOKS.iter().any(|(n, _)| n == name) || name == "__post_init__";
             if special && !known {
                 return err(item.pos, format!("the special method '{name}' is not supported yet"));
             }
@@ -564,6 +565,7 @@ pub(super) fn collect<'a>(
             can_hash: (0..raw.len()).any(|c| raw[c].order.contains(&id) && hashing(c).map_or(true, |(_, hashable)| hashable)),
             is_ordered: any("__lt__") || any("__gt__"),
             is_named_tuple: class.order.iter().any(|c| raw[*c].methods.contains_key(TUPLE)),
+            value: [(made_classes::INT_VALUE, Type::Int), (made_classes::TEXT_VALUE, Type::Str)].into_iter().find(|(name, _)| any(name)).map(|(_, ty)| ty),
             is_exception: class.order.iter().any(|c| {
                 raw[*c].pos.line == 0 && raw[*c].def.name.trim_start_matches('@') == "BaseException"
             }),
@@ -1011,6 +1013,9 @@ impl<'a> Analyzer<'a> {
     /// Resolves the target `Class.name`. `None` if `object` is not a class.
     pub(super) fn class_variable(&self, cx: &Context, object: &ast::Expr, name: &str) -> Result<Option<String>> {
         let Some(class) = self.class_ref(cx, object) else { return Ok(None) };
+        if self.is_enum(class) && !name.starts_with('_') {
+            return err(object.pos, format!("AttributeError: cannot reassign member '{name}'"));
+        }
         match self.find_variable(class, name) {
             Some(variable) if self.classes[class.0.id].variables.contains(name) => Ok(Some(variable)),
             _ => {
@@ -1131,8 +1136,11 @@ impl<'a> Analyzer<'a> {
             return self.super_attribute(cx, name, pos);
         }
         if let Some(class) = self.class_ref(cx, object) {
-            if cx.instance == 0 && !cx.defined.contains(&class.0.name) && self.classes[class.0.id].pos.line != 0 {
+            if cx.instance == 0 && !cx.defined.contains(&class.0.name) && self.classes[class.0.id].pos.line != 0 && !self.is_enum(class) {
                 return err(object.pos, format!("'{}' is used before it is defined", class.0.name));
+            }
+            if let ("__members__", Some((_, member))) = (name, self.find_member(class, made_classes::DICT)) {
+                return self.call_directly(cx, &member.key, None, Some(Given::plain(Vec::new())), pos);
             }
             return self.class_attribute(cx, class, name, pos);
         }
@@ -1378,6 +1386,10 @@ impl<'a> Analyzer<'a> {
         if class.0.is_named_tuple && class.field(name).is_none() {
             return err(pos, format!("'{}' has no attribute '{name}', and a named tuple cannot get new ones", class.0.name));
         }
+        if (name == "name" || name == "value") && self.is_enum(class) && self.classes[class.0.id].pos != object.pos {
+            return err(pos, format!("AttributeError: <enum 'Enum'> cannot set attribute '{name}'"));
+        }
+        let object = if self.is_frozen(&object) { self.refuse_change(cx, object, name, pos)? } else { object };
         let Some(field) = class.field(name) else {
             let library = self.classes[class.0.id].pos.in_library() || self.classes[class.0.id].pos.line == 0;
             if library || self.has_method(class, name) {
@@ -1728,6 +1740,21 @@ impl<'a> Analyzer<'a> {
         Ok(call)
     }
 
+    /// In a method that `total_ordering` adds, NotImplemented from the comparison
+    /// that it calls passes through it.
+    pub(super) fn pass_decline(&mut self, cx: &Context, name: &str, call: &Expr) {
+        let ExprKind::Invoke { targets, .. } = &call.kind else { return };
+        if !can_decline(name) || !targets.iter().any(|(_, target)| self.instances[target.function].declines) {
+            return;
+        }
+        let around = self.functions.get(&self.instances[cx.instance].name);
+        let is_added = around.is_some_and(|around| around.class.is_some_and(|class| self.classes[class].pos == around.pos));
+        if is_added && !self.instances[cx.instance].declines {
+            self.changed = true;
+            self.instances[cx.instance].declines = true;
+        }
+    }
+
     /// Handles `super().name(...)` and `Class.name(...)`. `None` if `object` is
     /// something else.
     pub(super) fn class_call(
@@ -1850,8 +1877,20 @@ impl<'a> Analyzer<'a> {
         pos: Pos,
     ) -> Result<Expr> {
         let name = &class.0.name;
-        if cx.instance == 0 && !cx.defined.contains(name) && self.classes[class.0.id].pos.line != 0 {
+        if cx.instance == 0 && !cx.defined.contains(name) && self.classes[class.0.id].pos.line != 0 && !self.is_enum(class) {
             return err(pos, format!("'{name}' is used before it is defined"));
+        }
+        let is_new = keywords.iter().any(|(name, _)| name == made_classes::NEW);
+        let keywords = if is_new { &[] } else { keywords };
+        // `Color(1)` finds a member, and an abstract class only raises an error.
+        let other = match self.classes[class.0.id].methods.get(made_classes::ABSTRACT) {
+            Some(member) => Some((member.key.clone(), &[][..])),
+            None if !is_new => self.find_member(class, made_classes::FIND).map(|(_, member)| (member.key, args)),
+            None => None,
+        };
+        if let Some((key, args)) = other {
+            let given = self.given(cx, args, &[])?;
+            return self.call_directly(cx, &key, None, given, pos);
         }
         let in_library = self.classes[class.0.id].pos.in_library();
         let converted = if in_library { self.library_arguments(name, args) } else { None };
@@ -1895,20 +1934,69 @@ impl<'a> Analyzer<'a> {
         matches!(ty, Type::Class(class) if self.has_method(class, &format!("__{name}__")) || self.has_method(class, &format!("__r{name}__")))
     }
 
-    /// The names of the fields of a named tuple.
+    pub(super) fn is_enum(&self, class: Class) -> bool {
+        self.find_member(class, made_classes::MEMBERS).is_some()
+    }
+
+    /// Whether `isinstance(x, name)` is true for a class because of what the loader
+    /// added to it.
+    fn is_made(&self, class: Class, name: &str) -> bool {
+        match name {
+            made_classes::ANY_DATA => self.find_member(class, made_classes::AS_DICT).is_some(),
+            "int" => self.is_enum(class) && self.find_member(class, "__index__").is_some(),
+            "str" => self.is_enum(class) && self.find_member(class, "__radd__").is_some() && self.find_member(class, "__index__").is_none(),
+            _ => false,
+        }
+    }
+
+    /// Whether assigning an attribute raises an error, because the object belongs to
+    /// a frozen dataclass. What the loader added may do it, see `made_classes`.
+    pub(super) fn is_frozen(&self, object: &Expr) -> bool {
+        let Type::Class(class) = object.ty.some() else { return false };
+        self.find_member(class, made_classes::FROZEN).is_some()
+            && !class.ancestors().any(|class| self.classes[class.0.id].pos == object.pos)
+    }
+
+    /// Raises that error, instead of giving the object.
+    pub(super) fn refuse_change(&mut self, cx: &mut Context, object: Expr, name: &str, pos: Pos) -> Result<Expr> {
+        let name = Expr { kind: ExprKind::Str(name.into()), ty: Type::Str, pos };
+        let mut object = object;
+        self.some_object(&mut object, "__setattr__");
+        self.invoke(cx, object, made_classes::FROZEN, Given::plain(vec![name]), 0, pos)
+    }
+
+    /// The names of the fields of a named tuple, or of those that `__init__` of a
+    /// dataclass takes.
     pub(super) fn tuple_fields(&self, class: Class) -> Vec<String> {
-        let Some((_, member)) = self.find_member(class, TUPLE) else { return Vec::new() };
+        let found = self.find_member(class, TUPLE).or_else(|| self.find_member(class, made_classes::ARGUMENTS));
+        let Some((_, member)) = found else { return Vec::new() };
         let Some(ast::StmtKind::Return(Some(value))) = self.functions[&member.key].def.body.first().map(|stmt| &stmt.kind) else {
             return Vec::new();
         };
         let ast::ExprKind::Tuple(items) = &value.kind else { return Vec::new() };
-        let name = |item: &ast::Expr| if let ast::ExprKind::Attribute { name, .. } = &item.kind { Some(name.clone()) } else { None };
+        let name = |item: &ast::Expr| match &item.kind {
+            ast::ExprKind::Attribute { name, .. } | ast::ExprKind::Str(name) => Some(name.clone()),
+            _ => None,
+        };
         items.iter().filter_map(name).collect()
     }
 
     /// The method that the runtime calls instead of `__hash__` or a comparison of
     /// a named tuple, if its fields cannot do that. It raises the error.
     fn failing_hook(&self, class: Class, name: &str) -> Option<&'static str> {
+        if name == "__hash__" {
+            // Of a dataclass: `return hash((self.a, self.b))`.
+            let (owner, member) = self.find_member(class, name)?;
+            let source = &self.functions[&member.key];
+            if self.classes[owner.0.id].methods.contains_key(UNHASHABLE) && source.pos == self.classes[owner.0.id].pos && !class.0.is_named_tuple {
+                let ast::StmtKind::Return(Some(value)) = &source.def.body.first()?.kind else { return None };
+                let types: Vec<Type> = value.children().into_iter().flat_map(|tuple| tuple.children()).filter_map(|item| match &item.kind {
+                    ast::ExprKind::Attribute { name, .. } => class.field(name).map(|field| self.fields[field.id].ty),
+                    _ => None,
+                }).collect();
+                return (!types.iter().all(|ty| ty.is_hashable())).then_some(UNHASHABLE);
+            }
+        }
         if !class.0.is_named_tuple || self.find_method(class, name) != self.find_method(class, TUPLE) {
             return None;
         }
@@ -2371,6 +2459,9 @@ impl<'a> Analyzer<'a> {
         let (mut classes, mut otherwise) = (BTreeSet::new(), false);
         let mut names = Vec::new();
         for item in wanted {
+            if let ast::ExprKind::Name(name) = &item.kind {
+                classes.extend(self.classes.iter().filter(|class| self.is_made(class.info, name)).map(|class| class.info.0.id));
+            }
             if let Some(class) = self.class_ref(cx, item) {
                 classes.extend(self.family(class).into_iter().map(|class| class.0.id));
                 continue;
@@ -2414,6 +2505,9 @@ impl<'a> Analyzer<'a> {
         if let Type::Class(class) = object.ty.some() {
             if !self.family(class).iter().any(|class| classes.contains(&class.0.id)) {
                 classes.clear();
+            } else if class.0.name == made_classes::MISSING && !matches!(object.ty, Type::Optional(_)) {
+                // It only stands for a default, and is never None.
+                (classes, otherwise) = (BTreeSet::new(), true);
             }
         }
         let kind = ExprKind::IsInstance { object, classes: classes.into_iter().collect(), otherwise };
@@ -2487,7 +2581,13 @@ impl<'a> Analyzer<'a> {
                 // Nobody wrote its methods.
                 continue;
             }
-            let own = |(key, source): &(&String, &Source)| source.class == Some(class.info.0.id) && !key.contains('@');
+            if class.methods.contains_key(made_classes::ABSTRACT) {
+                continue;
+            }
+            // The loader gives the methods that it adds the position of the class.
+            let own = |(key, source): &(&String, &Source)| {
+                source.class == Some(class.info.0.id) && !key.contains('@') && source.pos != class.pos && !source.def.name.starts_with("_dataclass_")
+            };
             let mut methods: Vec<(&String, &Source)> = self.functions.iter().filter(own).collect();
             methods.sort_by_key(|(_, source)| (source.pos.line, source.pos.col));
             let created = family.iter().any(|class| self.classes[class.0.id].created);

@@ -31,6 +31,7 @@ mod text;
 pub mod typed;
 
 use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, LOCALS, MODULE_MARK, SLICE};
+use crate::made_classes;
 use crate::named_tuples::TUPLE;
 use crate::parser::ast::{self, BinaryOp, LogicalOp, UnaryOp};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1147,6 +1148,19 @@ impl<'a> Analyzer<'a> {
                     let failure = |s: &Self, ty| s.attribute_change_failure(ty, name);
                     return self.mixed_statement(cx, object, None, &failure, &make, pos).map(Some);
                 }
+                if self.is_frozen(&typed) {
+                    // A list changes all the same before the error.
+                    let hidden = format!("frozen@{}:{}", pos.line, pos.col);
+                    let read = ast::Expr { kind: ast::ExprKind::Attribute { object: Box::new(object.clone()), name: name.clone() }, pos };
+                    let steps = [
+                        ast::StmtKind::Assign { name: hidden.clone(), annotation: None, value: read },
+                        ast::StmtKind::AugAssign { name: hidden, op: *op, value: value.clone() },
+                    ];
+                    let mut body = self.block(cx, &steps.map(|kind| ast::Stmt { kind, pos }))?;
+                    body.push(Stmt::Expr(self.refuse_change(cx, typed, name, pos)?));
+                    let condition = Expr { kind: ExprKind::Bool(true), ty: Type::Bool, pos };
+                    return Ok(Some(Stmt::If { condition, body, else_body: Vec::new() }));
+                }
                 let flow = cx.flow.clone();
                 let current = self.attribute(cx, object, name, pos)?.ty;
                 cx.flow = flow;
@@ -1726,7 +1740,12 @@ impl<'a> Analyzer<'a> {
             return self.iterator_method(cx, object, name, args, keywords, pos);
         }
         if let Type::Class(class) = object.ty {
-            if name == "_replace" && class.0.is_named_tuple && args.is_empty() {
+            // The methods of numbers and texts.
+            if self.is_enum(class) && class.0.value.is_some() && !self.has_method(class, name) && !self.has_attribute(class, name) && !self.has_field(class, name) {
+                let value = Box::new(self.attribute_of(cx, *object, "value", pos)?);
+                return self.method_on(cx, value, name, args, keywords, pos);
+            }
+            if name == "_replace" && (class.0.is_named_tuple || self.has_method(class, made_classes::ARGUMENTS)) && args.is_empty() {
                 return self.replace_fields(cx, *object, class, keywords, pos);
             }
             if !self.has_method(class, name) || self.is_property_of(&object, name) {
@@ -1750,7 +1769,9 @@ impl<'a> Analyzer<'a> {
             let Some(given) = self.given(cx, args, keywords)? else {
                 return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
             };
-            return self.invoke(cx, *object, name, given, 0, pos);
+            let call = self.invoke(cx, *object, name, given, 0, pos)?;
+            self.pass_decline(cx, name, &call);
+            return Ok(call);
         }
         if self.classes_of(object.ty).is_some() {
             return match self.given(cx, args, keywords)? {
@@ -2483,8 +2504,15 @@ impl<'a> Analyzer<'a> {
         self.expr(cx, &ast::Expr { kind: ast::ExprKind::Tuple(items), pos })
     }
 
-    /// The fields of a named tuple as a tuple. Other values stay as they are.
+    /// The fields of a named tuple as a tuple, and the members of an enum. Other values stay as they are.
     pub(super) fn tuple_in(&mut self, cx: &Context, mut value: Expr) -> Result<Expr> {
+        if let Some([class]) = self.classes_of(value.ty).as_deref() {
+            // An enum stands for its members.
+            if let Some((_, member)) = self.find_member(*class, made_classes::MEMBERS) {
+                let pos = value.pos;
+                return self.call_directly(cx, &member.key, None, Some(Given::plain(Vec::new())), pos);
+            }
+        }
         if !value.ty.some().is_named_tuple() {
             return Ok(value);
         }
@@ -2567,6 +2595,24 @@ impl<'a> Analyzer<'a> {
         let body = Box::new(self.construct(cx, class, &[], &values, pos)?);
         let ty = body.ty;
         Ok(Expr { kind: ExprKind::Let { var, value: Box::new(object), body }, ty, pos })
+    }
+
+    /// The values of a list of members of an `IntEnum` or `StrEnum`. Other lists
+    /// stay as they are.
+    fn enum_values(&mut self, cx: &mut Context, list: Expr, pos: Pos) -> Result<Expr> {
+        let mut list = list;
+        if !matches!(list.ty.item(), Type::Class(class) if class.0.value.is_some()) {
+            return Ok(list);
+        }
+        let name = format!("members@{}:{}", pos.line, pos.col);
+        let var = self.assign_value(cx, &name, &mut list, pos)?;
+        let expr = |kind| ast::Expr { kind, pos };
+        let item = || expr(ast::ExprKind::Name("member".into()));
+        let value = expr(ast::ExprKind::Attribute { object: Box::new(item()), name: "value".into() });
+        let clause = ast::Clause { target: item(), iterable: expr(ast::ExprKind::Name(name)), conditions: Vec::new() };
+        let values = self.comprehension(cx, &value, None, &[clause], pos)?;
+        let ty = values.ty;
+        Ok(Expr { kind: ExprKind::Let { var, value: Box::new(list), body: Box::new(values) }, ty, pos })
     }
 
     /// The dict in an object of a class such as `Counter`. Other values stay as
@@ -2713,6 +2759,8 @@ impl<'a> Analyzer<'a> {
             };
             return self.by_key(cx, arg, key, option, method, pos);
         }
+        let arg = if name == "sum" { self.enum_values(cx, arg, pos)? } else { arg };
+        let item = if name == "sum" { arg.ty.item() } else { item };
         let (method, args, ty) = match name {
             // These are new lists, which need no copy.
             "list" if matches!(arg.kind, ExprKind::Comprehension { .. } | ExprKind::Method {
@@ -2844,6 +2892,10 @@ impl<'a> Analyzer<'a> {
                 (ExprKind::List(typed), ty.list())
             }
             ast::ExprKind::Index { base, index } => {
+                if self.class_ref(cx, base).is_some_and(|class| self.is_enum(class)) {
+                    // `Color["RED"]`
+                    return self.method(cx, base, made_classes::NAMED, std::slice::from_ref(&**index), &[], pos);
+                }
                 let base = self.expr(cx, base)?;
                 return self.index_of(cx, base, index, pos);
             }
@@ -2941,6 +2993,12 @@ impl<'a> Analyzer<'a> {
                     if method == "keys" || method == "values");
                 let container = if is_view { self.sequence(cx, container)? } else { self.list_or(cx, container)? };
                 let mut container = container;
+                if let Some([class]) = self.classes_of(container.ty).as_deref() {
+                    if let Some((_, member)) = self.find_member(*class, made_classes::HAS) {
+                        let has = self.call_directly(cx, &member.key, None, Some(Given::plain(vec![*item])), pos)?;
+                        return Ok(if *negated { Expr { kind: ExprKind::Not(Box::new(has)), ty: Type::Bool, pos } } else { has });
+                    }
+                }
                 let message = "TypeError: argument of type 'NoneType' is not iterable";
                 self.some(&mut container, message);
                 let container = self.tuple_in(cx, container)?;
@@ -3360,6 +3418,21 @@ impl<'a> Analyzer<'a> {
     /// Types `item in container`.
     fn contains(&mut self, cx: &Context, mut item: Expr, container: Expr, negated: bool, pos: Pos) -> Result<Expr> {
         let inside = if let Type::Dict(key, _) = container.ty { *key } else { container.ty.item() };
+        if !item.ty.is_mixed() && !inside.is_mixed() && !matches!(container.ty, Type::Class(_) | Type::Str) {
+            // A member of an IntEnum is equal to a number.
+            match (item.ty, inside) {
+                (Type::Class(member), _) if member.0.value.is_some() && !matches!(inside.some(), Type::Class(_) | Type::Unknown) => {
+                    let found = [made_classes::INT_VALUE, made_classes::TEXT_VALUE].into_iter().find_map(|name| self.find_member(member, name));
+                    let (_, value) = found.expect("it is generated too");
+                    item = self.call_directly(cx, &value.key, None, Some(Given::plain(vec![item])), pos)?;
+                }
+                (_, Type::Class(member)) if member.0.value.is_some_and(|value| !matches!(item.ty.some(), Type::Class(_)) && !value.is_unlike(item.ty)) => {
+                    let (_, same) = self.find_member(member, made_classes::SAME).expect("it is generated too");
+                    item = self.call_directly(cx, &same.key, None, Some(Given::plain(vec![item])), pos)?;
+                }
+                _ => {}
+            }
+        }
         if inside.is_tuple() {
             item = self.tuple_in(cx, item)?;
         } else if inside.members().iter().any(|ty| ty.is_named_tuple()) && item.ty.some().is_tuple() {
@@ -3849,6 +3922,9 @@ impl<'a> Analyzer<'a> {
             "str" | "repr" => {}
             "len" => self.some(&mut arg, "TypeError: object of type 'NoneType' has no len()"),
             _ => self.some(&mut arg, format!("TypeError: bad operand type for {name}(): 'NoneType'")),
+        }
+        if name == "len" && self.classes_of(arg.ty).is_some() {
+            arg = Box::new(self.tuple_in(cx, *arg)?);
         }
         if let ("len", Type::Class(class)) = (name, arg.ty) {
             self.method_of(class, "__len__", pos)?;

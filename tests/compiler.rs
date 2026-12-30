@@ -107,6 +107,9 @@ programs!(
     conversions,
     counters,
     custom_exceptions,
+    dataclasses_basic,
+    dataclasses_frozen,
+    dataclasses_more,
     dates,
     dates_use,
     decorators,
@@ -115,6 +118,8 @@ programs!(
     deques_mixed,
     dict_ends,
     dicts,
+    enum_values,
+    enums,
     everything,
     exception_arguments,
     exception_attributes,
@@ -129,6 +134,8 @@ programs!(
     fstrings,
     function_exceptions,
     functions,
+    functools_abc,
+    functools_cache,
     generator_edges,
     generator_exceptions,
     generator_modules,
@@ -778,6 +785,38 @@ fn named_tuple_errors() {
         "def f():\n    Q = namedtuple('Q', 'a')\n    return Q(1)\nprint(f())", "print(namedtuple('Q', 'a')(1))", "print(P(1))", "print(P(1, 2).z)"] {
         assert!(!message(wrong).is_empty());
     }
+}
+
+/// Mistakes in classes that the loader completes, and what is not supported there.
+#[test]
+fn made_class_errors() {
+    let data = |rest: &str| error(&format!("from dataclasses import *\n{rest}\n"));
+    assert_eq!(
+        data("@dataclass\nclass A:\n    x: list = []"),
+        "4:15 ValueError: mutable default <class 'list'> for field x is not allowed: use default_factory"
+    );
+    assert_eq!(data("@dataclass\nclass A:\n    x: int = 1\n    y: int"), "2:1 TypeError: non-default argument 'y' follows default argument 'x'");
+    assert_eq!(data("@dataclass\nclass A:\n    x: int = 1\n    y: int = x"), "5:14 using a field of a dataclass in the body of the class is not supported");
+    let bases = "@dataclass\nclass A:\n    x: int\n@dataclass(frozen=True)\nclass B(A):\n    y: int";
+    assert_eq!(data(bases), "5:1 TypeError: cannot inherit frozen dataclass from a non-frozen one");
+    assert_eq!(data("print([dataclass])"), "2:8 dataclass only works as a decorator of a class");
+    let member = |rest: &str| error(&format!("from enum import *\nclass C(Enum):\n    A = 1\n    B = 2\n{rest}\n"));
+    assert_eq!(member("C.A = 5"), "5:1 AttributeError: cannot reassign member 'A'");
+    assert_eq!(member("C.A.name = 'x'"), "5:1 AttributeError: <enum 'Enum'> cannot set attribute 'name'");
+    assert_eq!(member("class D(C):\n    Z = 1"), "5:1 TypeError: <enum 'D'> cannot extend an enum that has members");
+    assert_eq!(member("@unique\nclass D(Enum):\n    X = 1\n    Y = 1"), "5:1 ValueError: duplicate values found in <enum 'D'>: Y -> X");
+    for wrong in ["print(C.A < C.B)", "print(C.Z)", "class D(Enum):\n    X = 1\n    X = 2", "class D(Enum):\n    X = 'a'\n    Y = auto()", "print(auto())"] {
+        assert!(!member(wrong).is_empty());
+    }
+    assert!(!error("class M: pass\nclass A(metaclass=M): pass\n").is_empty());
+}
+
+/// `reduce` without anything to start with.
+#[test]
+fn reduce_of_nothing() {
+    let source = "from functools import reduce\nxs: list[int] = []\nreduce(lambda a, b: a + b, xs)\n";
+    let (out, message, _) = run(source, true);
+    assert!(out.is_empty() && message.contains("TypeError: reduce() of empty iterable with no initial value"), "{message}");
 }
 
 /// CPython would need years for these.

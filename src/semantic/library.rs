@@ -205,10 +205,14 @@ impl<'a> Analyzer<'a> {
             ("join", [Some(parts)]) => {
                 let mut parts = self.sequence(cx, parts)?;
                 self.some(&mut parts, "TypeError: can only join an iterable");
+                let mut parts = self.enum_values(cx, parts, pos)?;
                 if !parts.ty.suits(of.list()) {
                     return err(parts.pos, format!("join() needs {}, not {}", if of == Type::Str { "strings" } else { "bytes" }, parts.ty));
                 }
-                self.refine(cx, &mut parts, of.list());
+                // What a function returns may only not be known yet.
+                if self.settled || parts.ty.item() != Type::Unknown {
+                    self.refine(cx, &mut parts, of.list());
+                }
                 if of == Type::Bytes {
                     if let Type::List(Type::Optional(_)) = parts.ty {
                         return err(parts.pos, "join() of bytes that can be None is not supported yet");

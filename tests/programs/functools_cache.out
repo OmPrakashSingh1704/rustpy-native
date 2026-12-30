@@ -1,0 +1,16 @@
+12586269025 CacheInfo(hits=48, misses=51, maxsize=None, currsize=51)
+sq 1
+sq 2
+sq 3
+sq 2
+1 4 1 9 4 CacheInfo(hits=1, misses=4, maxsize=2, currsize=2)
+CacheInfo(hits=0, misses=0, maxsize=2, currsize=0)
+184756 120
+abab abab CacheInfo(hits=1, misses=1, maxsize=None, currsize=1)
+f 2
+f 2
+g 1
+g 2
+g 1
+6 6 8 1 1 2 1
+17

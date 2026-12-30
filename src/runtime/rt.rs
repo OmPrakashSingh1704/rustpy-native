@@ -1352,6 +1352,21 @@ unsafe fn release_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64
     }
 }
 
+/// Like [`resolve`], but the members of an `IntEnum` or `StrEnum` become numbers
+/// and texts. Only for comparing and hashing.
+#[inline]
+unsafe fn resolve_value(kind: i64, value: u64) -> (i64, u64) {
+    let (kind, value) = resolve(kind, value);
+    if kind == KIND_OBJECT && value != 0 {
+        let object = value as *mut PyObject;
+        let class = class_data((*object).class);
+        if let Some(field) = class.counts_as {
+            return resolve(class.fields[field], *attributes(object).add(field));
+        }
+    }
+    (kind, value)
+}
+
 #[inline]
 unsafe fn values_equal(kind: i64, a: u64, b: u64) -> bool {
     if kind & 255 == KIND_STR && a != 0 && b != 0 {
@@ -1365,7 +1380,7 @@ unsafe fn kinds_equal(first: i64, a: u64, second: i64, b: u64) -> bool {
     if first == KIND_INT && second == KIND_INT {
         return a == b;
     }
-    let ((first, a), (second, b)) = (resolve(first, a), resolve(second, b));
+    let ((first, a), (second, b)) = (resolve_value(first, a), resolve_value(second, b));
     match (first, second) {
         (KIND_INT | KIND_BOOL, KIND_INT | KIND_BOOL) => a == b,
         (KIND_FLOAT, KIND_FLOAT) => f64::from_bits(a) == f64::from_bits(b),
@@ -1403,7 +1418,7 @@ unsafe fn compare_kinds(first: i64, a: u64, second: i64, b: u64, rule: Rule) -> 
     if first == KIND_INT && second == KIND_INT {
         return Some((a as i64).cmp(&(b as i64)));
     }
-    let ((first, a), (second, b)) = (resolve(first, a), resolve(second, b));
+    let ((first, a), (second, b)) = (resolve_value(first, a), resolve_value(second, b));
     match (first, second) {
         (KIND_INT | KIND_BOOL, KIND_INT | KIND_BOOL) => Some((a as i64).cmp(&(b as i64))),
         (KIND_FLOAT, KIND_FLOAT) => {
@@ -2378,6 +2393,9 @@ struct ClassData {
     special: Special,
     /// The kinds of the attributes.
     fields: Vec<i64>,
+    /// The attribute with the number or text that an object counts as, for the
+    /// members of an `IntEnum` or `StrEnum`.
+    counts_as: Option<usize>,
     /// Methods that the runtime calls, with the classes that a second operand must have.
     hooks: [Option<(*const u8, usize)>; 10],
 }
@@ -2414,6 +2432,7 @@ pub unsafe extern "C" fn py_class_define(id: i64, name: *const PyStr) {
         is_tracked: false,
         special,
         fields: Vec::new(),
+        counts_as: None,
         hooks: [None; 10],
     };
     (*CLASSES.0.get()).push(class);
@@ -2441,6 +2460,11 @@ pub unsafe extern "C" fn py_class_flags(id: i64, flags: i64) {
 #[no_mangle]
 pub unsafe extern "C" fn py_class_field(id: i64, kind: i64) {
     (&mut *CLASSES.0.get())[id as usize].fields.push(kind);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_class_value(id: i64, field: i64) {
+    (&mut *CLASSES.0.get())[id as usize].counts_as = Some(field as usize);
 }
 
 #[no_mangle]
@@ -3045,7 +3069,7 @@ unsafe fn hash_key(kind: i64, key: u64) -> u64 {
     if kind & 255 == KIND_INT {
         return mix(1, key) | 1 << 63;
     }
-    let (kind, key) = resolve(kind, key);
+    let (kind, key) = resolve_value(kind, key);
     let hash = match kind {
         KIND_STR | KIND_BYTES => {
             let bytes = raw(key as *const PyStr);
@@ -3116,7 +3140,7 @@ const HASH_PRIME: u64 = (1 << 61) - 1;
 /// The same hash as in CPython, except for strings, which have a different one
 /// there each time.
 unsafe fn hash_value(kind: i64, value: u64) -> i64 {
-    let (kind, value) = resolve(kind, value);
+    let (kind, value) = resolve_value(kind, value);
     let signed = |hash: u64, negative: bool| match if negative { -(hash as i64) } else { hash as i64 } {
         -1 => -2,
         hash => hash,

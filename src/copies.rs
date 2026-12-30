@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 const COPIED: &[&str] =
-    &["deque¦collections", "_Dict¦collections", "Counter¦collections", "OrderedDict¦collections", "defaultdict¦collections"];
+    &["deque¦collections", "_Dict¦collections", "Counter¦collections", "OrderedDict¦collections", "defaultdict¦collections", "cache¦functools"];
 
 /// The base class of those that are also dicts in Python.
 pub const DICT: &str = "_Dict¦collections";

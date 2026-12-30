@@ -116,6 +116,9 @@ pub struct ClassInfo {
     pub is_ordered: bool,
     /// Whether `namedtuple` makes the class, or one that it derives from.
     pub is_named_tuple: bool,
+    /// The type of the values of an `IntEnum` or `StrEnum`, if comparing its members
+    /// compares these.
+    pub value: Option<Type>,
     /// Whether the class derives from `BaseException`.
     pub is_exception: bool,
 }
@@ -697,6 +700,7 @@ impl Type {
         let is_number = |ty: &Type| ty.is_numeric() || *ty == Type::Complex;
         let unlike = |a: &Type, b: &Type| {
             let hooks = a.has_hooks() || b.has_hooks();
+            let (a, b) = (&a.counts_as(), &b.counts_as());
             !hooks && !(is_number(a) && is_number(b)) && !(a.is_set() && b.is_set()) && !a.is_like(*b)
         };
         let known = self != Type::Unknown && other != Type::Unknown;
@@ -707,6 +711,14 @@ impl Type {
 }
 
 impl Type {
+    /// The type of the values if this is an `IntEnum` or `StrEnum`, or else itself.
+    pub fn counts_as(self) -> Type {
+        match self {
+            Type::Class(class) => class.0.value.unwrap_or(self),
+            _ => self,
+        }
+    }
+
     /// What Python calls the type of a value that is not None.
     pub fn python_name(self) -> String {
         let name = self.some().to_string();

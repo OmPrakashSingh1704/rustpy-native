@@ -1,0 +1,13 @@
+square 4 4
+Can't instantiate abstract class Shape without an implementation for abstract methods 'area', 'sides'
+Can't instantiate abstract class Half without an implementation for abstract method 'sides'
+6 60 9 12
+reduce() of empty iterable with no initial value
+True True False 5
+[3, 2, 1]
+32 8
+120 123 123 129 150
+['a', 'b'] 5
+[(0, 5), (1, 2)]
+True True False 1
+'<' not supported between instances of 'V' and 'int'

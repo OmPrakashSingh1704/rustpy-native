@@ -93,17 +93,6 @@ pub fn check(name: &str, pos: Pos) -> Result<()> {
     err(pos, "namedtuple() only works as in 'Name = namedtuple(\"Name\", \"field field\")' at the top level, and as the base of a class")
 }
 
-/// Annotations without a value only mean something in named tuples.
-fn forget_annotations(body: &mut [Stmt]) {
-    for stmt in body {
-        match &mut stmt.kind {
-            StmtKind::Declare { .. } => stmt.kind = StmtKind::Pass,
-            StmtKind::ClassDef(def) => forget_annotations(&mut def.body),
-            _ => {}
-        }
-    }
-}
-
 /// Replaces the definitions of named tuples at the top level of a module.
 pub fn expand(body: &mut Vec<Stmt>) -> Result<()> {
     let names = Names::of(body);
@@ -145,7 +134,6 @@ pub fn expand(body: &mut Vec<Stmt>) -> Result<()> {
         }
         index += 1;
     }
-    forget_annotations(body);
     Ok(())
 }
 

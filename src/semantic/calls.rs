@@ -137,7 +137,7 @@ pub(super) fn known(condition: &Expr) -> Option<bool> {
         ExprKind::IsInstance { object, classes, otherwise } if is_loaded(object) => {
             match object.ty {
                 // An object is never an integer, for example.
-                Type::Class(_) if classes.is_empty() && !*otherwise => Some(false),
+                Type::Class(_) if classes.is_empty() => Some(*otherwise),
                 Type::Class(_) | Type::Unknown => None,
                 Type::Optional(_) if *otherwise => None,
                 _ => Some(*otherwise),
@@ -512,7 +512,7 @@ impl<'a> Analyzer<'a> {
                 passed.push(Passed::Captured(index.expect("the default is captured"), Type::Unknown));
                 continue;
             } else {
-                self.load_hidden(cx, &default_name(function, param), pos)?
+                self.load_hidden(cx, &default_name(key, param), pos)?
             };
             self.declare(cx, param.annotation.as_ref(), &mut value);
             if let Some(from) = list.as_ref().filter(|_| is_item) {

@@ -1,0 +1,12 @@
+Color.RED <Color.GREEN: 2> 3 RED Color.RED True
+Color.RED Red Color.GREEN Green Color.BLUE Blue 3 [<Color.RED: 1>, <Color.GREEN: 2>, <Color.BLUE: 3>] [1, 2, 3] Color.GREEN Color.BLUE Color.GREEN
+True True False True r Color.RED       <Color.RED: 1>
+7 is not a valid Color
+'X'
+1 <P.LOW: 1> True 11 11 True [<P.LOW: 1>, <P.HIGH: 10>] 10 10 5 0010 True 11
+EARTH (5.97, 6.37) 5.97 0.0231
+MARS (0.64, 3.39) 0.64 0.01643
+Perm.R|X <Perm.R|X: 5> True False Perm.RW Perm.RW False Perm(0) Perm.W|X [<Perm.R: 1>, <Perm.W: 2>, <Perm.X: 4>] True ['R', 'X']
+a <S.B: 'bee'> True bees bee   a True
+M.ON True on 1 True
+stop go ? <enum 'Color'> True True True

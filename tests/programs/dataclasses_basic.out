@@ -1,0 +1,10 @@
+Point(x=3, y=4) 25 True True False False
+Point(x=10, y=4) Point(x=2, y=1)
+Item(name='a', price=1.5, tags=['t'], at=Point(x=1, y=2)) Item(name='b', price=1.5, tags=['x'], at=Point(x=1, y=2)) False {'a': 1} 2
+{'name': 'a', 'price': 1.5, 'tags': ['t'], 'data': {'a': 1}, 'at': {'x': 1, 'y': 2}} ('b', 1.5, ['x'], {'a': 1}, (1, 2)) {'x': 1, 'y': 2}
+[V(major=0, minor=9, note='n'), V(major=1, minor=0, note=''), V(major=1, minor=2, note='')] V(major=1, minor=2, note='') True True one 1
+frozen cannot assign to field 'major'
+frozen cannot assign to field 'major'
+V(major=1, minor=7, note='') Point(x=10, y=0) ['major', 'minor', 'note'] ['x', 'y']
+Derived(a=1, b=5, c=[], total=6) Derived(a=1, b=3, c=[4], total=4) False True
+F(a=2.0, area=4.0) True
