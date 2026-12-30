@@ -6,8 +6,8 @@
 An ahead-of-time compiler, written in Rust, from a subset of Python to native
 executables. The executables need neither Python nor Rust to run.
 
-**[Try the demo](https://omprakashsingh1704.github.io/rustpy-native/)**: type Python, run it, and see every stage of the
-compiler, down to machine code. All of it happens in your browser, where programs can do
+**[Try the demo](https://omprakashsingh1704.github.io/rustpy-native/)**: type Python, run it, compare its speed with
+CPython, and see every stage of the compiler, down to machine code. All of it happens in your browser, where programs can do
 everything but use files. For the real thing without installing anything,
 [open a Codespace](https://codespaces.new/OmPrakashSingh1704/rustpy-native).
 

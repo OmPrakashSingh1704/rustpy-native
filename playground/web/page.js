@@ -119,10 +119,105 @@ function newRunner() {
     const time = data.time < 1 ? "less than 1 ms" : `${Math.round(data.time)} ms`;
     if (data.crash) print({ stream: 2, text: `The program crashed: ${data.crash}\n` });
     output.dataset.hint = "The program printed nothing.";
+    if (!data.crash) compare();
     finish(data.code ? `Ended with exit code ${data.code} after ${time}` : `Ran in ${time}`);
   };
 }
 newRunner();
+
+// ---- Comparing with CPython ----
+
+const speed = $("speed"), LIMIT = 30;
+// Shorter times, in milliseconds, cannot be measured.
+const LEAST = 0.005;
+// `measuring` is whether the worker is busy, so that only ending it stops it.
+let comparer, comparison = 0, measuring = false, clock, job;
+
+function newComparer() {
+  comparer?.terminate();
+  measuring = false;
+  comparer = new Worker("compare.js", { type: "module" });
+  comparer.onmessage = ({ data }) => { if (data.id === comparison) showComparison(data); };
+  comparer.onerror = () => {
+    comparer.terminate();
+    comparer = undefined;
+    showComparison({ stage: "failed", error: "CPython could not be loaded" });
+  };
+}
+
+function endComparison(text) {
+  clearInterval(clock);
+  comparison++;
+  if (measuring) newComparer();
+  $("native-bar").style.width = $("python-bar").style.width = "0";
+  $("native-time").textContent = $("python-time").textContent = "–";
+  $("speed-text").textContent = text;
+}
+
+/// Measures the program that has just run.
+function compare() {
+  endComparison("Loading CPython (about 6 MB, only once)…");
+  speed.classList.remove("old");
+  if (!comparer) newComparer();
+  comparer.postMessage({ id: comparison, ...job });
+}
+
+function duration(ms) {
+  if (ms < LEAST) return `< ${LEAST * 1000} µs`;
+  if (ms < 0.1) return `${Math.round(ms * 1000)} µs`;
+  if (ms < 1) return `${ms.toFixed(2)} ms`;
+  if (ms < 9.95) return `${ms.toFixed(1)} ms`;
+  return ms < 9995 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+let native;
+function showBars(python, atLeast = "") {
+  const [a, b] = [Math.max(native.time, LEAST), Math.max(python, LEAST)];
+  $("native-bar").style.width = `${(a / Math.max(a, b)) * 100}%`;
+  $("python-bar").style.width = `${(b / Math.max(a, b)) * 100}%`;
+  $("python-time").textContent = atLeast ? `> ${duration(python)}` : duration(python);
+  if (Math.max(native.time, python) < LEAST) return "Too short to compare. Try a program with more to do.";
+  const times = (ratio) => `${ratio < 9.95 ? ratio.toFixed(1) : Math.round(ratio)}×`;
+  // Differences that small would change from one measurement to the next.
+  const clear = Math.max(a, b) < 0.1 ? 1.25 : 1.05;
+  if (b / a >= clear) return `rustpy is ${atLeast || (native.time < LEAST ? "at least " : "")}${times(b / a)} faster.`;
+  if (a / b >= clear) return `CPython is ${times(a / b)} faster.`;
+  return "Both take about the same time.";
+}
+
+function showComparison(data) {
+  clearInterval(clock);
+  const text = $("speed-text");
+  if (data.stage === "native") {
+    measuring = true;
+    text.textContent = "Measuring rustpy…";
+  } else if (data.stage === "python") {
+    native = data.native;
+    $("native-time").textContent = duration(native.time);
+    text.textContent = `Measuring CPython ${data.version}…`;
+    const begin = performance.now();
+    clock = setInterval(() => {
+      const passed = performance.now() - begin;
+      if (passed < 1500) return;
+      const result = showBars(passed, "at least ");
+      text.textContent = `CPython is still running. ${result}`;
+      if (passed < LIMIT * 1000) return;
+      clearInterval(clock);
+      comparison++;
+      newComparer();
+      text.textContent = `${result} CPython was stopped after ${LIMIT} seconds.`;
+    }, 100);
+  } else if (data.stage === "done") {
+    measuring = false;
+    const result = showBars(data.python.time);
+    const runs = (count) => (count === 1 ? "1 run" : `${count} runs`);
+    text.textContent = `${result} Measured in ${runs(native.runs)} of rustpy and ${runs(data.python.runs)} of CPython.${
+      data.same ? "" : " They printed different things, as programs with random numbers or times do."}`;
+  } else {
+    measuring = false;
+    text.textContent = `No comparison: ${data.error}.`;
+  }
+}
 
 function finish(text) {
   running = false;
@@ -133,6 +228,7 @@ function finish(text) {
 function stop(text) {
   runner.terminate();
   newRunner();
+  $("speed-text").textContent = "No comparison, as the program was stopped.";
   finish(text);
 }
 
@@ -163,13 +259,17 @@ function run() {
   if (!result.program) {
     running = true;
     print({ stream: 2, text: `${describe(result.error)}\n` });
+    endComparison("Nothing to compare, as the program was not compiled.");
     return finish("Not compiled");
   }
   printed = 0;
   running = true;
+  // Nothing else may use the processor while programs are measured.
+  endComparison("Waiting for the program to end…");
   button.textContent = "Stop";
   ran.textContent = "Running…";
-  runner.postMessage({ program: result.program, input: $("has-input").checked ? $("input").value : "" });
+  job = { source: source.value, program: result.program, input: $("has-input").checked ? $("input").value : "" };
+  runner.postMessage({ program: job.program, input: job.input });
 }
 button.onclick = () => (running ? stop("Stopped") : run());
 document.addEventListener("keydown", (event) => {
@@ -187,6 +287,7 @@ $("has-input").onchange = () => {
 source.oninput = () => {
   number();
   output.classList.add("old");
+  speed.classList.add("old");
   $("examples").value = example()?.name ?? "";
   clearTimeout(timer);
   timer = setTimeout(compileNow, 150);
@@ -252,7 +353,7 @@ source.onkeydown = (event) => {
 };
 
 source.onscroll = () => { gutter.scrollTop = source.scrollTop; };
-$("big").onchange = () => { output.classList.add("old"); compile(); };
+$("big").onchange = () => { output.classList.add("old"); speed.classList.add("old"); compile(); };
 
 const list = $("examples");
 list.add(new Option("your own", ""));
@@ -304,14 +405,3 @@ window.onhashchange = () => {
   load(...program);
   run();
 };
-
-$("speed-about").textContent = `Not measured in your browser: these are the best of ${SPEED.rounds} runs of each program on ${SPEED.system}, with CPython ${SPEED.python}. The times include starting the program.`;
-const longest = Math.max(...SPEED.results.map((r) => r.python));
-for (const { name, about, python, native } of SPEED.results) {
-  const row = $("speed-rows").insertRow();
-  const bar = (kind, label, time) => `<div class="${kind}" style="width:${(time / longest) * 100}%" title="${label}: ${time} ms"></div>`;
-  row.innerHTML = `<th scope="row">${name}<small>${about}</small></th>
-    <td class="bars">${bar("native", "rustpy", native)}${bar("python", "CPython", python)}</td>
-    <td class="number">${python} ms</td><td class="number">${native} ms</td>
-    <td class="number"><strong>${(python / native).toFixed(1)}x</strong></td>`;
-}

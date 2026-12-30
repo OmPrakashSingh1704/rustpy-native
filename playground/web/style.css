@@ -18,7 +18,7 @@ body {
   margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 system-ui, sans-serif;
 }
 /* Leaves a glimpse of what follows. */
-.app { height: calc(100vh - 56px); height: calc(100dvh - 56px); min-height: 560px; display: flex; flex-direction: column; }
+.app { height: 100vh; height: 100dvh; min-height: 640px; display: flex; flex-direction: column; }
 header { display: flex; flex-wrap: wrap; gap: 8px 40px; justify-content: space-between; align-items: end; padding: 16px 20px 12px; }
 h1 { margin: 0; font: 700 22px/1.2 var(--code); color: var(--rust); }
 header p { margin: 4px 0 0; max-width: 62ch; color: var(--quiet); }
@@ -61,33 +61,20 @@ pre, textarea { margin: 0; font: 13px/1.55 var(--code); tab-size: 4; }
 #source { flex: 1; min-width: 0; border: 0; resize: none; padding: 10px 8px; background: transparent; color: inherit; white-space: pre; overflow: auto; }
 footer { padding: 8px 20px 12px; min-height: 42px; color: var(--quiet); }
 footer.error { color: var(--bad); }
-.speed { padding: 8px 20px 40px; max-width: 1100px; }
-.speed h2 { margin: 0; font-size: 18px; }
-.speed p { margin: 4px 0 8px; max-width: 75ch; color: var(--quiet); }
-.speed .legend { display: flex; align-items: center; gap: 8px; color: var(--ink); }
-.key { width: 12px; height: 12px; border-radius: 3px; }
-.key.python { margin-left: 12px; }
+.speed { margin: 12px 20px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; align-items: baseline; }
+.speed h2 { margin: 0; font-size: 15px; }
+.speed p { margin: 0; }
+.speed.old p, .speed.old .race { opacity: .55; }
+.speed small { grid-column: 1 / -1; font-size: 13px; color: var(--quiet); }
+.race { grid-column: 1 / -1; display: grid; grid-template-columns: 64px 1fr 110px; gap: 12px; align-items: center; }
+.number { text-align: right; font-variant-numeric: tabular-nums; }
+.track div { height: 12px; width: 0; border-radius: 0 4px 4px 0; }
 .native { background: var(--mark-native); }
 .python { background: var(--mark-python); }
-.speed table { width: 100%; border-collapse: collapse; }
-.speed th { text-align: left; font-weight: 600; font-size: 13.5px; color: var(--quiet); }
-.speed th, .speed td { padding: 7px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
-.speed td:first-child, .speed th:first-child { padding-right: 24px; }
-.speed .number { text-align: right; padding-left: 24px; font-variant-numeric: tabular-nums; }
-.speed tbody th { color: var(--ink); font: 14px var(--code); }
-.speed small { display: block; font: 13px system-ui, sans-serif; color: var(--quiet); }
-.speed .bars { width: 60%; }
-.bars div { height: 10px; min-width: 2px; border-radius: 0 4px 4px 0; }
-.bars div + div { margin-top: 2px; }
 @media (max-width: 800px) {
   .app { height: auto; }
-  .speed { padding: 8px 12px 32px; }
-  .speed th:nth-child(n+3), .speed td:nth-child(n+3) { padding-left: 10px; }
-  .speed .bars { width: 100%; }
-  .speed thead th { white-space: normal; vertical-align: bottom; }
-  .speed td:first-child, .speed th:first-child { padding-right: 10px; }
-  .speed .number { font-size: 13.5px; }
-  .speed small { display: none; }
+  .speed { margin: 12px 12px 0; grid-template-columns: 1fr; }
+  .race { grid-template-columns: 60px 1fr 84px; gap: 8px; }
   main { grid-template-columns: minmax(0, 1fr); padding: 0 12px; }
   header, footer { padding-left: 12px; padding-right: 12px; }
   .pane { height: 50vh; }

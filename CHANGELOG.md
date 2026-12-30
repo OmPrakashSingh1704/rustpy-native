@@ -12,4 +12,4 @@ The first public version.
 - Imports of your own files, and parts of `math`, `random`, `sys`, `time`, `os`, `io` and `asyncio`
 - Text and binary files
 - Reference counting, and a search for objects that refer to each other in a circle
-- A demo page that compiles and runs programs in a browser
+- A demo page that compiles and runs programs in a browser, and compares their speed with CPython

@@ -107,6 +107,10 @@ Pointers have 32 bits in WebAssembly, so the places of fields differ; the runtim
 they are where the code generator expects them. `playground/web/run.js` joins a program and the
 runtime, which share one memory. A worker runs it, and the page ends the worker to stop it.
 
+After each run, `playground/web/compare.js` measures the program with rustpy and with CPython,
+which comes from [Pyodide](https://pyodide.org) on the jsDelivr CDN. Both are WebAssembly, so
+the comparison is fair, but its numbers are not those of native programs.
+
 Differences to executables: there are no files, the last digits of some functions of `math` can
 differ, and recursion cannot go as deep.
 

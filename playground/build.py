@@ -3,9 +3,11 @@
 Needs the target wasm32-unknown-unknown, the component rust-src, and Node.js, which
 runs the examples and tests as the page does. Writes the page to `site`, or to FOLDER.
 """
+import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +17,7 @@ root = here.parent
 site = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else root / "site").resolve()
 target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
 ORDER = ["sum", "shapes", "primes", "decorators", "words", "tasks", "big_numbers", "mandelbrot"]
+SPEED = ["fib", "methods", "sorting", "matmul", "sieve", "dict_count", "tree", "word_count"]
 
 
 def run(*command, **options):
@@ -31,8 +34,8 @@ run("cargo", "build", "--release", "-Zbuild-std=std,panic_unwind", "-p", "rustpy
     "--target", "wasm32-unknown-unknown", env=unwinding)
 
 examples, expected = [], {}
-for name in ORDER:
-    path = root / "examples" / f"{name}.py"
+for path in [root / "examples" / f"{name}.py" for name in ORDER] + [root / "benchmarks" / f"{name}.py" for name in SPEED]:
+    name = path.stem
     result = run("cargo", "run", "--release", "--quiet", "--", "run", str(path), capture_output=True)
     expected[name.replace("_", " ")] = result.stdout.decode("utf-8").replace("\r\n", "\n")
     examples.append({"name": name.replace("_", " "), "source": path.read_text("utf-8")})
@@ -44,7 +47,13 @@ built = target / "wasm32-unknown-unknown" / "release"
 shutil.copy(built / "rustpy_playground.wasm", site / "rustpy.wasm")
 shutil.copy(built / "rustpy_playground_runtime.wasm", site / "runtime.wasm")
 (site / "examples.js").write_text(f"const EXAMPLES = {json.dumps(examples, indent=1)};\n", "utf-8", newline="\n")
-speed = json.loads((root / "benchmarks" / "results.json").read_text("utf-8"))
-(site / "speed.js").write_text(f"const SPEED = {json.dumps(speed, indent=1)};\n", "utf-8", newline="\n")
+# Browsers keep files for some minutes. New addresses for changed files make sure that
+# they never mix old and new ones.
+names = ["examples.js", "style.css", "rustpy.wasm", "runtime.wasm", "run.js", "runner.js", "compare.js", "worker.js", "page.js"]
+version = hashlib.sha256(b"".join((site / name).read_bytes() for name in names)).hexdigest()[:12]
+for path in [*site.glob("*.js"), site / "index.html"]:
+    if path.name != "examples.js":
+        text = re.sub(rf'"((?:\./)?(?:{"|".join(map(re.escape, names))}))"', rf'"\1?v={version}"', path.read_text("utf-8"))
+        path.write_text(text, "utf-8", newline="\n")
 run("node", str(here / "check.mjs"), str(site), input=json.dumps(expected).encode())
 print(f"The page is in {site}")

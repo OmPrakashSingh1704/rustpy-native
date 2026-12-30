@@ -33,15 +33,13 @@ onmessage = async ({ data: { program, input } }) => {
       while (performance.now() < end); // A worker cannot wait in another way.
     },
   };
-  let code, crash;
+  let code, crash, time = 0;
   const module = await runtime;
-  const begin = performance.now();
   try {
-    code = await run(module, program, host);
+    ({ code, time } = await run(module, program, host));
   } catch (error) {
     crash = String(error);
   }
-  const time = performance.now() - begin;
   send();
   postMessage({ done: true, code, crash, time });
 };

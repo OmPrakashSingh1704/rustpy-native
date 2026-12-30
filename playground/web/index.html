@@ -19,7 +19,6 @@
   <nav>
     <a href="https://github.com/OmPrakashSingh1704/rustpy-native">Source on GitHub</a>
     <a href="https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation">What is not supported</a>
-    <a href="#speed">Speed</a>
     <a href="https://codespaces.new/OmPrakashSingh1704/rustpy-native">Open a Codespace</a>
   </nav>
 </header>
@@ -52,19 +51,16 @@
     <pre id="view" role="tabpanel" tabindex="0"></pre>
   </section>
 </main>
+<section class="speed" id="speed" aria-labelledby="speed-title">
+  <h2 id="speed-title">Speed of this program</h2>
+  <p id="speed-text" role="status">Run the program to compare it with CPython.</p>
+  <div class="race"><span>rustpy</span><div class="track"><div class="native" id="native-bar"></div></div><span class="number" id="native-time">–</span></div>
+  <div class="race"><span>CPython</span><div class="track"><div class="python" id="python-bar"></div></div><span class="number" id="python-time">–</span></div>
+  <small id="speed-about">Both run as WebAssembly in your browser, without the time to start or compile. <a href="https://github.com/OmPrakashSingh1704/rustpy-native#speed">Native programs compared</a></small>
+</section>
 <footer id="status" role="status">Loading the compiler (1.7 MB)…</footer>
 </div>
-<section class="speed" id="speed" aria-labelledby="speed-title">
-  <h2 id="speed-title">Speed compared with CPython</h2>
-  <p id="speed-about"></p>
-  <p class="legend" aria-hidden="true"><span class="key native"></span>rustpy <span class="key python"></span>CPython</p>
-  <table>
-    <thead><tr><th scope="col">Program</th><th scope="col">Time, shorter is better</th><th scope="col" class="number">CPython</th><th scope="col" class="number">rustpy</th><th scope="col" class="number">Faster</th></tr></thead>
-    <tbody id="speed-rows"></tbody>
-  </table>
-</section>
 <script src="examples.js"></script>
-<script src="speed.js"></script>
 <script src="page.js"></script>
 </body>
 </html>

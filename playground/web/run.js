@@ -1,6 +1,7 @@
 // Runs programs that the compiler has made. The page and the tests share this.
 
-/// Runs a program and returns its exit code. `host` has the functions print(stream,
+/// Runs a program, given as bytes or compiled. Returns its exit code and the time it
+/// ran, in milliseconds. `host` has the functions print(stream,
 /// text), readLine() and sleep(milliseconds).
 export async function run(runtime, { module, data, table }, host) {
   const decoders = [new TextDecoder(), new TextDecoder()];
@@ -28,6 +29,7 @@ export async function run(runtime, { module, data, table }, host) {
   };
   const { exports: page } = await WebAssembly.instantiate(runtime, { env });
   const functions = page.__indirect_function_table;
+  if (!(module instanceof WebAssembly.Module)) module = await WebAssembly.compile(module);
   const instance = await WebAssembly.instantiate(module, {
     runtime: page,
     page: {
@@ -38,14 +40,16 @@ export async function run(runtime, { module, data, table }, host) {
       raised: page.py_raised.value,
     },
   });
-  main = instance.instance.exports.main;
+  main = instance.exports.main;
+  const begin = performance.now();
+  const ended = (code) => ({ code, time: performance.now() - begin });
   try {
-    return page.page_start();
+    return ended(page.page_start());
   } catch (error) {
-    if (exitCode !== undefined) return exitCode;
+    if (exitCode !== undefined) return ended(exitCode);
     if (error instanceof RangeError) {
       host.print(2, "RecursionError: the browser has no stack left for the program\n");
-      return 1;
+      return ended(1);
     }
     throw error;
   }
