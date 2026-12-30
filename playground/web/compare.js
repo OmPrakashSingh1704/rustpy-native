@@ -49,8 +49,8 @@ def measure(source, given):
         exec(code, names)
     except BaseException:
         pass  # The page has shown how the program ends.
-    took = time.perf_counter() - begin
     sys.stdout.flush()
+    took = time.perf_counter() - begin
     output = printed.getvalue().decode("utf-8", "replace")
     sys.stdin, sys.stdout, sys.stderr = before[:3]
     sys.setrecursionlimit(before[3])
@@ -95,6 +95,7 @@ async function runNative(module, program, input) {
   let output = "";
   const lines = input.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const { time } = await run(await runtime, { ...program, module }, {
+    collect: true, // CPython's output below is collected too.
     print: (stream, text) => { if (stream === 1) output += text; },
     readLine: () => (lines.shift() ?? "").replace(/([^\n])$/, "$1\n"),
     sleep(milliseconds) {

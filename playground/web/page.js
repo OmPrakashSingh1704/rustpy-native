@@ -130,6 +130,9 @@ newRunner();
 const speed = $("speed"), LIMIT = 30;
 // Shorter times, in milliseconds, cannot be measured.
 const LEAST = 0.005;
+// Below this, starting and ending a program and other work of the computer decide which
+// one is faster, and that changes from one measurement to the next.
+const COMPARABLE = 0.05;
 // `measuring` is whether the worker is busy, so that only ending it stops it.
 let comparer, comparison = 0, measuring = false, clock, job;
 
@@ -176,7 +179,7 @@ function showBars(python, atLeast = "") {
   $("native-bar").style.width = `${(a / Math.max(a, b)) * 100}%`;
   $("python-bar").style.width = `${(b / Math.max(a, b)) * 100}%`;
   $("python-time").textContent = atLeast ? `> ${duration(python)}` : duration(python);
-  if (Math.max(native.time, python) < LEAST) return "Too short to compare. Try a program with more to do.";
+  if (Math.max(native.time, python) < COMPARABLE) return "Too short to compare. Try a program with more to do, such as a loop.";
   const times = (ratio) => `${ratio < 9.95 ? ratio.toFixed(1) : Math.round(ratio)}×`;
   // Differences that small would change from one measurement to the next.
   const clear = Math.max(a, b) < 0.1 ? 1.25 : 1.05;

@@ -2,7 +2,8 @@
 
 /// Runs a program, given as bytes or compiled. Returns its exit code and the time it
 /// ran, in milliseconds. `host` has the functions print(stream,
-/// text), readLine() and sleep(milliseconds).
+/// text), readLine() and sleep(milliseconds). With `host.collect`, the output comes in
+/// large parts instead of line by line.
 export async function run(runtime, { module, data, table }, host) {
   const decoders = [new TextDecoder(), new TextDecoder()];
   const time = performance.timeOrigin + performance.now();
@@ -26,6 +27,7 @@ export async function run(runtime, { module, data, table }, host) {
     },
     page_sleep: (milliseconds) => host.sleep(milliseconds),
     page_time: () => performance.timeOrigin + performance.now(),
+    page_live: () => (host.collect ? 0 : 1),
   };
   const { exports: page } = await WebAssembly.instantiate(runtime, { env });
   const functions = page.__indirect_function_table;

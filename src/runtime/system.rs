@@ -49,6 +49,8 @@ mod system {
         fn page_sleep(milliseconds: f64);
         /// Milliseconds since 1970.
         fn page_time() -> f64;
+        /// Whether someone waits for each line of the output.
+        fn page_live() -> bool;
     }
 
     /// Runs the program and returns its exit code.
@@ -110,9 +112,9 @@ mod system {
     }
 
     pub fn is_terminal() -> bool {
-        true
+        unsafe { page_live() }
     }
-
+    
     pub fn read_line(line: &mut Vec<u8>) -> std::io::Result<usize> {
         let before = line.len();
         while line.len() == before || line.last() != Some(&b'\n') {
