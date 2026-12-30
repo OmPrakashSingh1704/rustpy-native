@@ -114,6 +114,8 @@ pub struct ClassInfo {
     pub can_hash: bool,
     /// Whether objects can be compared with `<`.
     pub is_ordered: bool,
+    /// Whether `namedtuple` makes the class, or one that it derives from.
+    pub is_named_tuple: bool,
     /// Whether the class derives from `BaseException`.
     pub is_exception: bool,
 }
@@ -525,6 +527,11 @@ impl Type {
         (merged.depth() <= MAX_DEPTH).then_some(merged)
     }
 
+    /// Whether this is an object of a class that `namedtuple` makes.
+    pub fn is_named_tuple(self) -> bool {
+        matches!(self, Type::Class(class) if class.0.is_named_tuple)
+    }
+
     /// Whether this is an object of a library class that is a dict in Python.
     pub fn is_dict_object(self) -> bool {
         let Type::Class(class) = self else { return false };
@@ -564,6 +571,11 @@ impl Type {
                 }
                 let has = |test: fn(&Type) -> bool| all.iter().any(test);
                 if has(|ty| matches!(ty, Type::Iterator(_))) && has(|ty| matches!(ty, Type::Coroutine(_))) {
+                    return None;
+                }
+                // Equal ones could not be found: the runtime takes them for
+                // different values.
+                if has(|ty| ty.is_named_tuple()) && has(|ty| ty.is_tuple()) {
                     return None;
                 }
                 // Where a tuple gets longer in a loop, there is no end to the

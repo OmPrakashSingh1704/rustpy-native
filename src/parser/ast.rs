@@ -59,6 +59,8 @@ pub enum StmtKind {
     Break,
     Continue,
     Pass,
+    /// `name: annotation` in the body of a class, up to the expansion of named tuples.
+    Declare { name: String, annotation: Annotation },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +133,9 @@ pub struct ClassDef {
     pub name: String,
     /// The names can contain dots.
     pub bases: Vec<(String, Pos)>,
+    /// A call that makes a base class, whose name is empty then. `named_tuples`
+    /// replaces it.
+    pub made_base: Option<Expr>,
     pub body: Vec<Stmt>,
     /// From top to bottom, like those of functions.
     pub decorators: Vec<Expr>,
@@ -423,7 +428,7 @@ impl Stmt {
             | StmtKind::For { iterable: e, body, else_body, .. } => (vec![e], vec![body, else_body]),
             StmtKind::FunctionDef(_) | StmtKind::ClassDef(_) | StmtKind::Return(None) | StmtKind::Global(_)
             | StmtKind::Nonlocal(_) | StmtKind::ImportAsyncio | StmtKind::Import(_) | StmtKind::ImportFrom { .. }
-            | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => (vec![], vec![]),
+            | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } => (vec![], vec![]),
         }
     }
 }

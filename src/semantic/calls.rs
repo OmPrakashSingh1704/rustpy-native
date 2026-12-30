@@ -205,7 +205,8 @@ impl<'a> Analyzer<'a> {
                     }
                     continue;
                 }
-                let mut first = self.expr(cx, value)?;
+                let first = self.expr(cx, value)?;
+                let mut first = self.tuple_in(cx, first)?;
                 if let Type::Row(_) = first.ty {
                     first = self.tuple_to_list(cx, first)?;
                 }

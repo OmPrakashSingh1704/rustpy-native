@@ -1,0 +1,62 @@
+<re.Match object; span=(0, 12), match='Isaac Newton'> Isaac Newton Isaac Newton Isaac Newton ('Isaac', 'Newton') Isaac ('Isaac', 'Newton')
+['1', '22', '333'] [('a', '1'), ('b', '2'), ('c', '3')] ['1', '2']
+a 1
+b 
+c 33
+world hello bAnAna
+['a', 'b', 'c'] ['x', 'a', 'y', None, ''] ('-a-b--d-', 5)
+re.compile('(?P<year>\\d{4})-(?P<month>\\d\\d)', re.IGNORECASE|re.MULTILINE) 42 2 (?P<year>\d{4})-(?P<month>\d\d)
+2024 01 {'year': '2024', 'month': '01'} (5, 7) 0 4 2 month
+2025 12 {'year': '2025', 'month': '12'} (17, 19) 12 16 2 month
+None <re.Match object; span=(0, 3), match='aaa'> <re.Match object; span=(0, 2), match='ab'> a\.b\*c\-d\ é
+missing ), unterminated subpattern at position 1 1 missing ), unterminated subpattern a(b 1
+no such group
+me here
+you there
+re.IGNORECASE re.IGNORECASE|re.MULTILINE re.VERBOSE <re.Match object; span=(1, 3), match='é\n'> ['Ünïcödé', '৪৫', 'ह', 'न', 'द', '漢字']
+True <class 're.Pattern'> <class 're.Match'> 12/2025
+4 2
+pet and pet ['dog', 'cat']
+['a', 'A'] ['A']
+20 KM
+10 mi
+256 50 True re.NOFLAG True
+ID x1 0; OP = 3; NUMBER 3.5 5; OP * 8; OP ( 9; ID y 10; OP - 12; NUMBER 2 14; OP ) 15; BAD ? 16; 
+['a', '+', 'bc', '*', 'd']
+INFO ?
+('12', None) ('12', '') ('12', '0') True (-1, -1) 13
+12 None
+a2b44 b[aaa]
+ \ ('|ab| cd', 2)
+<a><> -é-漢- éx字漢
+['', 'a', 'b', ''] ['a', ',', None, 'b', ',', ';', 'c'] ['a', 'bxc'] ['', 'a', 'b', ''] ['a', ' ', 'b']
+['x', 'b', 'y'] None (1, 3) <re.Match object; span=(2, 3), match='a'> 1 3
+['z', 'zz'] True False True 1 1
+'*a' nothing to repeat at position 0 0 1
+'a**' multiple repeat at position 2 2 3
+'[b-a]' bad character range b-a at position 1 1 2
+'(?P<n>a)(?P<n>b)' redefinition of group name 'n' as group 2; was group 1 at position 12 12 13
+'a{3,2}' min repeat greater than max repeat at position 2 2 3
+'(?<=a+)b' look-behind requires fixed-width pattern None None
+'\\q' bad escape \q at position 0 0 1
+'(' missing ), unterminated subpattern at position 0 0 1
+')' unbalanced parenthesis at position 0 0 1
+'[a' unterminated character set at position 0 0 1
+'(?P<1>a)' bad character in group name '1' at position 4 4 5
+'(a)\\2' invalid group reference 2 at position 4 4 5
+'a\n(' missing ), unterminated subpattern at position 2 (line 2, column 1) 2 1
+'(?z)' unknown extension ?z at position 1 1 2
+'x(?i)' global flags not at the start of the expression at position 1 1 2
+PatternError invalid group reference 2 at position 1
+IndexError unknown group name 'n'
+PatternError bad escape \q at position 0
+PatternError missing group name at position 3
+PatternError bad escape (end of pattern) at position 0
+bc b
+{'a': 2, 'd': 0} ['', 'aa', '', ''] None
+<re.Match object; span=(0, 6), match='STRAßE'> ['a', 'b'] (2, 3)
+a\+b\ \(c\)\
+ True re.compile('abababab 212
+<re.Match object; span=(0, 60), match='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa> re.IGNORECASE re.DOTALL
+cannot process flags argument with a compiled pattern
+no such group

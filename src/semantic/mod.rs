@@ -31,6 +31,7 @@ mod text;
 pub mod typed;
 
 use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, MODULE_MARK};
+use crate::named_tuples::TUPLE;
 use crate::parser::ast::{self, BinaryOp, LogicalOp, UnaryOp};
 use std::collections::{HashMap, HashSet};
 use calls::Given;
@@ -932,7 +933,7 @@ impl<'a> Analyzer<'a> {
     fn statement(&mut self, cx: &mut Context, stmt: &ast::Stmt) -> Result<Option<Stmt>> {
         let pos = stmt.pos;
         Ok(Some(match &stmt.kind {
-            ast::StmtKind::Pass | ast::StmtKind::ImportAsyncio | ast::StmtKind::Global(_) | ast::StmtKind::Nonlocal(_) => return Ok(None),
+            ast::StmtKind::Pass | ast::StmtKind::Declare { .. } | ast::StmtKind::ImportAsyncio | ast::StmtKind::Global(_) | ast::StmtKind::Nonlocal(_) => return Ok(None),
             ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom { .. } => unreachable!("`modules` resolves imports"),
             ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) | ast::StmtKind::If { .. } | ast::StmtKind::Delete(_) => unreachable!("handled by `block`"),
             ast::StmtKind::Expr(expr) => {
@@ -1146,7 +1147,17 @@ impl<'a> Analyzer<'a> {
                 Stmt::While { condition, body, else_body }
             }
             ast::StmtKind::For { target, iterable, body, else_body } => {
+                let source = iterable;
                 let (mut iterable, ty) = self.iterable(cx, iterable)?;
+                if self.unpacks_object(target, ty) {
+                    // The items become tuples one by one, in the loop.
+                    let item = ast::Expr { kind: ast::ExprKind::Name(format!("item@{}:{}", pos.line, pos.col)), pos };
+                    let value = Self::with_tuples(&item, target, ty);
+                    let unpack = ast::Stmt { kind: ast::StmtKind::Unpack { target: target.clone(), value }, pos };
+                    let body = std::iter::once(unpack).chain(body.iter().cloned()).collect();
+                    let kind = ast::StmtKind::For { target: item, iterable: source.clone(), body, else_body: else_body.clone() };
+                    return self.statement(cx, &ast::Stmt { kind, pos });
+                }
                 cx.flow = without_deleted(cx.flow.take(), body);
                 let mut names = HashSet::new();
                 target_names(target, &mut names);
@@ -1158,6 +1169,9 @@ impl<'a> Analyzer<'a> {
             }
             ast::StmtKind::Unpack { target, value } => {
                 let mut typed = self.expr(cx, value)?;
+                if let ast::ExprKind::Tuple(_) = target.kind {
+                    typed = self.tuple_in(cx, typed)?;
+                }
                 if matches!((&target.kind, typed.ty), (ast::ExprKind::Tuple(_), Type::Class(_) | Type::Set(_) | Type::Frozen(_) | Type::Dict(..))) {
                     // An object is unpacked like the list of what it yields.
                     typed = self.sequence(cx, value)?;
@@ -1454,7 +1468,10 @@ impl<'a> Analyzer<'a> {
 
     /// Types an expression that is used as a key of `dict`.
     fn key(&mut self, cx: &mut Context, dict: &mut Expr, key: &ast::Expr) -> Result<Expr> {
-        let key = self.expr(cx, key)?;
+        let mut key = self.expr(cx, key)?;
+        if dict.ty.key().is_tuple() {
+            key = self.tuple_in(cx, key)?;
+        }
         self.key_type(cx, dict, key.ty, key.pos)?;
         Ok(key)
     }
@@ -1593,6 +1610,9 @@ impl<'a> Analyzer<'a> {
             return self.iterator_method(cx, object, name, args, keywords, pos);
         }
         if let Type::Class(class) = object.ty {
+            if name == "_replace" && class.0.is_named_tuple && args.is_empty() {
+                return self.replace_fields(cx, *object, class, keywords, pos);
+            }
             if !self.has_method(class, name) || self.is_property_of(&object, name) {
                 // It can still hold a function.
                 let is_field = self.has_field(class, name);
@@ -1968,6 +1988,7 @@ impl<'a> Analyzer<'a> {
     /// Types a loop over a value. Of a dict, `parts` says whether it goes
     /// through the keys, and whether through the values.
     fn iterate(&mut self, cx: &mut Context, mut object: Expr, parts: (bool, bool), pos: Pos) -> Result<(Iterable, Type)> {
+        object = self.tuple_in(cx, object)?;
         if matches!(object.ty, Type::Class(class) if class.0.name != library::FILE) {
             return self.object_iterable(cx, object, pos);
         }
@@ -2200,6 +2221,7 @@ impl<'a> Analyzer<'a> {
         if object.ty.is_mixed() {
             return self.mixed_items(cx, object);
         }
+        object = self.tuple_in(cx, object)?;
         if matches!(object.ty, Type::Class(class) if class.0.name != library::FILE) {
             let name = || ast::Expr { kind: ast::ExprKind::Name("i".into()), pos };
             let clause = ast::Clause { target: name(), iterable: expr.clone(), conditions: Vec::new() };
@@ -2253,6 +2275,18 @@ impl<'a> Analyzer<'a> {
         let mut typed = Vec::new();
         for (i, clause) in clauses.iter().enumerate() {
             let (mut iterable, ty) = self.iterable(cx, &clause.iterable)?;
+            if self.unpacks_object(&clause.target, ty) {
+                // `for item in items for a, b in [item as a tuple]`
+                let item = ast::Expr { kind: ast::ExprKind::Name(format!("item@{i}")), pos };
+                let list = vec![Self::with_tuples(&item, &clause.target, ty)];
+                let inner = ast::Clause { iterable: ast::Expr { kind: ast::ExprKind::List(list), pos }, ..clause.clone() };
+                let outside = ast::Clause { target: item, iterable: clause.iterable.clone(), conditions: Vec::new() };
+                let mut clauses = clauses.to_vec();
+                clauses.splice(i..=i, [outside, inner]);
+                cx.scopes.truncate(outer);
+                cx.flow = flow;
+                return self.comprehension(cx, element, value, &clauses, pos);
+            }
             let scope = scopes::clause_scope(pos, i);
             let pattern = self.bind_loop(cx, &clause.target, &mut iterable, ty, Some(&scope))?;
             let mut names = HashSet::new();
@@ -2301,6 +2335,88 @@ impl<'a> Analyzer<'a> {
             _ => return err(pos, format!("tuple() takes at most one argument, got {}", args.len())),
         };
         self.expr(cx, &ast::Expr { kind: ast::ExprKind::Tuple(items), pos })
+    }
+
+    /// The fields of a named tuple as a tuple. Other values stay as they are.
+    pub(super) fn tuple_in(&mut self, cx: &Context, mut value: Expr) -> Result<Expr> {
+        if !value.ty.some().is_named_tuple() {
+            return Ok(value);
+        }
+        self.some(&mut value, "TypeError: 'NoneType' object is not iterable");
+        let pos = value.pos;
+        self.invoke(cx, value, TUPLE, Given::plain(Vec::new()), 0, pos)
+    }
+
+    /// Whether a named tuple of type `ty` is compared as a tuple with the other
+    /// type. Objects of one class have methods for that, and other classes can
+    /// have their own.
+    fn compares_as_tuple(&self, ty: Type, other: Type) -> bool {
+        let (Type::Class(class), other) = (ty.some(), other.some()) else { return false };
+        // A class can have a comparison of its own.
+        let is_plain = |class: Class| self.find_method(class, "__eq__") == self.find_method(class, TUPLE);
+        let related = |a: Class, b: Class| a.is_a(b) || b.is_a(a);
+        class.0.is_named_tuple && is_plain(class)
+            && match other {
+                Type::Class(other) => other.0.is_named_tuple && is_plain(other) && !related(class, other),
+                Type::Unknown | Type::None => false,
+                // It is not equal to a number, for example.
+                other => !other.is_mixed(),
+            }
+    }
+
+    /// Whether a loop with this target unpacks named tuples.
+    fn unpacks_object(&self, target: &ast::Expr, ty: Type) -> bool {
+        let ast::ExprKind::Tuple(targets) = &target.kind else { return false };
+        match ty.some() {
+            Type::Tuple(items) if items.len() == targets.len() => {
+                targets.iter().zip(items).any(|(target, ty)| self.unpacks_object(target, *ty))
+            }
+            ty => ty.is_named_tuple(),
+        }
+    }
+
+    /// The value of a loop, in which named tuples that the target unpacks become
+    /// tuples.
+    fn with_tuples(value: &ast::Expr, target: &ast::Expr, ty: Type) -> ast::Expr {
+        let (ast::ExprKind::Tuple(targets), pos) = (&target.kind, value.pos) else { return value.clone() };
+        let kind = match ty.some() {
+            Type::Tuple(types) if types.len() == targets.len() => {
+                let item = |(i, (target, ty)): (usize, (&ast::Expr, &Type))| {
+                    let index = Box::new(ast::Expr { kind: ast::ExprKind::Integer(i as i64), pos });
+                    let item = ast::Expr { kind: ast::ExprKind::Index { base: Box::new(value.clone()), index }, pos };
+                    Self::with_tuples(&item, target, *ty)
+                };
+                ast::ExprKind::Tuple(targets.iter().zip(types).enumerate().map(item).collect())
+            }
+            ty if ty.is_named_tuple() => {
+                ast::ExprKind::MethodCall { object: Box::new(value.clone()), method: TUPLE.into(), args: vec![], keywords: vec![] }
+            }
+            _ => return value.clone(),
+        };
+        ast::Expr { kind, pos }
+    }
+
+    /// Types `object._replace(name=value, ...)` of a named tuple.
+    fn replace_fields(&mut self, cx: &mut Context, mut object: Expr, class: Class, keywords: &[(String, ast::Expr)], pos: Pos) -> Result<Expr> {
+        let fields = self.tuple_fields(class);
+        if let Some((name, _)) = keywords.iter().find(|(name, _)| !fields.contains(name)) {
+            return err(pos, format!("Got unexpected field names: ['{name}']"));
+        }
+        if self.family(class).into_iter().any(|other| other != class && self.classes[other.0.id].created) {
+            return err(pos, format!("_replace() is not supported where the object can belong to a class derived from {}", class.0.name));
+        }
+        let name = format!("object@{}:{}", pos.line, pos.col);
+        let var = self.assign_value(cx, &name, &mut object, pos)?;
+        let source = ast::Expr { kind: ast::ExprKind::Name(name), pos };
+        let value = |field: String| {
+            let given = keywords.iter().find(|(name, _)| *name == field).map(|(_, value)| value.clone());
+            let kept = || ast::Expr { kind: ast::ExprKind::Attribute { object: Box::new(source.clone()), name: field.clone() }, pos };
+            (field.clone(), given.unwrap_or_else(kept))
+        };
+        let values: Vec<_> = fields.into_iter().map(value).collect();
+        let body = Box::new(self.construct(cx, class, &[], &values, pos)?);
+        let ty = body.ty;
+        Ok(Expr { kind: ExprKind::Let { var, value: Box::new(object), body }, ty, pos })
     }
 
     /// The dict in an object of a class such as `Counter`. Other values stay as
@@ -2545,8 +2661,16 @@ impl<'a> Analyzer<'a> {
                 return self.unary(cx, *op, value, pos);
             }
             ast::ExprKind::Binary { left, op, right } => {
-                let left = self.expr(cx, left)?;
-                let right = self.expr(cx, right)?;
+                let mut left = self.expr(cx, left)?;
+                let mut right = self.expr(cx, right)?;
+                if let BinaryOp::Add | BinaryOp::Mul | BinaryOp::Mod = op {
+                    // Unless the class says what the operator does.
+                    if left.ty.is_named_tuple() && self.has_operator(left.ty, *op) || right.ty.is_named_tuple() && self.has_operator(right.ty, *op) {
+                        return self.binary(cx, left, *op, right, pos);
+                    }
+                    left = self.tuple_in(cx, left)?;
+                    right = self.tuple_in(cx, right)?;
+                }
                 return self.binary(cx, left, *op, right, pos);
             }
             ast::ExprKind::List(items) => {
@@ -2665,6 +2789,7 @@ impl<'a> Analyzer<'a> {
                 let mut container = container;
                 let message = "TypeError: argument of type 'NoneType' is not iterable";
                 self.some(&mut container, message);
+                let container = self.tuple_in(cx, container)?;
                 let is_tuple = container.ty.is_tuple();
                 let container = if is_tuple { self.tuple_to_list(cx, container)? } else { container };
                 let mut container = Box::new(container);
@@ -2683,12 +2808,21 @@ impl<'a> Analyzer<'a> {
                 return self.contains(cx, *item, *container, *negated, pos);
             }
             ast::ExprKind::Compare { first, rest } => {
-                let first = Box::new(self.expr(cx, first)?);
+                let mut first = Box::new(self.expr(cx, first)?);
+                if let [(_, right)] = &rest[..] {
+                    let ty = self.type_of(cx, right)?;
+                    if self.compares_as_tuple(first.ty, ty) {
+                        *first = self.tuple_in(cx, *first)?;
+                    }
+                }
                 let mut left = first.ty;
                 let mut typed = Vec::new();
                 let mut certain = None;
                 for (op, right) in rest {
                     let mut right = self.expr(cx, right)?;
+                    if self.compares_as_tuple(right.ty, left) {
+                        right = self.tuple_in(cx, right)?;
+                    }
                     self.meet(left, right.ty);
                     // The first two operands are always evaluated.
                     certain.get_or_insert_with(|| cx.flow.clone());
@@ -2892,6 +3026,10 @@ impl<'a> Analyzer<'a> {
         if base.ty.is_tuple() {
             return self.tuple_item(cx, base, index, pos);
         }
+        if base.ty.is_named_tuple() && !matches!(base.ty, Type::Class(class) if self.has_method(class, "__getitem__")) {
+            let base = self.tuple_in(cx, base)?;
+            return self.tuple_item(cx, base, index, pos);
+        }
         if let Type::Class(_) = base.ty {
             let index = self.expr(cx, index)?;
             return self.invoke(cx, base, "__getitem__", Given::plain(vec![index]), 0, pos);
@@ -2910,8 +3048,9 @@ impl<'a> Analyzer<'a> {
         [lower, upper, step]: [&Option<Box<ast::Expr>>; 3],
         pos: Pos,
     ) -> Result<Expr> {
-        let mut base = Box::new(base);
+        let mut base = base;
         self.some(&mut base, "TypeError: 'NoneType' object is not subscriptable");
+        let base = Box::new(self.tuple_in(cx, base)?);
         if base.ty.is_mixed() {
             return self.mixed_slice(cx, *base, [lower, upper, step], pos);
         }
@@ -2965,8 +3104,13 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Types `item in container`.
-    fn contains(&mut self, cx: &Context, item: Expr, container: Expr, negated: bool, pos: Pos) -> Result<Expr> {
+    fn contains(&mut self, cx: &Context, mut item: Expr, container: Expr, negated: bool, pos: Pos) -> Result<Expr> {
         let inside = if let Type::Dict(key, _) = container.ty { *key } else { container.ty.item() };
+        if inside.is_tuple() {
+            item = self.tuple_in(cx, item)?;
+        } else if inside.members().iter().any(|ty| ty.is_named_tuple()) && item.ty.some().is_tuple() {
+            return err(item.pos, format!("cannot look for {} in {}; write it as a named tuple too", item.ty, container.ty));
+        }
         let mixed = item.ty.is_mixed() && !inside.is_mixed() && !matches!(container.ty, Type::Class(_) | Type::Unknown);
         if mixed || container.ty.is_mixed() {
             return self.mixed_contains(cx, item, container, negated, pos);

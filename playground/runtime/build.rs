@@ -1,6 +1,6 @@
 fn main() {
     let mut source = String::new();
-    for part in ["rt", "text", "unicode", "mixed", "bytes", "bigint", "complex", "library", "system"] {
+    for part in ["rt", "text", "unicode", "mixed", "bytes", "bigint", "complex", "library", "regex", "patterns", "system"] {
         let path = format!("../../src/runtime/{part}.rs");
         println!("cargo:rerun-if-changed={path}");
         source.push_str(&std::fs::read_to_string(&path).unwrap());

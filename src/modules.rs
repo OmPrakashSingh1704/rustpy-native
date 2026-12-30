@@ -12,7 +12,9 @@
 use crate::copies::{is_copied, original, Copies};
 use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, MODULE_MARK};
 use crate::lexer::{self, token::TokenKind};
+use crate::named_tuples;
 use crate::parser::{self, ast::*};
+use crate::patterns::{self, Texts};
 use crate::semantic::{assigned_names, global_names, target_names};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +32,7 @@ const LIBRARY: &[(&str, &str)] = &[
     ("os", include_str!("library/os.py")),
     ("os.path", include_str!("library/os_path.py")),
     ("random", include_str!("library/random.py")),
+    ("re", include_str!("library/re.py")),
     ("sys", include_str!("library/sys.py")),
     ("time", include_str!("library/time.py")),
 ];
@@ -112,6 +115,7 @@ struct Unit {
     /// Functions and classes, and variables.
     definitions: HashSet<String>,
     variables: HashSet<String>,
+    texts: Texts,
     imports: HashMap<String, Binding>,
     resolved: Vec<Piece>,
     /// Whether its statements are part of the program already.
@@ -231,6 +235,8 @@ impl Loader<'_> {
             body.splice(index..index, if is_main { then_body } else { else_body });
         }
 
+        named_tuples::expand(&mut body)?;
+
         let mut variables = HashSet::new();
         let mut definitions = HashSet::new();
         assigned_names(&body, &mut variables);
@@ -257,6 +263,7 @@ impl Loader<'_> {
             body: Vec::new(),
             definitions,
             variables,
+            texts: Texts::new(),
             imports: HashMap::new(),
             resolved: Vec::new(),
             placed: false,
@@ -283,6 +290,7 @@ impl Loader<'_> {
                 self.units[unit].imports.insert(name, binding);
             }
         }
+        patterns::collect(&body, &mut self.units[unit].texts);
         self.units[unit].body = body;
         if library {
             self.library.push(unit);
@@ -381,6 +389,9 @@ impl Loader<'_> {
 
     /// What `name` is in a module. Loads a submodule if there is one.
     fn member(&mut self, unit: usize, name: &str, pos: Pos) -> Result<Binding> {
+        // `re.error` is an older name of the class.
+        let is_old = name == "error" && self.units[unit].library && self.units[unit].name == "re";
+        let name = if is_old { "PatternError" } else { name };
         if self.is_global(unit, name) {
             return Ok(Binding::Name(self.mangled(unit, name)));
         }
@@ -590,6 +601,9 @@ struct Resolver<'l, 'a> {
     scopes: Vec<HashMap<String, Local>>,
     /// For each function around, the variables of modules that it assigns.
     assigned: Vec<Vec<String>>,
+    /// For each function around, its variables with constant texts. Only for
+    /// programs that use `re`.
+    texts: Vec<Texts>,
     /// The copy of a class that this is in.
     copy: Option<String>,
     /// Whether a name only asks for a class, as in `isinstance(x, deque)`. That
@@ -599,7 +613,7 @@ struct Resolver<'l, 'a> {
 
 impl<'l, 'a> Resolver<'l, 'a> {
     fn new(loader: &'l mut Loader<'a>, unit: usize, copy: Option<String>) -> Resolver<'l, 'a> {
-        Resolver { loader, unit, scopes: Vec::new(), assigned: Vec::new(), copy, asks: false }
+        Resolver { loader, unit, scopes: Vec::new(), assigned: Vec::new(), texts: Vec::new(), copy, asks: false }
     }
 
     /// Replaces the name of a class by the one of the copy for this place.
@@ -644,6 +658,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
         match self.lookup(name) {
             Some(Binding::Name(new)) => {
                 *name = new;
+                named_tuples::check(name, pos)?;
                 self.choose_copy(name, pos);
             }
             Some(_) => return err(pos, format!("'{name}' is a module, which can only be used as in '{name}.something'")),
@@ -695,6 +710,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             Some(Binding::Module(unit)) if name == "__name__" => Ok(Some(format!("'{}", self.loader.units[unit].name))),
             Some(Binding::Module(unit)) => match self.loader.member(unit, name, pos)? {
                 Binding::Name(mut name) => {
+                    named_tuples::check(&name, pos)?;
                     self.choose_copy(&mut name, pos);
                     Ok(Some(name))
                 }
@@ -752,6 +768,42 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
         }
         Ok(out)
+    }
+
+    /// Chooses the variant of a function of `re` that fits its pattern.
+    fn choose_variant(&mut self, function: &mut String, args: &[Expr], keywords: &[(String, Expr)]) {
+        if patterns::has_variants(function) {
+            patterns::choose(function, args, keywords, &mut |name| self.constant(name, 0));
+        }
+    }
+
+    /// The text of a variable that seems to be a constant.
+    fn constant(&mut self, expr: &Expr, depth: usize) -> Option<String> {
+        if depth > 20 {
+            return None;
+        }
+        if let ExprKind::Name(name) = &expr.kind {
+            if let Some(values) = self.texts.iter().rev().find_map(|texts| texts.get(name)) {
+                let value = values.as_ref()?.first()?.clone();
+                return patterns::constant(&value, &mut |name| self.constant(name, depth + 1));
+            }
+        }
+        let binding = match &expr.kind {
+            ExprKind::Name(name) => self.lookup(name)?,
+            ExprKind::Attribute { object, name } => match self.module(object).ok()?? {
+                Binding::Module(unit) => self.loader.member(unit, name, expr.pos).ok()?,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let Binding::Name(full) = binding else { return None };
+        let (name, module) = full.split_once(MODULE_MARK).unwrap_or((&full, ""));
+        let known = |unit: &Unit| unit.name.replace('.', "/") == if module == "__main__" { "" } else { module };
+        let unit = self.loader.units.iter().position(known)?;
+        let value = self.loader.units[unit].texts.get(name)?.as_ref()?.first()?.clone();
+        // Names in there are those of the other module.
+        let mut other = Resolver::new(self.loader, unit, None);
+        patterns::constant(&value, &mut |name| other.constant(name, depth + 1))
     }
 
     fn is_variable(&self, name: &str) -> bool {
@@ -891,7 +943,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 }
             }
             StmtKind::Import(_) | StmtKind::ImportFrom { .. } => unreachable!("handled by `block`"),
-            StmtKind::Nonlocal(_) | StmtKind::ImportAsyncio | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+            StmtKind::Nonlocal(_) | StmtKind::ImportAsyncio | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } => {}
         }
         Ok(())
     }
@@ -1000,10 +1052,19 @@ impl<'l, 'a> Resolver<'l, 'a> {
         global_names(&def.body, &mut globals);
         scope.extend(globals.into_iter().map(|name| (name, Local::Global)));
 
+        let mut texts = Texts::new();
+        if self.loader.units.iter().any(|unit| unit.name == "re") {
+            patterns::collect(&def.body, &mut texts);
+            scope.keys().for_each(|name| {
+                texts.entry(name.clone()).or_default();
+            });
+        }
+        self.texts.push(texts);
         self.scopes.push(scope);
         self.assigned.push(Vec::new());
         let done = self.block(&mut def.body);
         self.scopes.pop();
+        self.texts.pop();
         let assigned = self.assigned.pop().expect("just pushed");
         done?;
         if !assigned.is_empty() {
@@ -1127,6 +1188,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
                     }
                     args.push(Expr { kind: ExprKind::Dict(items.map(|(name, value)| (text(name), value)).collect()), pos });
                 }
+                self.choose_variant(function, args, keywords);
                 self.exprs(args)?;
                 let mode = args.get(1).or(keywords.iter().find(|(name, _)| name == "mode").map(|(_, mode)| mode));
                 match mode {
@@ -1138,9 +1200,13 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
             }
             ExprKind::MethodCall { object, method, args, keywords } => {
+                let mut member = self.member(object, method, pos)?;
+                if let Some(function) = &mut member {
+                    self.choose_variant(function, args, keywords);
+                }
                 self.exprs(args)?;
                 keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
-                match self.member(object, method, pos)? {
+                match member {
                     Some(function) => {
                         let (args, keywords) = (std::mem::take(args), std::mem::take(keywords));
                         expr.kind = ExprKind::Call { function, args, keywords };

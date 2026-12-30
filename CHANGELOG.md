@@ -12,6 +12,8 @@ The first public version.
 - Exceptions, `with`, generators, `async` and `await`
 - Imports of your own files, and parts of `math`, `random`, `sys`, `time`, `os`, `io` and `asyncio`
 - `deque`, `Counter`, `defaultdict` and `OrderedDict` from `collections`, most of `itertools`, and `datetime`
+- `namedtuple` and `typing.NamedTuple`
+- Regular expressions with `re`
 - Text and binary files
 - Reference counting, and a search for objects that refer to each other in a circle
 - A demo page that compiles and runs programs in a browser, and compares their speed with CPython

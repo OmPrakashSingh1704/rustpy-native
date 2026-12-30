@@ -36,13 +36,23 @@ pub const MODULE_MARK: char = '¦';
 
 /// Removes the modules from all names in a text: `area¦shapes` is `area`.
 pub fn plain(text: &str) -> String {
+    let text = one_pattern(text);
     let mut parts = text.split(MODULE_MARK);
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {
         let is_module = |c: char| c.is_alphanumeric() || c == '_' || c == '/' || c == crate::copies::COPY_MARK;
         out.push_str(part.trim_start_matches(is_module));
     }
-    out
+    out.replace(crate::named_tuples::BASE_MARK, "")
+}
+
+/// Gives the classes for different patterns the same name, see `patterns.rs`.
+fn one_pattern(text: &str) -> String {
+    let mut text = text.to_string();
+    for variant in ["", "_tuples", "_gaps", "_tuples_gaps"] {
+        text = text.replace(&format!("_Pattern{variant}¦re"), "Pattern¦re");
+    }
+    text
 }
 
 /// The name of a class with its module, as Python shows it.
@@ -53,6 +63,7 @@ pub fn qualified(name: &str) -> String {
 /// Moves the module of a class to the start: `Outer¦area.Inner` becomes
 /// `area¦Outer.Inner`. The main file is left out.
 pub fn with_module(name: &str) -> String {
+    let name = &one_pattern(name);
     let Some((outer, rest)) = name.split_once(MODULE_MARK) else { return name.into() };
     let (module, inner) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
     match crate::copies::without_place(module) {
