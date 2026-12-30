@@ -539,13 +539,16 @@ impl<'a> Analyzer<'a> {
             } else if key.contains('@') {
                 let name = scopes::default_capture(key, &param.name);
                 let index = self.functions[key].captures.iter().position(|c| c.default && c.name == name);
-                if let Some(from) = list.as_ref().filter(|_| is_item).or(options.as_ref().filter(|_| is_option)) {
-                    let message = format!("cannot unpack this into '{function}', because the default of '{}' is not a constant", param.name);
-                    return err(from.pos, message);
+                let index = index.expect("the default is captured");
+                if list.as_ref().filter(|_| is_item).or(options.as_ref().filter(|_| is_option)).is_none() {
+                    // The caller knows the type.
+                    passed.push(Passed::Captured(index, Type::Unknown));
+                    continue;
                 }
-                // The caller knows the type.
-                passed.push(Passed::Captured(index.expect("the default is captured"), Type::Unknown));
-                continue;
+                let capture = self.functions[key].captures[index].clone();
+                let parent = self.callee_parent.expect("the function captures something");
+                let variable = self.captured_variable(parent, &capture);
+                Expr { kind: ExprKind::Carried(index), ty: self.instances[parent].locals[variable].ty, pos }
             } else {
                 self.load_hidden(cx, &default_name(key, param), pos)?
             };

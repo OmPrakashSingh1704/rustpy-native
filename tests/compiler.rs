@@ -91,7 +91,11 @@ programs!(
     big_library,
     big_powers,
     bits,
+    bound_methods,
+    builtin_values,
     bytes,
+    captured_defaults,
+    captured_deletion,
     changed_targets,
     circles,
     circles_in_use,
@@ -134,6 +138,8 @@ programs!(
     filled_containers,
     frozensets,
     fstrings,
+    function_attributes,
+    function_attributes_more,
     function_exceptions,
     functions,
     functools_abc,
@@ -145,6 +151,8 @@ programs!(
     higher_order,
     index_and_bytes,
     inheritance,
+    isinstance_branches,
+    isinstance_values,
     iterators,
     itertools_module,
     lazy_arguments,
@@ -186,6 +194,7 @@ programs!(
     primes,
     property_targets,
     random_module,
+    range_values,
     regex,
     regex_patterns,
     regex_templates,
@@ -441,7 +450,12 @@ fn generator_errors() {
 #[test]
 fn function_value_errors() {
     assert_eq!(error("x = 5\nx()\n"), "2:1 this is int, which cannot be called");
-    assert_eq!(error("m = range\n"), "1:5 function 'range' can only be called, not used as a value");
+    assert_eq!(error("m = super\n"), "1:5 function 'super' can only be called, not used as a value");
+    assert_eq!(error("def f(): return 1\nf()\nprint(f.x)\n"), "3:8 function has no attribute 'x', and nothing assigns it");
+    assert_eq!(error("len.x = 1\n"), "1:1 'len' cannot have the attribute 'x', because it is not a function written in Python");
+    assert_eq!(error("def f(): return 1\nf.x = 1\ndel f.x\n"), "3:1 cannot delete 'x' of a function yet");
+    assert_eq!(error("f = len\nprint(isinstance(1, f))\n"), "2:21 'len' is not a class");
+    assert_eq!(error("for i in range(3):\n  f = lambda: 1\n  f.n = i\nprint(f.n)\n"), "2:7 a lambda in a loop outside of functions cannot have attributes");
     assert_eq!(error("f = [1].foo\n"), "1:8 list[int] has no attribute 'foo'");
     assert_eq!(error("sorted([1, 2], key=lambda v: None)\n"), "1:20 the key is None, which has no order");
     assert_eq!(error("def f():\n  def g(a): return a\n  g(1, 2)\nf()\n"), "3:3 'g' takes 1 argument(s), got 2");

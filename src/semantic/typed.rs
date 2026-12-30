@@ -1133,6 +1133,11 @@ pub enum ExprKind {
     Bool(bool),
     Str(String),
     None,
+    /// Gives a variable a new cell, without a value. Functions that have the old
+    /// one keep it.
+    Renew(VarRef),
+    /// What the function value that is being called carries along, by index.
+    Carried(usize),
     /// `checked` loads must test the variable's "is assigned" flag.
     Load { var: VarRef, name: String, checked: bool },
     Neg(Box<Expr>),

@@ -1,0 +1,13 @@
+The doc. None f outer.<locals>.inner inner
+__main__ (2,) None {'c': 3}
+C.m method doc method doc class doc (1,)
+<lambda> <lambda>
+The doc. ['f', 'g'] ['The doc.', None]
+2
+2 1
+9 9
+'First line.\n\n  Indented.\nLess.\n'
+'One\n\nTwo' static (1,)
+([1],) {'k': 'x'}
+2 1
+[('/', '/', 'index', 'index'), ('/x', '/x', 'x', 'x')]

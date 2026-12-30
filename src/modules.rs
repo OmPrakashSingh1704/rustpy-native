@@ -10,7 +10,7 @@
 //! functions of the runtime, whose names start with two underscores.
 
 use crate::copies::{is_copied, original, Copies};
-use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, SLICE};
+use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, RANGE, SLICE};
 use crate::lexer::{self, token::TokenKind};
 use crate::made_classes::{self, Registry};
 use crate::named_tuples;
@@ -25,6 +25,7 @@ const LIBRARY: &[(&str, &str)] = &[
     ("_io", include_str!("library/_io.py")),
     ("_maketrans", include_str!("library/_maketrans.py")),
     ("abc", include_str!("library/abc.py")),
+    ("_range", include_str!("library/_range.py")),
     ("cmath", include_str!("library/cmath.py")),
     ("collections", include_str!("library/collections.py")),
     ("dataclasses", include_str!("library/dataclasses.py")),
@@ -43,7 +44,7 @@ const LIBRARY: &[(&str, &str)] = &[
 ];
 
 /// Python finds these before files next to the program.
-const BUILT_IN: &[&str] = &["_builtins", "_io", "_maketrans", "cmath", "itertools", "math", "sys", "time"];
+const BUILT_IN: &[&str] = &["_builtins", "_io", "_maketrans", "_range", "cmath", "itertools", "math", "sys", "time"];
 
 /// Modules that only say something to other tools. Their names stay as they are.
 const TYPING: &[&str] = &["typing", "__future__"];
@@ -281,6 +282,9 @@ impl Loader<'_> {
             if tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == builtin)) {
                 self.find(module, Pos::default())?;
             }
+        }
+        if !library && tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == "range")) {
+            self.find("_range", Pos::default())?;
         }
         if self.units[unit].name != "_builtins" {
             self.find("_builtins", Pos::default())?;
@@ -1283,7 +1287,13 @@ impl<'l, 'a> Resolver<'l, 'a> {
             ExprKind::Name(name) if name == "__name__" && self.unit != 0 && !self.is_defined(name) => {
                 expr.kind = ExprKind::Str(self.loader.units[self.unit].name.clone());
             }
-            ExprKind::Name(name) => self.name(name, pos)?,
+            ExprKind::Name(name) => {
+                self.name(name, pos)?;
+                let is_builtin = name == "range" && !self.is_defined(name) && self.loader.units.iter().any(|unit| unit.name == "_range");
+                if is_builtin && self.lookup(name).is_none() {
+                    *name = RANGE.into();
+                }
+            }
             ExprKind::Attribute { object, name } => match self.member(object, name, pos)? {
                 Some(name) => {
                     expr.kind = match name.strip_prefix('\'') {

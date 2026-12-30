@@ -1,0 +1,10 @@
+1 2 1 A 1 4 3.5
+unsupported operand type(s) for +: 'NoneType' and 'int'
+5 6
+True False
+[True, False, False] True
+[True, False, False] [True, True]
+a
+b
+A 2
+True

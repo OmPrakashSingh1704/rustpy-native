@@ -137,6 +137,8 @@ struct Facts {
 
 struct Scanner<'a, 'b> {
     functions: &'b mut HashMap<String, Source<'a>>,
+    /// Attributes that functions get, which nested ones capture as variables.
+    extra: &'b Extra,
     frames: Vec<Frame>,
     facts: HashMap<String, Facts>,
     /// The functions in the order they were found.
@@ -156,7 +158,7 @@ type Scopes = (HashSet<String>, HashMap<String, LocalClass>);
 
 /// Adds all nested functions and lambdas to `functions` and completes what is
 /// known about scopes.
-pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, Source<'a>>) -> Result<Scopes> {
+pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, Source<'a>>, extra: &Extra) -> Result<Scopes> {
     let root = Frame {
         key: String::new(),
         locals: HashSet::new(),
@@ -167,7 +169,7 @@ pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, 
         is_class: false,
     };
     let mut scanner =
-        Scanner { functions, frames: vec![root], facts: HashMap::new(), order: Vec::new(), reassigned: HashSet::new() };
+        Scanner { functions, extra, frames: vec![root], facts: HashMap::new(), order: Vec::new(), reassigned: HashSet::new() };
     for stmt in &module.body {
         match &stmt.kind {
             ast::StmtKind::FunctionDef(def) if def.decorators.is_empty() => {
@@ -238,6 +240,11 @@ impl<'a> Scanner<'a, '_> {
                 let (name, owner) = (default_capture(&key, &param.name), self.frames.last().unwrap().key.clone());
                 captures.push(Capture { visible: String::new(), name, owner, cell: false, default: true });
             }
+        }
+        let owner = &self.frames.last().unwrap().key;
+        for (_, name) in self.extra.iter().filter(|(function, _)| *function == key && !owner.is_empty()) {
+            let name = functions::attribute_variable(&key, name, owner);
+            captures.push(Capture { visible: name.clone(), name, owner: owner.clone(), cell: true, default: false });
         }
         if !self.functions.contains_key(&key) {
             self.functions.insert(key.clone(), Source::new(def, pos)?);
@@ -519,7 +526,10 @@ impl<'a> Scanner<'a, '_> {
                 continue;
             }
             // Methods can be called from anywhere, also by the runtime.
-            let name = |c: &Capture| label(&c.name).to_string();
+            let name = |c: &Capture| match c.name.strip_prefix("attribute ").and_then(|name| name.split_once(" of ")) {
+                Some((name, function)) => format!("{}.{name}", function.split(' ').next().unwrap_or_default()),
+                None => label(&c.name).to_string(),
+            };
             if key.contains('@') {
                 source.parent = facts.parent.clone();
                 source.captures = captures;

@@ -1167,6 +1167,14 @@ impl<'a> Analyzer<'a> {
                 let text = if name == "__name__" { last_part(&full) } else { &full };
                 Ok(Expr { kind: ExprKind::Str(text.trim_start_matches('@').into()), ty: Type::Str, pos })
             }
+            None if matches!(name, "__doc__" | "__module__") => {
+                let data = &self.classes[class.0.id];
+                let text = if name == "__doc__" { functions::doc(&data.def.body) } else { Some(functions::module_of(&class.0.name, data.pos)) };
+                Ok(match text {
+                    Some(text) => Expr { kind: ExprKind::Str(text), ty: Type::Str, pos },
+                    None => Expr { kind: ExprKind::None, ty: Type::None, pos },
+                })
+            }
             None => err(pos, format!("class '{}' has no variable '{name}'", class.0.name)),
         }
     }
@@ -1222,12 +1230,13 @@ impl<'a> Analyzer<'a> {
         }
         let class = match object.ty {
             Type::Class(class) => class,
-            Type::Function(_) if name == "__name__" => {
+            Type::Function(_) if name == "__name__" && !self.has_own_attribute(object.ty, name) => {
                 return Ok(Expr { kind: ExprKind::FunctionName(Box::new(object)), ty: Type::Str, pos });
             }
             Type::Function(_) if self.classes_of(object.ty).is_some() => {
                 return self.call_member(cx, object, name, None, pos);
             }
+            Type::Function(_) => return self.function_attribute(cx, object, name, None, pos),
             Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Str => return self.bound_method(cx, object, name, pos),
             Type::Unknown => return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos }),
             Type::Complex if name == "real" || name == "imag" => {
@@ -1342,18 +1351,26 @@ impl<'a> Analyzer<'a> {
             Type::Class(class) if self.is_property(class, name) => {
                 self.dispatch(cx, object, name, Role::Setter, Given::plain(vec![value]), 1, pos).map(Ok)
             }
+            Type::Function(_) if self.classes_of(object.ty).is_none() => {
+                self.function_attribute(cx, object, name, Some(value), pos).map(Ok)
+            }
             _ => Ok(Err((object, value))),
         }
     }
 
     /// Types `del object.name` for a property.
     pub(super) fn delete_property(&mut self, cx: &Context, object: Expr, name: &str, pos: Pos) -> Result<Expr> {
+        if let Type::Function(_) = object.ty {
+            return err(pos, format!("cannot delete '{name}' of a function yet"));
+        }
         self.dispatch(cx, object, name, Role::Deleter, Given::plain(Vec::new()), 0, pos)
     }
 
-    /// Whether `object.name` is a property.
+    /// Whether `object.name` is a property, or an attribute of a function, which
+    /// works in the same way.
     pub(super) fn is_property_of(&self, object: &Expr, name: &str) -> bool {
-        matches!(object.ty, Type::Class(class) if self.is_property(class, name))
+        matches!(object.ty, Type::Function(_)) && self.classes_of(object.ty).is_none()
+            || matches!(object.ty, Type::Class(class) if self.is_property(class, name))
     }
 
     /// Types the target `object.name`, which gets a value of type `ty`. No field
@@ -2454,7 +2471,67 @@ impl<'a> Analyzer<'a> {
 
     pub(super) fn is_instance(&mut self, cx: &mut Context, args: &[ast::Expr], pos: Pos) -> Result<Expr> {
         let [object, wanted] = args else { return err(pos, "isinstance() takes a value and a class") };
-        let object = Box::new(self.expr(cx, object)?);
+        let object = self.expr(cx, object)?;
+        let is_value = |s: &Self, e: &ast::Expr| {
+            let is_name = matches!(&e.kind, ast::ExprKind::Name(name) if s.resolve_only(cx, name));
+            s.class_ref(cx, e).is_none() && (is_name || !matches!(e.kind, ast::ExprKind::Name(_) | ast::ExprKind::Tuple(_)))
+        };
+        let parts = if let ast::ExprKind::Tuple(items) = &wanted.kind { &items[..] } else { std::slice::from_ref(wanted) };
+        if parts.iter().any(|part| is_value(self, part)) {
+            return self.is_instance_of_value(cx, object, wanted, pos);
+        }
+        self.is_instance_of(cx, object, wanted, pos)
+    }
+
+    /// Types `isinstance(object, wanted)` where `wanted` is not just the name of
+    /// a class. Compares it with each class that it can be.
+    fn is_instance_of_value(&mut self, cx: &mut Context, mut object: Expr, wanted: &ast::Expr, pos: Pos) -> Result<Expr> {
+        let mut class = self.expr(cx, wanted)?;
+        self.soften(&mut class);
+        let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
+        if class.ty == Type::Unknown {
+            return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
+        }
+        let at = format!("@{}:{}", wanted.pos.line, wanted.pos.col);
+        let (object_name, class_name) = (format!("instance{at}"), format!("wanted{at}"));
+        let object_var = self.assign_value(cx, &object_name, &mut object, pos)?;
+        let class_var = self.assign_value(cx, &class_name, &mut class, pos)?;
+        let mut choices = Vec::new();
+        let count = if let Type::Tuple(items) = class.ty { items.len() } else { 1 };
+        for i in 0..count {
+            let mut part = self.load(cx, &class_name, wanted.pos)?;
+            if let Type::Tuple(_) = class.ty {
+                let index = ast::Expr { kind: ast::ExprKind::Integer(i as i64), pos };
+                part = self.tuple_item(cx, part, &index, wanted.pos)?;
+            }
+            let Type::Function(functions) = part.ty else {
+                return err(wanted.pos, format!("isinstance() needs a class, or a tuple of classes, not {}", class.ty));
+            };
+            for info in functions.0 {
+                let Some((name, value)) = self.class_by_id(cx, info.id, wanted.pos)? else {
+                    return err(wanted.pos, format!("'{}' is not a class", info.name));
+                };
+                let same = mixed::again(&part).unwrap_or(Expr { kind: ExprKind::None, ty: Type::None, pos });
+                let same = if same.ty == part.ty { same } else {
+                    let index = ast::Expr { kind: ast::ExprKind::Integer(i as i64), pos };
+                    let whole = self.load(cx, &class_name, wanted.pos)?;
+                    self.tuple_item(cx, whole, &index, wanted.pos)?
+                };
+                let is_it = boolean(ExprKind::Compare { first: Box::new(same), rest: vec![(ast::CompareOp::Eq, value)] });
+                let instance = self.load(cx, &object_name, pos)?;
+                let test = self.is_instance_of(cx, instance, &ast::Expr { kind: ast::ExprKind::Name(name), pos: wanted.pos }, pos)?;
+                choices.push(if functions.0.len() == 1 { test } else { boolean(ExprKind::And(Box::new(is_it), Box::new(test))) });
+            }
+        }
+        let any = |a, b| boolean(ExprKind::Or(Box::new(a), Box::new(b)));
+        let body = choices.into_iter().reduce(any).unwrap_or(boolean(ExprKind::Bool(false)));
+        let body = boolean(ExprKind::Let { var: class_var, value: Box::new(class), body: Box::new(body) });
+        Ok(boolean(ExprKind::Let { var: object_var, value: Box::new(object), body: Box::new(body) }))
+    }
+
+    /// Types `isinstance` with the name of a class, or a tuple of them.
+    fn is_instance_of(&mut self, cx: &mut Context, object: Expr, wanted: &ast::Expr, pos: Pos) -> Result<Expr> {
+        let object = Box::new(object);
         let wanted = if let ast::ExprKind::Tuple(items) = &wanted.kind { &items[..] } else { std::slice::from_ref(wanted) };
         let (mut classes, mut otherwise) = (BTreeSet::new(), false);
         let mut names = Vec::new();
