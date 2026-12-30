@@ -68,6 +68,8 @@ impl<'a> Analyzer<'a> {
         let (first, second) = (left.ty.some(), right.ty.some());
         let is_mask = |e: &Expr| matches!(e.kind, ExprKind::Int(0..)) || e.ty == Type::Bool;
         match op {
+            // Only powers of -1, 0 and 1 would fit into 64 bits.
+            Pow if matches!(right.kind, ExprKind::Int(64..)) => return Type::Big,
             // The result is not larger than the smaller number.
             Mod if second != Type::Big => return Type::Int,
             BitAnd if is_mask(left) || is_mask(right) => return Type::Int,

@@ -145,7 +145,9 @@ const KARATSUBA: usize = 40;
 fn multiply(a: &[u64], b: &[u64]) -> Digits {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let mut result = vec![0; long.len() + short.len()];
-    if short.len() < KARATSUBA {
+    if short.len() < KARATSUBA && std::ptr::eq(a, b) {
+        square_to(a, &mut result);
+    } else if short.len() < KARATSUBA {
         for (i, x) in short.iter().enumerate() {
             let mut carry = 0;
             for (y, digit) in long.iter().zip(&mut result[i..]) {
@@ -173,13 +175,70 @@ fn multiply(a: &[u64], b: &[u64]) -> Digits {
     result
 }
 
+/// Divides two digits by one without a division, which is slow for 128 bits. As in
+/// "Improved division by invariant integers" by Möller and Granlund.
+#[derive(Clone, Copy)]
+struct Divisor {
+    /// Its highest bit is set.
+    by: u64,
+    inverse: u64,
+}
+
+impl Divisor {
+    const fn new(by: u64) -> Divisor {
+        Divisor { by, inverse: (u128::MAX / by as u128) as u64 }
+    }
+
+    /// Quotient and remainder. `high` must be less than the divisor.
+    #[inline]
+    fn divide(self, high: u64, low: u64) -> (u64, u64) {
+        let guess = (self.inverse as u128 * high as u128).wrapping_add((high as u128) << 64 | low as u128);
+        let mut quotient = ((guess >> 64) as u64).wrapping_add(1);
+        let mut rest = low.wrapping_sub(quotient.wrapping_mul(self.by));
+        if rest > guess as u64 {
+            quotient = quotient.wrapping_sub(1);
+            rest = rest.wrapping_add(self.by);
+        }
+        if rest >= self.by {
+            quotient = quotient.wrapping_add(1);
+            rest -= self.by;
+        }
+        (quotient, rest)
+    }
+}
+
 /// Divides in place, and returns the remainder.
 fn divide_by(digits: &mut [u64], by: u64) -> u64 {
+    if by >> 32 == 0 {
+        // Half digits need no 128 bits.
+        let mut rest = 0;
+        for digit in digits.iter_mut().rev() {
+            let high = rest << 32 | *digit >> 32;
+            let low = (high % by) << 32 | *digit & 0xffff_ffff;
+            *digit = (high / by) << 32 | low / by;
+            rest = low % by;
+        }
+        return rest;
+    }
+    let shift = by.leading_zeros();
+    if shift == 0 {
+        return divide_by_large(digits, Divisor::new(by));
+    }
+    let divisor = Divisor::new(by << shift);
     let mut rest = 0;
     for digit in digits.iter_mut().rev() {
-        let part = (rest as u128) << 64 | *digit as u128;
-        *digit = (part / by as u128) as u64;
-        rest = (part % by as u128) as u64;
+        // The remainder is less than `by`, so these bits have room.
+        let high = rest << shift | *digit >> (64 - shift);
+        let (quotient, left) = divisor.divide(high, *digit << shift);
+        (*digit, rest) = (quotient, left >> shift);
+    }
+    rest
+}
+
+fn divide_by_large(digits: &mut [u64], divisor: Divisor) -> u64 {
+    let mut rest = 0;
+    for digit in digits.iter_mut().rev() {
+        (*digit, rest) = divisor.divide(rest, *digit);
     }
     rest
 }
@@ -200,10 +259,17 @@ fn divide(a: &[u64], b: &[u64]) -> (Digits, Digits) {
     let (mut rest, by) = (shift_left(a, shift), shift_left(b, shift));
     let (count, top, second) = (b.len(), by[b.len() - 1] as u128, by[b.len() - 2] as u128);
     rest.resize(a.len() + 1, 0);
+    let divisor = Divisor::new(by[count - 1]);
     let mut quotient = vec![0; a.len() + 1 - count];
     for at in (0..quotient.len()).rev() {
-        let part = (rest[at + count] as u128) << 64 | rest[at + count - 1] as u128;
-        let (mut guess, mut left) = (part / top, part % top);
+        let (high, low) = (rest[at + count], rest[at + count - 1]);
+        let (mut guess, mut left) = if high as u128 == top {
+            // The quotient needs one bit more than a digit has.
+            (1 << 64, low as u128)
+        } else {
+            let (quotient, left) = divisor.divide(high, low);
+            (quotient as u128, left as u128)
+        };
         while guess >> 64 != 0 || guess * second > (left << 64 | rest[at + count - 2] as u128) {
             guess -= 1;
             left += top;
@@ -398,24 +464,32 @@ fn most_digits() -> usize {
 
 const LIMIT_ADVICE: &str = "use sys.set_int_max_str_digits() to increase the limit";
 
-/// The largest power of ten in one digit, and its exponent.
-const TENS: u64 = 10_000_000_000_000_000_000;
-const TENS_LEN: usize = 19;
+/// The largest power of ten in one digit.
+const BY_TENS: Divisor = Divisor::new(10 * TENS_TOP);
+const TENS_TOP: u64 = 1_000_000_000_000_000_000;
 
 fn write_decimal(mut digits: Digits, least: usize, out: &mut String) {
     trim(&mut digits);
     if digits.len() < 60 {
-        let mut parts = Vec::new();
+        // From the last decimal digit to the first.
+        let mut text = Vec::with_capacity(digits.len() * 20);
         while !digits.is_empty() {
-            parts.push(divide_by(&mut digits, TENS));
+            let part = divide_by_large(&mut digits, BY_TENS);
             trim(&mut digits);
+            // Smaller numbers are faster to divide.
+            for (mut part, len) in [(part % 1_000_000_000, 9), (part / 1_000_000_000 % 1_000_000_000, 9), (part / TENS_TOP, 1)] {
+                for _ in 0..len {
+                    text.push(b'0' + (part % 10) as u8);
+                    part /= 10;
+                }
+            }
         }
-        let mut text = String::new();
-        for (i, part) in parts.iter().rev().enumerate() {
-            text.push_str(&if i == 0 { format!("{part}") } else { format!("{part:019}") });
+        while text.last() == Some(&b'0') {
+            text.pop();
         }
         out.extend(std::iter::repeat_n('0', least.saturating_sub(text.len())));
-        return out.push_str(&text);
+        out.extend(text.iter().rev().map(|digit| *digit as char));
+        return;
     }
     // Splits the number in the middle.
     let half = (bit_length(&digits) as f64 * std::f64::consts::LOG10_2 / 2.0) as usize;
@@ -447,20 +521,86 @@ unsafe fn big_repr(word: u64, out: &mut String) {
     }
 }
 
-fn power_of(base: &[u64], mut exponent: u64) -> Digits {
-    let (mut result, mut base) = (vec![1], base.to_vec());
-    while exponent > 0 {
-        if exponent & 1 != 0 {
-            result = multiply(&result, &base);
-            trim(&mut result);
+/// Squares from the highest bit of the exponent to the lowest, as CPython does. So all
+/// other factors are the base itself, which is usually small.
+fn power_of(base: &[u64], exponent: u64) -> Digits {
+    if exponent == 0 {
+        return vec![1];
+    }
+    if let (&[digit], 2..) = (base, exponent) {
+        // Starts with the largest power that is one digit.
+        let (mut power, mut count) = (digit, 1);
+        while let Some(more) = power.checked_mul(digit).filter(|_| count < exponent) {
+            (power, count) = (more, count + 1);
         }
-        exponent >>= 1;
-        if exponent > 0 {
-            base = multiply(&base, &base);
-            trim(&mut base);
+        if count > 1 {
+            let mut result = power_of(&[power], exponent / count);
+            multiply_by(&mut result, digit.pow((exponent % count) as u32));
+            return result;
+        }
+    }
+    // Both have room for the result, so that no step needs new memory.
+    let room = (bit_length(base) as u64).saturating_mul(exponent) / 64 + 3;
+    let (mut result, mut next) = (Vec::with_capacity(room as usize), Vec::with_capacity(room as usize));
+    result.extend_from_slice(base);
+    for bit in (0..63 - exponent.leading_zeros()).rev() {
+        if result.len() < KARATSUBA {
+            square_to(&result, &mut next);
+            std::mem::swap(&mut result, &mut next);
+        } else {
+            result = multiply(&result, &result);
+        }
+        trim(&mut result);
+        if exponent >> bit & 1 != 0 {
+            if let [digit] = base {
+                multiply_by(&mut result, *digit);
+            } else {
+                result = multiply(&result, base);
+                trim(&mut result);
+            }
         }
     }
     result
+}
+
+/// Multiplies in place.
+fn multiply_by(digits: &mut Digits, by: u64) {
+    if by == 1 {
+        return;
+    }
+    let mut carry = 0;
+    for digit in digits.iter_mut() {
+        let sum = *digit as u128 * by as u128 + carry as u128;
+        (*digit, carry) = (sum as u64, (sum >> 64) as u64);
+    }
+    if carry != 0 {
+        digits.push(carry);
+    }
+}
+
+/// Puts the square into `result`, whose memory is used again.
+fn square_to(digits: &[u64], result: &mut Digits) {
+    let len = digits.len();
+    result.clear();
+    result.resize(2 * len, 0);
+    // Products of different digits count twice, so they are only calculated once.
+    for (i, x) in digits.iter().enumerate() {
+        let mut carry = 0;
+        for (y, digit) in digits[i + 1..].iter().zip(&mut result[2 * i + 1..]) {
+            let sum = *x as u128 * *y as u128 + *digit as u128 + carry as u128;
+            (*digit, carry) = (sum as u64, (sum >> 64) as u64);
+        }
+        result[i + len] = carry;
+    }
+    let (mut high_bit, mut carry) = (0, 0);
+    for (x, pair) in digits.iter().zip(result.chunks_exact_mut(2)) {
+        let square = *x as u128 * *x as u128;
+        let twice = [pair[0] << 1 | high_bit, pair[1] << 1 | pair[0] >> 63];
+        high_bit = pair[1] >> 63;
+        let low = twice[0] as u128 + (square as u64) as u128 + carry as u128;
+        let high = twice[1] as u128 + (square >> 64) + (low >> 64);
+        (pair[0], pair[1], carry) = (low as u64, high as u64, (high >> 64) as u64);
+    }
 }
 
 /// Reads digits that are known to be valid.
