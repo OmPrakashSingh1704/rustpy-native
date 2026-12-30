@@ -82,15 +82,15 @@ def _zip_rows(rows):
 
 # max(*values) and min(*values)
 def _largest(values):
-    values = list(values)
-    _check_several(values, "max")
-    return max(values)
+    items = list(values)
+    _check_several(items, "max")
+    return max(items)
 
 
 def _smallest(values):
-    values = list(values)
-    _check_several(values, "min")
-    return min(values)
+    items = list(values)
+    _check_several(items, "min")
+    return min(items)
 
 
 def _check_several(values, name):

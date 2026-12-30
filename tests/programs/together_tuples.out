@@ -1,0 +1,7 @@
+Item(name='pen', price=1.5) ('item', 0) ('item', slice(1, 2, None)) 2 ['pen', 1.5]
+Pt(x=4, y=6) False (4,) (6, 4) 6 4
+TypeError
+(3, 0, 5) (1, 0, 5) [Pt(x=0, y=0), Pt(x=3, y=1), Pt(x=5, y=5)] 8
+4 5
+True True True False True False True
+False True True True

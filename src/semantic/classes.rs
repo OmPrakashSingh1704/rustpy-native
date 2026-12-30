@@ -2148,7 +2148,7 @@ impl<'a> Analyzer<'a> {
     pub(super) fn equals_other(&mut self, cx: &Context, left: Expr, op: ast::CompareOp, right: Expr, pos: Pos) -> Result<Expr> {
         let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
         let differ = |_: &mut Self, _: Expr, _: Vec<Expr>, _: Type| Ok(boolean(ExprKind::Bool(false)));
-        let asks = |s: &Self, ty: Type| matches!(ty, Type::Class(class) if s.has_method(class, "__eq__"));
+        let asks = |s: &Self, ty: Type| matches!(ty, Type::Class(class) if s.has_method(class, "__eq__") && !s.has_plain_equality(class));
         let (a, b) = (asks(self, left.ty), asks(self, right.ty));
         let (mut operands, parts) = self.keep(cx.instance, vec![left, right], pos);
         let same = |at: usize| mixed::again(&parts[at]).expect("kept in a variable, or simple");

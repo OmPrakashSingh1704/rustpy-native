@@ -2472,13 +2472,17 @@ impl<'a> Analyzer<'a> {
         self.invoke(cx, value, TUPLE, Given::plain(Vec::new()), 0, pos)
     }
 
+    /// Whether this is a named tuple without an `__eq__` of its own.
+    pub(super) fn has_plain_equality(&self, class: Class) -> bool {
+        class.0.is_named_tuple && self.find_method(class, "__eq__") == self.find_method(class, TUPLE)
+    }
+
     /// Whether a named tuple of type `ty` is compared as a tuple with the other
     /// type. Objects of one class have methods for that, and other classes can
     /// have their own.
     fn compares_as_tuple(&self, ty: Type, other: Type) -> bool {
         let (Type::Class(class), other) = (ty.some(), other.some()) else { return false };
-        // A class can have a comparison of its own.
-        let is_plain = |class: Class| self.find_method(class, "__eq__") == self.find_method(class, TUPLE);
+        let is_plain = |class: Class| self.has_plain_equality(class);
         let related = |a: Class, b: Class| a.is_a(b) || b.is_a(a);
         class.0.is_named_tuple && is_plain(class)
             && match other {
@@ -2958,7 +2962,7 @@ impl<'a> Analyzer<'a> {
                     let equality = matches!(op, ast::CompareOp::Eq | ast::CompareOp::Ne);
                     let none = left == Type::None || right.ty == Type::None;
                     let defines = |ty: Type| matches!(ty, Type::Class(class)
-                        if self.has_method(class, "__eq__") || self.has_method(class, "__ne__"));
+                        if !self.has_plain_equality(class) && (self.has_method(class, "__eq__") || self.has_method(class, "__ne__")));
                     if none && equality && rest.len() == 1 && (defines(left) || defines(right.ty)) {
                         let object = if left == Type::None { right } else { *first };
                         return Ok(self.equals_none(cx, object, *op, pos)?.expect("this is an object"));
@@ -3248,7 +3252,10 @@ impl<'a> Analyzer<'a> {
     ) -> Result<Expr> {
         let mut base = base;
         self.some(&mut base, "TypeError: 'NoneType' object is not subscriptable");
-        let base = Box::new(self.tuple_in(cx, base)?);
+        if !matches!(base.ty, Type::Class(class) if self.has_method(class, "__getitem__")) {
+            base = self.tuple_in(cx, base)?;
+        }
+        let base = Box::new(base);
         if base.ty.is_mixed() {
             return self.mixed_slice(cx, *base, [lower, upper, step], pos);
         }
