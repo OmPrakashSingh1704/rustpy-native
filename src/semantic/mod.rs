@@ -30,7 +30,7 @@ mod sets;
 mod text;
 pub mod typed;
 
-use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, LOCALS, MODULE_MARK, SLICE};
+use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, LOCALS, MODULE_MARK, RANGE, SLICE};
 use crate::named_tuples::TUPLE;
 use crate::parser::ast::{self, BinaryOp, LogicalOp, UnaryOp};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -99,7 +99,12 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         }
     }
     let (classes, fields) = classes::collect(module, &mut functions, &mut module_names, extra)?;
-    let (module_cells, local_classes) = scopes::scan(module, &mut functions)?;
+    let (module_cells, local_classes) = scopes::scan(module, &mut functions, extra)?;
+    for (key, name) in extra.iter() {
+        if functions.get(key).is_some_and(|source| source.parent.is_empty()) {
+            module_names.insert(functions::attribute_variable(key, name, ""));
+        }
+    }
     let before = extra.len();
     for (name, class) in &local_classes {
         extra.extend(class.captures.iter().map(|capture| (name.clone(), capture.hidden())));
@@ -124,11 +129,13 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
     }
 
     let known = extra.len();
-    let mut deleted_globals = HashSet::new();
+    let (mut deleted_globals, mut deleted_cells) = (HashSet::new(), HashSet::new());
     for source in functions.values() {
         let mut deleted = HashSet::new();
         deleted_names(&source.def.body, &mut deleted);
         deleted_globals.extend(deleted.intersection(&source.globals).cloned());
+        let captures = source.captures.iter().filter(|c| deleted.contains(&c.visible) && source.nonlocals.contains(&c.visible));
+        deleted_cells.extend(captures.map(scopes::Capture::hidden));
     }
 
     let mut assigned = HashSet::new();
@@ -136,10 +143,12 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
 
     let mut analyzer = Analyzer {
         extra,
+        callee_parent: None,
         local_classes,
         assigned_attributes: assigned,
         functions,
         deleted_globals,
+        deleted_cells,
         module_names,
         classes,
         fields,
@@ -431,6 +440,8 @@ struct Analyzer<'a> {
     hooks: HashMap<(usize, usize), usize>,
     /// The attributes that only code outside of a class assigns.
     extra: &'a mut Extra,
+    /// The function around the one whose arguments are being matched.
+    callee_parent: Option<usize>,
     /// The classes that functions define, by name.
     local_classes: HashMap<String, scopes::LocalClass>,
     /// All attributes that the program assigns in any way.
@@ -441,6 +452,9 @@ struct Analyzer<'a> {
     /// Module variables that some function deletes, so that no code can be sure
     /// that they are assigned.
     deleted_globals: HashSet<String>,
+    /// The same for variables of functions, with the names that nested functions
+    /// give them.
+    deleted_cells: HashSet<String>,
     /// The module variables that functions were found to use.
     globals: Vec<Variable>,
     /// `instances[0]` is the module itself. Indexes are stable across rounds.
@@ -539,6 +553,7 @@ impl<'a> Analyzer<'a> {
         let params = self.instances[instance].args.len();
         let mut assigned: HashSet<String> =
             self.instances[instance].locals[..params].iter().map(|v| v.name.clone()).collect();
+        assigned.retain(|name| !self.deleted_cells.contains(&format!("{name}@{}", self.owner_key(instance))));
         let mut scopes = Vec::new();
         if instance != 0 {
             for capture in self.functions[self.instances[instance].name.as_str()].captures.iter().filter(|c| !c.default) {
@@ -639,6 +654,20 @@ impl<'a> Analyzer<'a> {
         })))
     }
 
+    /// What nested functions call a variable of this function, or this one a
+    /// variable of a function around it.
+    fn hidden_cell(&self, cx: &Context, name: &str) -> String {
+        let scoped = cx.scoped(name);
+        if scoped != name { scoped.to_string() } else { format!("{name}@{}", self.owner_key(cx.instance)) }
+    }
+
+    /// Whether a name is a variable, without creating it.
+    fn resolve_only(&self, cx: &Context, name: &str) -> bool {
+        let name = cx.scoped(name);
+        name.contains('@') || self.is_local(cx, name) || self.module_names.contains(name)
+            || cx.instance != 0 && self.functions[self.instances[cx.instance].name.as_str()].captures.iter().any(|c| c.visible == name)
+    }
+
     fn variable_type(&mut self, cx: &Context, var: VarRef) -> Type {
         self.variable(cx, var).ty
     }
@@ -663,7 +692,11 @@ impl<'a> Analyzer<'a> {
         } else {
             return err(pos, format!("cannot assign {ty} to '{name}', which is {}", variable.ty));
         }
-        let certain = self.is_local(cx, name) || !self.deleted_globals.contains(name);
+        let certain = if self.is_local(cx, name) || cx.scoped(name) != name {
+            !self.deleted_cells.contains(&self.hidden_cell(cx, name))
+        } else {
+            !self.deleted_globals.contains(name)
+        };
         if let Some(assigned) = cx.flow.as_mut().filter(|_| certain) {
             let name = cx.scopes.iter().rev().find(|(n, _)| n == name).map_or(name, |(_, hidden)| hidden);
             assigned.insert(name.to_string());
@@ -919,15 +952,39 @@ impl<'a> Analyzer<'a> {
     fn block(&mut self, cx: &mut Context, body: &[ast::Stmt]) -> Result<Vec<Stmt>> {
         let mut out = Vec::new();
         for stmt in body {
+            let unlikely = self.unlikely(cx, &stmt.parts().0);
+            let before = unlikely.as_ref().map(|_| cx.flow.clone());
+            match self.block_statement(cx, stmt, &mut out) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    let Some(name) = unlikely else { return Err(error) };
+                    // Only None can get here, if anything.
+                    cx.flow = before.unwrap();
+                    out.push(Stmt::Expr(self.none_failure(cx, stmt.parts().0, matches!(stmt.kind, ast::StmtKind::For { .. }), stmt.pos, &name)));
+                    cx.flow = None;
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Types a statement of a block. Returns whether the next ones matter.
+    fn block_statement(&mut self, cx: &mut Context, stmt: &ast::Stmt, out: &mut Vec<Stmt>) -> Result<bool> {
+        {
             if let ast::StmtKind::ClassDef(def) = &stmt.kind {
-                self.class_body(cx, def, stmt.pos, &mut out)?;
+                self.class_body(cx, def, stmt.pos, out)?;
             } else if let ast::StmtKind::FunctionDef(def) = &stmt.kind {
                 if cx.instance != 0 || !def.decorators.is_empty() {
+                    // Decorators can change them.
+                    self.initial_attributes(cx, &scopes::nested_key(&def.name, stmt.pos), stmt.pos, out)?;
                     let definition = self.definition(cx, def, stmt.pos)?;
                     out.push(definition);
-                    continue;
+                    return Ok(true);
                 }
-                self.defaults(cx, &def.name, def, &mut out)?;
+                self.defaults(cx, &def.name, def, out)?;
+                self.initial_attributes(cx, &def.name, stmt.pos, out)?;
                 cx.defined.insert(def.name.clone());
             } else if let ast::StmtKind::If { condition, body, else_body } = &stmt.kind {
                 let condition = self.condition(cx, condition)?;
@@ -940,10 +997,7 @@ impl<'a> Analyzer<'a> {
                     // For these argument types, only one branch ever runs, and
                     // the other one may not even make sense.
                     out.extend(self.block(cx, if result { body } else { else_body })?);
-                    if cx.flow.is_none() {
-                        break;
-                    }
-                    continue;
+                    return Ok(cx.flow.is_some());
                 }
                 let before = cx.flow.clone();
                 self.suppose(cx, &condition, true);
@@ -966,7 +1020,7 @@ impl<'a> Analyzer<'a> {
                 out.push(stmt);
             }
         }
-        Ok(out)
+        Ok(true)
     }
 
     /// Types statements that may not run, or run several times.
@@ -1312,7 +1366,7 @@ impl<'a> Analyzer<'a> {
         if let ast::ExprKind::Name(name) = &target.kind {
             let hidden = cx.scoped(name).to_string();
             let source = self.functions.get(&self.instances[cx.instance].name);
-            if source.is_some_and(|source| source.captures.iter().any(|c| !c.default && c.hidden() == hidden)) {
+            if source.is_some_and(|source| source.captures.iter().any(|c| !c.default && !c.cell && c.hidden() == hidden)) {
                 return err(target.pos, format!("cannot delete '{name}', which belongs to the function around this one"));
             }
             let mut value = self.load(cx, name, target.pos)?;
@@ -1724,6 +1778,10 @@ impl<'a> Analyzer<'a> {
         }
         if matches!(object.ty, Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_)) {
             return self.iterator_method(cx, object, name, args, keywords, pos);
+        }
+        if matches!(object.ty, Type::Function(_)) && self.classes_of(object.ty).is_none() {
+            let callee = self.attribute_of(cx, *object, name, pos)?;
+            return self.call_with(cx, callee, args, keywords, pos);
         }
         if let Type::Class(class) = object.ty {
             if name == "_replace" && class.0.is_named_tuple && args.is_empty() {
@@ -2761,7 +2819,7 @@ impl<'a> Analyzer<'a> {
                 }
                 let before = cx.flow.clone();
                 self.suppose(cx, &left, *op == LogicalOp::And);
-                let right = Box::new(self.condition(cx, right)?);
+                let right = Box::new(self.branch(cx, right, true)?);
                 cx.flow = join(before, cx.flow.take());
                 match op {
                     LogicalOp::And => ExprKind::And(left, right),
@@ -3086,7 +3144,10 @@ impl<'a> Analyzer<'a> {
                 self.suppose(cx, &truth, *op == LogicalOp::And);
                 let ExprKind::Truthy(inside) = truth.kind else { unreachable!("made above") };
                 left = inside;
-                let mut right = Box::new(self.expr(cx, right)?);
+                let mut right = Box::new(self.branch(cx, right, false)?);
+                if let ExprKind::Fail(_) = right.kind {
+                    right.ty = left.ty;
+                }
                 cx.flow = join(before, cx.flow.take());
                 // `x or y` is only `x` if that is not None.
                 let kept = match (op, left.ty) {
@@ -3111,11 +3172,16 @@ impl<'a> Analyzer<'a> {
                 }
                 let before = cx.flow.clone();
                 self.suppose(cx, &condition, true);
-                let mut then_value = Box::new(self.expr(cx, then_value)?);
+                let mut then_value = Box::new(self.branch(cx, then_value, false)?);
                 let after_then = std::mem::replace(&mut cx.flow, before);
                 self.suppose(cx, &condition, false);
-                let mut else_value = Box::new(self.expr(cx, else_value)?);
+                let mut else_value = Box::new(self.branch(cx, else_value, false)?);
                 cx.flow = join(after_then, cx.flow.take());
+                if let ExprKind::Fail(_) = then_value.kind {
+                    then_value.ty = else_value.ty;
+                } else if let ExprKind::Fail(_) = else_value.kind {
+                    else_value.ty = then_value.ty;
+                }
                 let ty = self.same_type(cx, &mut then_value, &mut else_value, pos)?;
                 (ExprKind::Conditional { condition, then_value, else_value }, ty)
             }
@@ -3296,7 +3362,7 @@ impl<'a> Analyzer<'a> {
             return self.mixed_slice(cx, *base, [lower, upper, step], pos);
         }
         if let Type::Class(class) = base.ty {
-            if self.is_library_class(class) {
+            if self.is_library_class(class) && class.0.name != RANGE {
                 return err(pos, format!("cannot slice {}", base.ty));
             }
             let bound = |bound: &Option<Box<ast::Expr>>| bound.as_ref().map_or(ast::Expr { kind: ast::ExprKind::None, pos }, |b| (**b).clone());
@@ -3786,6 +3852,9 @@ impl<'a> Analyzer<'a> {
             return self.complex_call(typed, pos);
         }
         if name == "range" {
+            if self.functions.contains_key(&format!("{RANGE}.__init__")) {
+                return self.call(cx, RANGE, args, keywords, pos);
+            }
             return err(pos, "range() can only be used directly in a 'for' loop");
         }
         if matches!(typed.first(), Some(Expr { ty: Type::Class(_), .. })) && keywords.is_empty() {

@@ -116,6 +116,18 @@ to write in Python: `sum(items, start)`, `x in range(...)` and `a ** -b`. `repla
 in `src/modules.rs` puts calls of them into the program. It also has the class `slice`, which
 objects get for `x[a:b]`.
 
+`range(...)` in a loop just counts. Elsewhere it makes an object of the class in
+`src/library/_range.py`, which is also what `range` is as a value.
+
+## Attributes of functions
+
+`f.calls = 0` assigns a variable that belongs to the function: a module variable, or for a
+nested function one of the function around it, which the nested one captures. So each call of
+the outer function has its own. The analysis finds these attributes with the types, and then
+starts again, like for classes. A small generated function reads or assigns each one, so
+`function_attribute` in `src/semantic/functions.rs` works for a value that can be one of
+several functions in the same way as a call.
+
 ## Classes
 
 If code outside of a class assigns an attribute that no method assigns, the analysis notes it

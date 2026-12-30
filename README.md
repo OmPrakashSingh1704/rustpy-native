@@ -126,7 +126,8 @@ number that needs more than 63 bits switches to a larger form by itself.
 - functions, also nested ones, with recursion, `global` and `nonlocal`; `lambda`;
   decorators of functions, with and without arguments
 - functions, methods, classes and builtins as values: `f = obj.method`,
-  `table = {"+": add}`, `sort(key=len)`, `max(d, key=d.get)`, `map`, `filter`
+  `table = {"+": add}`, `sort(key=len)`, `max(d, key=d.get)`, `map`, `filter`;
+  attributes of functions, such as `f.__doc__` and `f.calls = 0`
 - default values, keyword arguments, `*args`, `**kwargs`, `f(*items)`, `f(**options)`
 - classes: attributes, methods, class variables, inheritance also from several classes,
   overriding, `super()`, `isinstance`, `issubclass`, `type(x)`, `is`;

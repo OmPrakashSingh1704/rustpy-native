@@ -269,6 +269,9 @@ struct Lowering<'a> {
     errors: Vec<CompileError>,
     /// The line of the call that is being compiled.
     call_line: u32,
+    /// Copies of what the function that is being called captures, while its
+    /// arguments are prepared.
+    carried: Vec<LocalId>,
 }
 
 /// A value with the Python type it represents.
@@ -376,7 +379,7 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
         ExprKind::Load { var: loaded, .. } | ExprKind::Cell(loaded) => reads && *loaded == var,
         ExprKind::Neg(e) | ExprKind::Not(e) | ExprKind::Truthy(e) => reaches(e, var, reads),
         ExprKind::Builtin { arg, .. } => reaches(arg, var, reads),
-        ExprKind::Item | ExprKind::Evaluated(_) | ExprKind::Fail(_) => false,
+        ExprKind::Item | ExprKind::Renew(_) | ExprKind::Carried(_) | ExprKind::Evaluated(_) | ExprKind::Fail(_) => false,
         ExprKind::Unwrap { value, .. } | ExprKind::Cast { value, .. } | ExprKind::IsType { value, .. } => reaches(value, var, reads),
         ExprKind::List(items) | ExprKind::Tuple(items) | ExprKind::Concat(items) | ExprKind::Extreme { args: items, .. }
         | ExprKind::Native { args: items, .. } => {
@@ -545,6 +548,7 @@ impl<'a> Lowering<'a> {
             at: Pos::default(),
             errors: Vec::new(),
             call_line: 0,
+            carried: Vec::new(),
         };
         if std::ptr::eq(source, &program.functions[0]) {
             if program.catches {
@@ -725,16 +729,19 @@ impl<'a> Lowering<'a> {
         match pattern {
             Pattern::Tuple(parts, _) | Pattern::Chain(parts) => parts.iter().for_each(|part| self.renew_cells(part)),
             Pattern::Starred(part) => self.renew_cells(part),
-            Pattern::Var(VarRef::Local(index)) => {
-                let Some(cell) = self.cells[*index] else { return };
-                let old = self.load(cell);
-                let zero = self.int(0);
-                let new = self.new_cell(self.source.locals[*index].ty, zero, false);
-                self.store(cell, new);
-                self.runtime_void(&rt::TUPLE_RELEASE, vec![old]);
-            }
+            Pattern::Var(var) => self.renew_cell(*var),
             _ => {}
         }
+    }
+
+    fn renew_cell(&mut self, var: VarRef) {
+        let VarRef::Local(index) = var else { return };
+        let Some(cell) = self.cells[index] else { return };
+        let old = self.load(cell);
+        let zero = self.int(0);
+        let new = self.new_cell(self.source.locals[index].ty, zero, false);
+        self.store(cell, new);
+        self.runtime_void(&rt::TUPLE_RELEASE, vec![old]);
     }
 
     /// The type of a cell, which is a tuple to the runtime.
@@ -1617,6 +1624,14 @@ impl<'a> Lowering<'a> {
         // The object of a new object is not among the arguments.
         let first = callee.params - callee.captures - count;
         let mut out = Vec::new();
+        let has_defaults = passed.iter().any(|passed| matches!(passed, Passed::Default(_)));
+        let mut carried = Vec::new();
+        for (value, local) in captures.iter().zip(&callee.locals[callee.params - callee.captures..]).filter(|_| has_defaults) {
+            let place = self.new_local(if local.cell { Ty::Ptr } else { machine_type(local.ty) });
+            self.store(place, *value);
+            carried.push(place);
+        }
+        let outer = std::mem::replace(&mut self.carried, carried);
         for passed in passed {
             let wanted = callee.locals.get(first + out.len()).map_or(Type::Unknown, |local| local.ty);
             out.push(match passed {
@@ -1687,6 +1702,7 @@ impl<'a> Lowering<'a> {
                 }
             });
         }
+        self.carried = outer;
         out
     }
 
@@ -2816,6 +2832,15 @@ impl<'a> Lowering<'a> {
                 object
             }
             ExprKind::Cell(_) => unreachable!("only used as a capture"),
+            ExprKind::Renew(var) => {
+                self.renew_cell(*var);
+                self.int(0)
+            }
+            ExprKind::Carried(index) => {
+                let value = self.load(self.carried[*index]);
+                self.retain((value, expr.ty));
+                value
+            }
             ExprKind::FunctionName(function) => {
                 let function = self.operand(function);
                 let name = self.runtime_line(&rt::FUNCTION_NAME, vec![function.value.0], expr.pos);
@@ -3390,6 +3415,11 @@ impl<'a> Lowering<'a> {
                 if op == CompareOp::Ne { self.not(same) } else { same }
             }
             (Type::Class(_), _) if left.1.has_hooks() || right.1.has_hooks() => {
+                let (op, line) = (self.int(op as i64), self.int(self.line as i64));
+                self.runtime(&rt::OBJECT_COMPARE, vec![left.0, right.0, op, line])
+            }
+            (Type::Function(_), Type::Function(_)) => {
+                // Two values of `object.method` can be equal.
                 let (op, line) = (self.int(op as i64), self.int(self.line as i64));
                 self.runtime(&rt::OBJECT_COMPARE, vec![left.0, right.0, op, line])
             }

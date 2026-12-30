@@ -206,6 +206,10 @@ pub extern "C" fn py_overflow(line: i64) {
 
 #[no_mangle]
 pub unsafe extern "C" fn py_unbound(name: *const PyStr, is_local: u8, line: i64) {
+    // Attributes of functions are variables, too.
+    if let Some((attribute, _)) = text(name).strip_prefix("attribute ").and_then(|rest| rest.split_once(" of ")) {
+        return raise(line, &format!("AttributeError: 'function' object has no attribute '{attribute}'"));
+    }
     let error = if is_local != 0 { "UnboundLocalError" } else { "NameError" };
     raise(line, &format!("{error}: '{}' is used before it is assigned", text(name)))
 }
@@ -2692,6 +2696,9 @@ unsafe fn call_comparison(object: *mut PyObject, other: *mut PyObject, index: us
 }
 
 unsafe fn objects_equal(a: *mut PyObject, b: *mut PyObject) -> bool {
+    if let (Some((first, name)), Some((second, other))) = (bound_method(a), bound_method(b)) {
+        return first == second && name == other;
+    }
     compare_objects(a, b, HOOK_EQ, HOOK_EQ).unwrap_or(std::ptr::eq(a, b))
 }
 
@@ -3093,7 +3100,21 @@ unsafe fn guard_keys<T>(kind: i64, run: impl FnOnce() -> T) -> T {
 /// Of None, like in CPython.
 const NONE_HASH: i64 = 0xFCA8_6420;
 
+/// The object and the name of the method, if this is a value of `object.method`.
+unsafe fn bound_method(value: *mut PyObject) -> Option<(u64, &'static str)> {
+    if value.is_null() {
+        return None;
+    }
+    let class = class_data((*value).class);
+    let description = class.function.as_ref()?;
+    let is_bound = description.ends_with(" of") || (description.starts_with("built-in method ") && description.ends_with(" object at"));
+    is_bound.then(|| (*attributes(value), &class.name[..]))
+}
+
 unsafe fn hash_object(object: *mut PyObject) -> i64 {
+    if let Some((object, name)) = bound_method(object) {
+        return (object >> 4) as i64 ^ name.len() as i64;
+    }
     if object.is_null() {
         return NONE_HASH;
     }

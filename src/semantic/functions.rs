@@ -42,9 +42,12 @@ const MAX_NESTING: usize = 4;
 const MAX_INSTANCES: usize = 20_000;
 
 /// Builtins that only work when they are called by name.
-const NOT_VALUES: &[&str] = &["range", "enumerate", "zip", "map", "filter", "reversed", "isinstance", "super", "iter", "next", "type", "issubclass"];
+const NOT_VALUES: &[&str] = &["range", "super", "type", "issubclass"];
 
 const BUILTIN_TYPES: &[&str] = &["str", "list", "dict", "set", "frozenset", "tuple", "int", "float", "bool", "bytes", "complex"];
+
+/// Python prints these like types.
+const ITERATOR_TYPES: &[&str] = &["enumerate", "zip", "map", "filter", "reversed"];
 
 const LIST_METHODS: &[&str] =
     &["append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse", "sort"];
@@ -62,6 +65,48 @@ const STR_METHODS: &[&str] = &[
     "partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit",
     "rstrip", "split", "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "zfill",
 ];
+
+/// What a call through a function value is for.
+#[derive(Clone, Copy)]
+enum Member<'m> {
+    /// Calls the method of a class, or reads its variable.
+    Of(&'m str, bool),
+    /// Reads an attribute of the function itself.
+    Get(&'m str),
+    Set(&'m str),
+}
+
+/// The variable for an attribute of a function. `parent` is the function around
+/// it, whose calls each have their own; empty for the module.
+pub(super) fn attribute_variable(key: &str, name: &str, parent: &str) -> String {
+    let place = if parent.is_empty() { "" } else { "@" };
+    format!("attribute {name} of {}{place}", key.replace('@', " "))
+}
+
+/// The text that `__doc__` gives, without the indentation.
+pub(super) fn doc(body: &[ast::Stmt]) -> Option<String> {
+    let ast::StmtKind::Expr(ast::Expr { kind: ast::ExprKind::Str(text), .. }) = &body.first()?.kind else { return None };
+    let (first, rest) = text.split_once('\n').map_or((&text[..], None), |(first, rest)| (first, Some(rest)));
+    let mut out = first.trim_start_matches([' ', '\t']).to_string();
+    let Some(rest) = rest else { return Some(out) };
+    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let margin = rest.split('\n').filter(|line| !line.trim_start_matches(' ').is_empty()).map(indent).min().unwrap_or(0);
+    for line in rest.split('\n') {
+        out.push('\n');
+        out.push_str(&line[margin.min(indent(line))..]);
+    }
+    Some(out)
+}
+
+/// What `__module__` gives for something that is defined at `pos`.
+pub(super) fn module_of(name: &str, pos: Pos) -> String {
+    let full = with_module(name);
+    match full.split_once(MODULE_MARK) {
+        Some((module, _)) => module.to_string(),
+        None if pos.line == 0 => "builtins".into(),
+        None => "__main__".into(),
+    }
+}
 
 fn unknown(pos: Pos) -> Expr {
     Expr { kind: ExprKind::None, ty: Type::Unknown, pos }
@@ -139,6 +184,11 @@ fn only_reads_dict(body: &[ast::Stmt], name: &str) -> bool {
             own && exprs.into_iter().all(|e| loops_over(e) || expr(e, name))
                 && blocks.into_iter().all(|block| only_reads_dict(block, name))
         })
+}
+
+/// The name of a method without its class.
+fn last_name(name: &str) -> &str {
+    if name.starts_with('<') { name } else { name.rsplit('.').next().unwrap_or(name) }
 }
 
 impl<'a> Analyzer<'a> {
@@ -279,7 +329,23 @@ impl<'a> Analyzer<'a> {
         }
         let description = format!("function {} at", self.qualified(key));
         let id = self.callable(CallableKey::Source { key: key.to_string(), parent }, label(key), description);
-        Ok(self.value(id, values, pos))
+        let mut value = self.value(id, values, pos);
+        if label(key) == "<lambda>" {
+            // Others get these where they are defined.
+            let mut initial = Vec::new();
+            self.initial_attributes(cx, key, pos, &mut initial)?;
+            for (i, stmt) in initial.into_iter().enumerate().rev() {
+                let store = match stmt {
+                    Stmt::Assign { var, value } => Expr { kind: ExprKind::Store { var, value: Box::new(value) }, ty: Type::None, pos },
+                    Stmt::Expr(renew) => renew,
+                    _ => unreachable!("not made there"),
+                };
+                let done = self.hidden(cx.instance, format!("attribute{i}@{}:{}", pos.line, pos.col), Type::None);
+                let ty = value.ty;
+                value = Expr { kind: ExprKind::Let { var: done, value: Box::new(store), body: Box::new(value) }, ty, pos };
+            }
+        }
+        Ok(value)
     }
 
     /// What decorators return for a function.
@@ -325,7 +391,7 @@ impl<'a> Analyzer<'a> {
             return self.function_value(cx, name, pos).map(Some);
         }
         if (BUILTINS.contains(&name.as_str()) || SEQUENCE_BUILTINS.contains(&name.as_str())) && !NOT_VALUES.contains(&name.as_str()) {
-            let kind = if BUILTIN_TYPES.contains(&name.as_str()) { format!("class '{name}'") } else { format!("built-in function {name}") };
+            let kind = if BUILTIN_TYPES.contains(&name.as_str()) || ITERATOR_TYPES.contains(&name.as_str()) { format!("class '{name}'") } else { format!("built-in function {name}") };
             let id = self.callable(CallableKey::Builtin(name.into()), name, kind);
             return Ok(Some(self.value(id, Vec::new(), pos)));
         }
@@ -338,7 +404,7 @@ impl<'a> Analyzer<'a> {
         let data = &self.classes[class.0.id];
         let (name, lookup) = (&class.0.name, data.lookup.clone());
         let imported = with_module(name).contains(MODULE_MARK);
-        let module = if data.pos.line == 0 || imported { "" } else { "__main__." };
+        let module = if data.pos.line == 0 || imported || [RANGE, SLICE].contains(&&name[..]) { "" } else { "__main__." };
         let id = self.callable(CallableKey::Class(lookup), classes::last_part(name), format!("class '{module}{}'", qualified(name)));
         Ok(self.value(id, captures, pos))
     }
@@ -506,7 +572,237 @@ impl<'a> Analyzer<'a> {
     /// that is one of several classes.
     pub(super) fn call_member(&mut self, cx: &Context, class: Expr, name: &str, given: Option<Given>, pos: Pos) -> Result<Expr> {
         let is_call = given.is_some();
-        self.call_functions(cx, class, Some((name, is_call)), given.unwrap_or(Given::plain(Vec::new())), pos)
+        self.call_functions(cx, class, Some(Member::Of(name, is_call)), given.unwrap_or(Given::plain(Vec::new())), pos)
+    }
+
+    // ---- Attributes of functions ----
+
+    /// Whether the program assigns this attribute of one of the functions.
+    pub(super) fn has_own_attribute(&self, ty: Type, name: &str) -> bool {
+        let Type::Function(functions) = ty else { return false };
+        functions.0.iter().any(|info| match &self.callables[info.id].key {
+            CallableKey::Source { key, .. } => self.extra.contains(&(key.clone(), name.to_string())),
+            _ => false,
+        })
+    }
+
+    /// Types `function.name`, or an assignment of `value` to it.
+    pub(super) fn function_attribute(&mut self, cx: &Context, function: Expr, name: &str, value: Option<Expr>, pos: Pos) -> Result<Expr> {
+        const KNOWN: &[&str] = &["__name__", "__qualname__", "__doc__", "__module__", "__defaults__", "__kwdefaults__"];
+        let Type::Function(functions) = function.ty else { return Ok(unknown(pos)) };
+        let is_known = KNOWN.contains(&name);
+        if value.is_none() && !is_known && !self.has_own_attribute(function.ty, name) {
+            if !self.strict && self.assigned_attributes.contains(name) {
+                return Ok(unknown(pos));
+            }
+            return err(pos, format!("function has no attribute '{name}', and nothing assigns it"));
+        }
+        if value.is_some() && matches!(name, "__defaults__" | "__kwdefaults__") {
+            return err(pos, format!("'{name}' of a function cannot be assigned yet"));
+        }
+        if value.is_some() || self.has_own_attribute(function.ty, name) {
+            let mut is_new = false;
+            for info in functions.0 {
+                let CallableKey::Source { key, .. } = &self.callables[info.id].key else {
+                    if value.is_some() || !is_known {
+                        return err(pos, format!("'{}' cannot have the attribute '{name}', because it is not a function written in Python", info.name));
+                    }
+                    continue;
+                };
+                if self.functions[key].class.is_some() && self.functions[key].pos.in_library() {
+                    return err(pos, format!("'{}' cannot have the attribute '{name}'", info.name));
+                }
+                is_new |= self.extra.insert((key.clone(), name.to_string()));
+            }
+            if is_new || functions.0.iter().any(|info| !self.has_place(info.id, name)) {
+                // The analysis starts again.
+                return Ok(unknown(pos));
+            }
+        }
+        match value {
+            Some(value) => self.call_functions(cx, function, Some(Member::Set(name)), Given::plain(vec![value]), pos),
+            None => self.call_functions(cx, function, Some(Member::Get(name)), Given::plain(Vec::new()), pos),
+        }
+    }
+
+    /// Notes that an attribute gets a value of a type that is not fully known.
+    /// Returns what is known by now.
+    fn learn_attribute(&mut self, function: usize, name: &str, ty: Type) -> Type {
+        let CallableKey::Source { key, parent } = self.callables[function].key.clone() else { return ty };
+        let source = &self.functions[&key];
+        let variable = attribute_variable(&key, name, &source.parent);
+        let known = match (source.captures.iter().find(|c| c.name == variable).cloned(), parent) {
+            (Some(capture), Some(parent)) => {
+                let index = self.captured_variable(parent, &capture);
+                &mut self.instances[parent].locals[index].ty
+            }
+            _ => match self.globals.iter().position(|global| global.name == variable) {
+                Some(index) => &mut self.globals[index].ty,
+                None => return ty,
+            },
+        };
+        let merged = known.merge(ty).unwrap_or(ty);
+        self.changed |= merged != *known;
+        *known = merged;
+        merged
+    }
+
+    /// Whether the attribute was known when the analysis started.
+    fn has_place(&self, function: usize, name: &str) -> bool {
+        let CallableKey::Source { key, .. } = &self.callables[function].key else { return true };
+        let source = &self.functions[key];
+        let variable = attribute_variable(key, name, &source.parent);
+        if source.parent.is_empty() { self.module_names.contains(&variable) } else { source.captures.iter().any(|c| c.name == variable) }
+    }
+
+    /// Assigns the attributes that the program changes but Python sets, such as
+    /// `__name__`, where the function is defined.
+    pub(super) fn initial_attributes(&mut self, cx: &mut Context, key: &str, pos: Pos, out: &mut Vec<Stmt>) -> Result<()> {
+        let names: Vec<String> = self.extra.iter().filter(|(function, _)| function == key).map(|(_, name)| name.clone()).collect();
+        for name in names {
+            let source = &self.functions[key];
+            let variable = attribute_variable(key, &name, &source.parent);
+            if let (false, Some(var)) = (source.parent.is_empty(), self.resolve(cx, &variable)) {
+                // Each time, this is a new function.
+                out.push(Stmt::Expr(Expr { kind: ExprKind::Renew(var), ty: Type::None, pos }));
+            } else if label(key) == "<lambda>" && (!cx.breaks.is_empty() || !cx.scopes.is_empty()) {
+                return err(pos, "a lambda in a loop outside of functions cannot have attributes");
+            }
+            let Some(value) = self.constant_attribute(key, &name, pos)? else { continue };
+            if self.resolve(cx, &variable).is_none() {
+                continue;
+            }
+            let mut value = self.expr(cx, &value)?;
+            let var = self.assign_value(cx, &variable, &mut value, pos)?;
+            out.push(Stmt::Assign { var, value });
+        }
+        Ok(())
+    }
+
+    /// The value that an attribute of a function has at first. `None` if there is
+    /// no such attribute.
+    fn constant_attribute(&self, key: &str, name: &str, pos: Pos) -> Result<Option<ast::Expr>> {
+        let new = |kind| ast::Expr { kind, pos };
+        let text = |text: String| Some(new(ast::ExprKind::Str(text)));
+        let source = &self.functions[key];
+        let constants = |keyword: bool| -> Result<Vec<(String, ast::Expr)>> {
+            let mut found = Vec::new();
+            for param in source.def.params.iter().filter(|param| (param.kind == ParamKind::KeywordOnly) == keyword) {
+                let Some(default) = &param.default else { continue };
+                let value = if calls::is_constant(default) {
+                    default.clone()
+                } else if key.contains('@') {
+                    return err(pos, format!("'{name}' of a nested or decorated function only works if the defaults are constants"));
+                } else {
+                    new(ast::ExprKind::Name(calls::default_name(key, param)))
+                };
+                found.push((param.name.clone(), value));
+            }
+            Ok(found)
+        };
+        Ok(match name {
+            "__name__" => text(plain(last_name(label(key))).to_string()),
+            "__qualname__" => text(plain(&self.qualified(key))),
+            "__module__" => text(module_of(key.split('@').next().unwrap_or(key), source.pos)),
+            "__doc__" => Some(new(doc(&source.def.body).map_or(ast::ExprKind::None, ast::ExprKind::Str))),
+            "__defaults__" => {
+                let values: Vec<_> = constants(false)?.into_iter().map(|(_, value)| value).collect();
+                Some(new(if values.is_empty() { ast::ExprKind::None } else { ast::ExprKind::Tuple(values) }))
+            }
+            "__kwdefaults__" => {
+                let items: Vec<_> = constants(true)?.into_iter().map(|(name, value)| (new(ast::ExprKind::Str(name)), value)).collect();
+                Some(new(if items.is_empty() { ast::ExprKind::None } else { ast::ExprKind::Dict(items) }))
+            }
+            _ => None,
+        })
+    }
+
+    /// The function that reads or assigns an attribute of a function, with the
+    /// function around it and the types of what the value carries along.
+    fn attribute_function(&mut self, id: usize, name: &str, set: bool, pos: Pos) -> Result<(String, Option<usize>, Vec<Type>)> {
+        let new = |kind| ast::Expr { kind, pos };
+        let what = if set { "set" } else { "get" };
+        let callable = self.callables[id].key.clone();
+        let (mut key, mut parent, mut params, mut types) = (None, None, Vec::new(), Vec::new());
+        match &callable {
+            CallableKey::Source { key: function, parent: around } => (key, parent) = (Some(function.clone()), *around),
+            CallableKey::Bound { .. } => {
+                let object = self.callables[id].object;
+                (params, types) = (vec!["the object".to_string()], vec![object]);
+                if let Type::Class(class) = object {
+                    key = self.find_member(class, &self.callables[id].info.name).map(|(_, member)| member.key);
+                }
+            }
+            CallableKey::Method { class, name: method } => {
+                let class = self.classes.iter().find(|c| c.lookup == *class).map(|c| c.info);
+                key = class.and_then(|class| self.find_member(class, method)).map(|(_, member)| member.key);
+            }
+            CallableKey::Class(class) => {
+                params = self.local_classes.get(class).into_iter().flat_map(|class| &class.captures).map(Capture::hidden).collect();
+                types = self.captured_types(class);
+            }
+            _ => {}
+        }
+        let wrapper = format!("{}@{what} {name} of {id}@{}:{}", self.callables[id].info.name, pos.line, pos.col);
+        if self.functions.contains_key(&wrapper) {
+            return Ok((wrapper, parent, types));
+        }
+        let own = key.as_ref().filter(|key| matches!(callable, CallableKey::Source { .. }) && self.extra.contains(&((*key).clone(), name.to_string())));
+        let (mut captures, mut around) = (Vec::new(), String::new());
+        let body = if let CallableKey::Source { key, .. } = &callable {
+            captures = self.functions[key].captures.clone();
+            around = self.functions[key].parent.clone();
+            match own {
+                Some(key) => {
+                    let variable = attribute_variable(key, name, &around);
+                    if set {
+                        params.push("value".into());
+                        ast::StmtKind::Assign { name: variable, annotation: None, value: new(ast::ExprKind::Name("value".into())) }
+                    } else {
+                        ast::StmtKind::Return(Some(new(ast::ExprKind::Name(variable))))
+                    }
+                }
+                None => ast::StmtKind::Return(self.constant_attribute(key, name, pos)?),
+            }
+        } else {
+            let value = match (&key, &callable, name) {
+                (Some(key), ..) => self.constant_attribute(key, name, pos)?,
+                (None, CallableKey::Class(class), _) => {
+                    Some(new(ast::ExprKind::Attribute { object: Box::new(new(ast::ExprKind::Name(class.clone()))), name: name.into() }))
+                }
+                (None, _, "__name__") => Some(new(ast::ExprKind::Str(self.callables[id].info.name.clone()))),
+                (None, CallableKey::Method { class, name: method }, "__qualname__") => Some(new(ast::ExprKind::Str(format!("{class}.{method}")))),
+                (None, CallableKey::Builtin(function), "__qualname__") => Some(new(ast::ExprKind::Str(function.clone()))),
+                (None, CallableKey::Builtin(_), "__module__") => Some(new(ast::ExprKind::Str("builtins".into()))),
+                _ => return err(pos, format!("'{name}' of '{}' is not supported yet", self.callables[id].info.name)),
+            };
+            ast::StmtKind::Return(value)
+        };
+        let param = |name| ast::Param { name, kind: ParamKind::Plain, annotation: None, default: None };
+        let def = ast::FunctionDef {
+            name: name.into(),
+            params: params.into_iter().map(param).collect(),
+            body: vec![ast::Stmt { kind: body, pos }],
+            is_async: false,
+            decorators: Vec::new(),
+        };
+        let mut source = Source::new(Box::leak(Box::new(def)), pos)?;
+        source.locals.retain(|name| !name.starts_with("attribute "));
+        (source.captures, source.parent) = (captures, around);
+        self.functions.insert(wrapper.clone(), source);
+        Ok((wrapper, parent, types))
+    }
+
+    /// The name of a type, and its value, for a function value that is one.
+    pub(super) fn class_by_id(&mut self, cx: &Context, id: usize, pos: Pos) -> Result<Option<(String, Expr)>> {
+        match self.callables[id].key.clone() {
+            CallableKey::Class(name) => {
+                let class = self.classes.iter().find(|class| class.lookup == name).expect("the class exists").info;
+                Ok(Some((name, self.class_value(cx, class, pos)?)))
+            }
+            CallableKey::Builtin(name) if BUILTIN_TYPES.contains(&name.as_str()) => Ok(Some((name, self.value(id, Vec::new(), pos)))),
+            _ => Ok(None),
+        }
     }
 
     /// Calls each function that `callee` can be. With `member`, these are
@@ -515,7 +811,7 @@ impl<'a> Analyzer<'a> {
         &mut self,
         cx: &Context,
         callee: Expr,
-        member: Option<(&str, bool)>,
+        member: Option<Member>,
         mut given: Given,
         pos: Pos,
     ) -> Result<Expr> {
@@ -531,14 +827,39 @@ impl<'a> Analyzer<'a> {
             if self.strict && !self.is_live(info.id) {
                 continue;
             }
+            if let Some(Member::Get(name) | Member::Set(name)) = member {
+                let set = matches!(member, Some(Member::Set(_)));
+                let (wrapper, parent, carried) = self.attribute_function(info.id, name, set, pos)?;
+                let mut types: Vec<Type> = given.values.iter().map(|value| value.ty).collect();
+                if let Some(ty) = types.first_mut().filter(|ty| ty.has_unknown()) {
+                    // Uses of the attribute show what is in an empty list.
+                    *ty = self.learn_attribute(info.id, name, *ty);
+                }
+                types.extend(carried);
+                let Some(function) = self.specialize_in(&wrapper, parent, types, None, pos)? else { continue };
+                for (i, value) in given.values.iter_mut().enumerate() {
+                    let ty = self.instances[function].args[i];
+                    self.refine(cx, value, ty);
+                }
+                let ret = self.instances[function].ret;
+                let Some(merged) = ty.mix(ret) else {
+                    return err(pos, format!("the attribute '{name}' of these functions is {ty} and {ret}"));
+                };
+                (ty, returns) = (merged, true);
+                targets.push((vec![info.id], Target { function, passed: (0..given.values.len()).map(Passed::Arg).collect() }));
+                continue;
+            }
             let key = match (self.callables[info.id].key.clone(), member) {
-                (CallableKey::Class(class), Some((name, true))) => CallableKey::Method { class, name: name.into() },
-                (CallableKey::Class(class), Some((name, false))) => CallableKey::Variable { class, name: name.into() },
+                (CallableKey::Class(class), Some(Member::Of(name, true))) => CallableKey::Method { class, name: name.into() },
+                (CallableKey::Class(class), Some(Member::Of(name, false))) => CallableKey::Variable { class, name: name.into() },
                 (key, _) => key,
             };
             let target = match key {
                 CallableKey::Source { key, parent } => {
-                    let mut passed = self.match_arguments(cx, &key, &mut given, 0, pos)?;
+                    let outer = std::mem::replace(&mut self.callee_parent, parent);
+                    let passed = self.match_arguments(cx, &key, &mut given, 0, pos);
+                    self.callee_parent = outer;
+                    let mut passed = passed?;
                     let captures = self.functions[&key].captures.clone();
                     for passed in &mut passed {
                         if let (Passed::Captured(i, ty), Some(parent)) = (passed, parent) {
