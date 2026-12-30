@@ -39,7 +39,7 @@ pub fn plain(text: &str) -> String {
     let mut parts = text.split(MODULE_MARK);
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {
-        let is_module = |c: char| c.is_alphanumeric() || c == '_' || c == '/';
+        let is_module = |c: char| c.is_alphanumeric() || c == '_' || c == '/' || c == crate::copies::COPY_MARK;
         out.push_str(part.trim_start_matches(is_module));
     }
     out
@@ -55,9 +55,9 @@ pub fn qualified(name: &str) -> String {
 pub fn with_module(name: &str) -> String {
     let Some((outer, rest)) = name.split_once(MODULE_MARK) else { return name.into() };
     let (module, inner) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
-    match module {
+    match crate::copies::without_place(module) {
         "__main__" => format!("{outer}{inner}"),
-        _ => format!("{}{MODULE_MARK}{outer}{inner}", module.replace('/', ".")),
+        module => format!("{}{MODULE_MARK}{outer}{inner}", module.replace('/', ".")),
     }
 }
 

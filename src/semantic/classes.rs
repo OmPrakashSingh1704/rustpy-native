@@ -13,6 +13,7 @@
 //! A class as a value is a function that creates objects, see `functions.rs`.
 //! That is also what `cls` is in a class method.
 
+use crate::copies;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -846,6 +847,18 @@ impl<'a> Analyzer<'a> {
             _ => None,
         };
         functions.0.iter().map(class).collect()
+    }
+
+    /// Notes that two values are compared, which can also be classes, as in
+    /// `type(x) is deque`.
+    pub(super) fn meet(&self, a: Type, b: Type) {
+        a.meet(b);
+        let (Some(a), Some(b)) = (self.classes_of(a.some()), self.classes_of(b.some())) else { return };
+        for (a, b) in a.iter().flat_map(|a| b.iter().map(move |b| (a, b))) {
+            if copies::are_copies(&a.0.name, &b.0.name) {
+                copies::meet(&a.0.name, &b.0.name);
+            }
+        }
     }
 
     /// A class defined in the body of this one, or of one it derives from.
@@ -1688,7 +1701,9 @@ impl<'a> Analyzer<'a> {
         if cx.instance == 0 && !cx.defined.contains(name) && self.classes[class.0.id].pos.line != 0 {
             return err(pos, format!("'{name}' is used before it is defined"));
         }
-        let given = self.given(cx, args, keywords)?;
+        let in_library = self.classes[class.0.id].pos.in_library();
+        let converted = if in_library { self.library_arguments(name, args) } else { None };
+        let given = self.given(cx, converted.as_deref().unwrap_or(args), keywords)?;
         let data = &mut self.classes[class.0.id];
         self.changed |= !data.created;
         data.created = true;
@@ -1903,6 +1918,15 @@ impl<'a> Analyzer<'a> {
                 otherwise = true;
                 continue;
             }
+            let name = &name[..];
+            if copies::is_copied(name) || name == "dict" {
+                let original = if name == "dict" { copies::DICT } else { name };
+                let copy = |class: &&ClassData| class.info.ancestors().any(|class| copies::original(&class.0.name) == Some(original));
+                classes.extend(self.classes.iter().filter(copy).map(|class| class.info.0.id));
+                if name != "dict" {
+                    continue;
+                }
+            }
             // Until its decorators are typed, the name of a class says nothing.
             if !self.strict && self.classes.iter().any(|class| class.def.name == *name) {
                 continue;
@@ -1919,6 +1943,11 @@ impl<'a> Analyzer<'a> {
                 any_object || names.iter().any(|name| is_builtin(ty, name) == Some(true))
             };
             return self.mixed_is_instance(cx, *object, classes.into_iter().collect(), is, pos);
+        }
+        if let Type::Class(class) = object.ty.some() {
+            if !self.family(class).iter().any(|class| classes.contains(&class.0.id)) {
+                classes.clear();
+            }
         }
         let kind = ExprKind::IsInstance { object, classes: classes.into_iter().collect(), otherwise };
         Ok(Expr { kind, ty: Type::Bool, pos })

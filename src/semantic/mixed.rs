@@ -620,7 +620,7 @@ impl<'a> Analyzer<'a> {
         };
         let split = self.split(cx.instance, vec![item, container], pos, &failure, &mut |s, mut values| {
             let container = values.pop().expect("there are two");
-            let container = if let Type::Tuple(_) = container.ty { s.tuple_to_list(container)? } else { container };
+            let container = if let Type::Tuple(_) = container.ty { s.tuple_to_list(cx, container)? } else { container };
             s.contains(cx, values.remove(0), container, negated, pos)
         })?;
         self.unsplit(cx, split)
@@ -672,7 +672,7 @@ impl<'a> Analyzer<'a> {
             let value = values.remove(0);
             let (method, ty) = match value.ty {
                 Type::List(_) => return Ok(value),
-                Type::Tuple(_) => return s.tuple_to_list(value),
+                Type::Tuple(_) => return s.tuple_to_list(cx, value),
                 Type::Dict(key, _) => (Method::DictKeys, key.list()),
                 Type::Set(item) => (Method::SetItems, item.list()),
                 Type::Str => (Method::StrChars, Type::Str.list()),

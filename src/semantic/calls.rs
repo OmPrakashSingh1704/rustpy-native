@@ -125,8 +125,10 @@ pub(super) fn known(condition: &Expr) -> Option<bool> {
             Type::Tuple(items) => Some(!items.is_empty()),
             _ => None,
         },
-        ExprKind::IsInstance { object, otherwise, .. } if is_loaded(object) => {
+        ExprKind::IsInstance { object, classes, otherwise } if is_loaded(object) => {
             match object.ty {
+                // None of the classes fit the type of the object.
+                Type::Class(_) if classes.is_empty() && !otherwise => Some(false),
                 Type::Class(_) | Type::Unknown => None,
                 Type::Optional(_) if *otherwise => None,
                 _ => Some(*otherwise),
@@ -275,7 +277,8 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 let pos = value.pos;
-                let mut options = self.expr(cx, value)?;
+                let options = self.expr(cx, value)?;
+                let mut options = self.dict_in(cx, options)?;
                 match options.ty {
                     Type::Unknown => return Ok(None),
                     Type::Dict(key, _) if key.suits(Type::Str) => {}

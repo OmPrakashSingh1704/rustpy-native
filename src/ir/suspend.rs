@@ -34,7 +34,9 @@ pub(super) fn split(mut function: Function, globals: &[Ty], ret: &dyn Fn(FuncId)
     let empty = Block { instructions: Vec::new(), terminator: Terminator::Unreachable };
     let first = std::mem::replace(&mut function.blocks[0], empty);
     function.blocks.push(first);
-    let mut resumed = vec![(start, live[0].clone())];
+    // Whatever else could be used from there has no value yet; a flag says so.
+    let params = (0..live[0].len()).map(|local| live[0][local] && local <= function.params).collect();
+    let mut resumed = vec![(start, params)];
     for i in 0..function.blocks.len() {
         let Terminator::Yield(next) = function.blocks[i].terminator else { continue };
         let needed = &live[next.0 as usize];

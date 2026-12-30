@@ -71,10 +71,22 @@ impl<'a> Analyzer<'a> {
         let description = match kind {
             FunctionKind::Plain => String::new(),
             FunctionKind::Async => format!("coroutine object {}", self.qualified(key)),
+            FunctionKind::Generator if self.functions[key].pos.in_library() && self.is_itertools(key) => {
+                // `_product_2` is a part of `product`.
+                let name = label(key);
+                let whole = name.trim_start_matches('_').trim_end_matches(|c: char| c == '_' || c.is_ascii_digit());
+                format!("itertools.{} object", if self.functions[key].parent.is_empty() { whole } else { name })
+            }
             FunctionKind::Generator if ADAPTERS.contains(&label(key)) => format!("{} object", label(key)),
             FunctionKind::Generator => format!("generator object {}", self.qualified(key)),
         };
         (kind, description)
+    }
+
+    fn is_itertools(&self, key: &str) -> bool {
+        let source = &self.functions[key];
+        let outer = if source.parent.is_empty() { key } else { &source.parent };
+        outer.split_once(MODULE_MARK).is_some_and(|(_, module)| module == "itertools")
     }
 
     /// The type of what `return` returns in an instance.

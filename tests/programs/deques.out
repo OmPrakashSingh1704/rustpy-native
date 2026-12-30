@@ -1,0 +1,25 @@
+deque([1, 2, 3]) 5 0 4 2 4 0 [1, 2, 3] True False
+deque([10, 9, 1, 2, 3, 7, 8]) 1 5 True False
+deque([7, 8, 10, 9, 1, 2, 3])
+deque([9, 1, 2, 3, 7, 8, 10])
+deque([10, 9, 1, 2, 3, 7, 8])
+deque([7, 8, 10, 9, 1, 2, 3])
+deque([3, 2, 1, 9, 10, 8, 7])
+deque([50, 1, 9, 10, 8, 7])
+deque([50, 1, 77, 9, 10, 8, 78, 7, 79])
+deque([50, 1, 9, 10, 8, 78, 7, 79]) True False True
+deque([2, 3, 4], maxlen=3) 3 None
+deque([9, 2, 3], maxlen=3) deque([2, 3, 5], maxlen=3) deque([9, 2, 3], maxlen=3) deque([1, 1, 1])
+pop from an empty deque
+pop from an empty deque
+deque index out of range
+deque already at its maximum size
+12345 is not in deque
+12345 is not in deque
+deque mutated during iteration
+292 79 [1, 7, 8] [50, 79, 7] [100, 2]
+0 a 1 ab 2 abb 3 abbb 
+deque(['a', 'b', 'c', 'd']) abcd
+deque([]) 0
+-125250
+['a', 'b', 'c', 'd']

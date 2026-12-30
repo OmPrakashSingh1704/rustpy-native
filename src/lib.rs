@@ -4,6 +4,7 @@
 //! [`codegen`] (object file) -> [`driver`] (linked with [`runtime`]).
 
 pub mod codegen;
+mod copies;
 pub mod driver;
 pub mod error;
 pub mod ir;

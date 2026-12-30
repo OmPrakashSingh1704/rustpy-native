@@ -27,6 +27,7 @@ export async function run(runtime, { module, data, table }, host) {
     },
     page_sleep: (milliseconds) => host.sleep(milliseconds),
     page_time: () => performance.timeOrigin + performance.now(),
+    page_zone: (seconds) => new Date(seconds * 1000).getTimezoneOffset() * -60,
     page_live: () => (host.collect ? 0 : 1),
   };
   const { exports: page } = await WebAssembly.instantiate(runtime, { env });

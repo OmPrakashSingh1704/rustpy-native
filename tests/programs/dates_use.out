@@ -1,0 +1,16 @@
+679369242
+[('a', 31), ('b', 151)]
+['Thu 30', 'Fri 31', 'Mon 03', 'Tue 04']
+33
+0:55:30 55.5 0:55:30|datetime.timedelta(seconds=3330) UTC 1
+[(datetime.date(2024, 1, 1), 2), (datetime.date(2024, 1, 2), 1)]
+None
+2024-01-01T00:00:00
+True 23:00:00 True True
+2024-02-01 00:00:00 2025-01-01 00:00:00 2024-01-01 00:00:00 UTC+23:59
+OverflowError Python int too large to convert to C int
+ZeroDivisionError integer division or modulo by zero
+ZeroDivisionError integer division or modulo by zero
+ValueError offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), not datetime.timedelta(days=2).
+ValueError hour must be in 0..23
+ValueError Invalid week: 53

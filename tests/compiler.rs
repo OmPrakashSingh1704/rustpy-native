@@ -73,7 +73,7 @@ macro_rules! programs {
         }
     )*};
 }
-programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, big_powers, big_everywhere, big_library, big_containers, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
+programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, big_powers, big_everywhere, big_library, big_containers, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers, itertools_module, deques, deques_mixed, counters, default_dicts, collections_use, lazy_arguments, dates, dates_use);
 
 /// Each program prints "start" and must then fail with the given message.
 macro_rules! runtime_errors {
@@ -589,6 +589,14 @@ fn import_errors() {
     assert_eq!(error.message, "import your own files at the top level of the program, not inside a function or block");
     let (_dir, mut sources) = folder(&[("main.py", "import main\n")]);
     assert_eq!(compile_files(&mut sources).err().unwrap().message, "'main' is the main file of this program, which cannot be imported");
+}
+
+#[test]
+fn collection_errors() {
+    let import = "from collections import deque, Counter\n";
+    assert_eq!(error(&format!("{import}print(deque([1]) < [2])\n")), "2:20 cannot compare deque with list[int]");
+    assert_eq!(error(&format!("{import}d = deque([1, 2])\nprint(d[0:1])\n")), "3:8 cannot slice deque");
+    assert_eq!(error("from collections import foo\n"), "1:25 'collections.foo' is not supported yet, or does not exist");
 }
 
 /// What `emit clif` and `emit asm` print, and the demo page shows.

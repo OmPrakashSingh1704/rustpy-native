@@ -510,6 +510,7 @@ natives! {
     "time_counter"() -> Float;
     "time_counter_ns"() -> Int;
     "time_sleep"(Float) -> Nothing;
+    "time_zone_offset"(Int) -> Int;
     "sys_argv"() -> Texts;
     "sys_platform"() -> Text;
     // (path, mode, encoding, what to do with errors, how to treat line ends)
