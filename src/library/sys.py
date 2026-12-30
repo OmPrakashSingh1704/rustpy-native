@@ -13,6 +13,8 @@ stderr = TextIOWrapper(2, "<stderr>", "w", "utf-8")
 
 
 def exit(status=None, /):
+    if status is None:
+        raise SystemExit
     raise SystemExit(status)
 
 

@@ -502,12 +502,7 @@ impl Parser<'_> {
             let (mut classes, mut name) = (None, None);
             if !self.at(&TokenKind::Colon) {
                 let wanted = self.expression()?;
-                let list = if let ExprKind::Tuple(items) = wanted.kind { items } else { vec![wanted] };
-                let class = |item: Expr| match item.dotted() {
-                    Some(name) => Ok((name, item.pos)),
-                    None => err(item.pos, "expected the name of an exception class"),
-                };
-                classes = Some(list.into_iter().map(class).collect::<Result<_>>()?);
+                classes = Some(if let ExprKind::Tuple(items) = wanted.kind { items } else { vec![wanted] });
                 if self.eat(&TokenKind::As) {
                     name = Some(self.identifier()?);
                 }

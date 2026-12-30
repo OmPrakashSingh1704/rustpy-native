@@ -452,6 +452,13 @@ pub(super) fn collect<'a>(
             if fields[builtin..].iter().any(|(known, classes)| known == name && classes.contains(&id)) {
                 continue;
             }
+            let is_a = |known: &str| {
+                let same = |c: &usize| raw[*c].pos.line == 0 && raw[*c].def.name.trim_start_matches('@') == known;
+                raw[id].order.iter().any(same)
+            };
+            if exceptions::is_builtin_attribute(name, is_a) {
+                continue;
+            }
             let is_property = |c: usize| raw[c].methods.get(name).is_some_and(|member| member.kind == Kind::Property);
             if (0..raw.len()).any(|c| groups[c] == groups[id] && is_property(c)) {
                 continue;
@@ -954,7 +961,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// The name of the class variable that objects of `class` see.
-    fn find_variable(&self, class: Class, name: &str) -> Option<String> {
+    pub(super) fn find_variable(&self, class: Class, name: &str) -> Option<String> {
         let owner = class.ancestors().find(|class| self.classes[class.0.id].variables.contains(name))?;
         Some(format!("{}.{name}", owner.0.name))
     }
@@ -1040,7 +1047,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Makes sure at run time that an object is not None.
-    fn not_none(&self, cx: &Context, object: Expr, name: &str) -> Expr {
+    pub(super) fn not_none(&self, cx: &Context, object: Expr, name: &str) -> Expr {
         if self.is_receiver(cx, &object) || matches!(object.kind, ExprKind::New { .. }) {
             return object;
         }
@@ -1201,6 +1208,11 @@ impl<'a> Analyzer<'a> {
             let value = self.class_value(choices[0].1, pos);
             return self.after(cx, object, value, pos);
         }
+        let mut given = Some(object);
+        if let Some(value) = self.exception_attribute(cx, &mut given, class, name, pos)? {
+            return Ok(value);
+        }
+        let object = given.expect("only taken for a result");
         let (object, class) = self.narrow(object, class, name)?;
         let field = class.field(name);
         let mut ty = Type::Unknown;
@@ -1305,6 +1317,9 @@ impl<'a> Analyzer<'a> {
         };
         if self.is_property(class, name) {
             return err(pos, format!("the property '{name}' can only be assigned on its own, as in 'object.{name} = value'"));
+        }
+        if let Some(field) = self.exception_target(class, name, ty, pos)? {
+            return Ok((self.not_none(cx, object, name), Some(field)));
         }
         let (object, class) = self.narrow(object, class, name)?;
         let Some(field) = class.field(name) else {
@@ -1612,7 +1627,7 @@ impl<'a> Analyzer<'a> {
             }
             if class.0.is_exception {
                 let given = self.given(cx, args, keywords)?;
-                return self.init_exception(class, receiver, given, pos);
+                return self.init_exception(cx, class, receiver, given, pos);
             }
             if args.is_empty() && keywords.is_empty() {
                 return Ok(Expr { kind: ExprKind::None, ty: Type::None, pos });
@@ -1682,7 +1697,7 @@ impl<'a> Analyzer<'a> {
         let object = self.not_none(cx, object, name);
         let key = match key {
             Some(key) => key,
-            None if class.0.is_exception => return self.init_exception(class, object, Some(given), pos).map(Some),
+            None if class.0.is_exception => return self.init_exception(cx, class, object, Some(given), pos).map(Some),
             None => OBJECT_INIT.to_string(),
         };
         let choice = Choice { key, first: First::Object(owner), classes: Vec::new() };
@@ -1710,11 +1725,8 @@ impl<'a> Analyzer<'a> {
         data.created = true;
         let ty = Type::Class(class);
         let Some(mut given) = given else {
-            return Ok(Expr { kind: ExprKind::New { class: class.0.id, init: None, args: Vec::new(), positional: 0 }, ty, pos });
+            return Ok(Expr { kind: ExprKind::New { class: class.0.id, init: None, args: Vec::new(), positional: 0, rest: None }, ty, pos });
         };
-        if class.0.is_exception {
-            self.known_arguments(&given, pos)?;
-        }
         let mut init = None;
         if let Some((owner, member)) = self.find_member(class, "__init__") {
             let key = member.key;
@@ -1735,8 +1747,9 @@ impl<'a> Analyzer<'a> {
         } else if !given.values.is_empty() {
             return err(pos, format!("'{name}' takes no arguments, because it has no __init__"));
         }
+        let rest = if class.0.is_exception { self.note_arguments(cx, class, &mut given, pos)? } else { None };
         let positional = given.positional.len();
-        Ok(Expr { kind: ExprKind::New { class: class.0.id, init, args: given.values, positional }, ty, pos })
+        Ok(Expr { kind: ExprKind::New { class: class.0.id, init, args: given.values, positional, rest }, ty, pos })
     }
 
     /// Types an arithmetic operator of which one operand is an object.

@@ -223,9 +223,7 @@ impl Template {
     }
 
     fn missing(&self, key: &str) -> ! {
-        let mut message = "KeyError: ".to_string();
-        str_repr(key, &mut message);
-        self.fail(&message)
+        missing_key(key, self.line)
     }
 
     /// Looks for a text, or for a number that is given as text.

@@ -142,6 +142,9 @@ impl<'a> Analyzer<'a> {
                 let [value] = args else { return err(pos, format!("{name}() takes exactly one argument, got {}", args.len())) };
                 let mut value = self.expr(cx, value)?;
                 self.item_value(cx, &mut set, &mut value)?;
+                if name == "remove" {
+                    self.can_miss(set.ty.item(), pos)?;
+                }
                 let method = match name {
                     "add" => Method::SetAdd,
                     "discard" => Method::SetDiscard,

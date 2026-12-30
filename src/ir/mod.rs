@@ -429,7 +429,7 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
         ExprKind::Require { object, .. } | ExprKind::IsInstance { object, .. } => reaches(object, var, reads),
         ExprKind::Is { left, right, .. } => reaches(left, var, reads) || reaches(right, var, reads),
         // Changes attributes, but only hidden ones.
-        ExprKind::InitException { object, args } => reaches(object, var, reads) || any(args),
+        ExprKind::InitException { object, args, .. } => reaches(object, var, reads) || any(args),
         ExprKind::Call { args, .. } | ExprKind::Invoke { args, .. } | ExprKind::New { args, .. } => matches!(var, VarRef::Global(_)) || any(args),
         // Other code runs meanwhile.
         ExprKind::Yield { value: e, .. } | ExprKind::Delegate(e) | ExprKind::Close(e) | ExprKind::Async { arg: e, .. } => {
@@ -493,6 +493,9 @@ fn circular(program: &typed::Program) -> Vec<bool> {
     }
     let of_class = |class: &typed::ClassLayout| {
         let mut out = Vec::new();
+        if class.info.0.is_exception {
+            program.raised.iter().for_each(|ty| collect(*ty, program, &mut out));
+        }
         let fields = class.info.0.fields.iter().filter(|(name, _)| !name.is_empty());
         fields.for_each(|(_, field)| collect(program.fields[*field].ty, program, &mut out));
         out
@@ -646,7 +649,10 @@ impl<'a> Lowering<'a> {
             let flags = self.int(!info.is_hashable as i64 + 2 * circular[number] as i64);
             self.runtime_void(&rt::CLASS_FLAGS, vec![id, flags]);
             for (name, field) in &info.fields {
-                let kind = self.int(if name.is_empty() { 0 } else { kind(program.fields[*field].ty) });
+                let ty = if name.is_empty() { Type::Int } else { program.fields[*field].ty };
+                // The runtime also wants to know what the items are.
+                let items = if name == "@args" { kind(ty.item()) << 8 } else { 0 };
+                let kind = self.int(kind(ty) | items);
                 self.runtime_void(&rt::CLASS_FIELD, vec![id, kind]);
             }
             if info.name == FILE || info.name == BINARY_FILE {
@@ -661,6 +667,7 @@ impl<'a> Lowering<'a> {
                 self.runtime_void(&rt::CLASS_HOOK, vec![id, index, address, owner]);
             }
         }
+        self.define_arguments();
         for (i, function) in program.values.iter().enumerate() {
             let (name, description) = (self.string(&plain(&function.info.name)), self.string(&plain(&function.info.description)));
             let id = self.function_class(i);
@@ -1530,7 +1537,7 @@ impl<'a> Lowering<'a> {
                 let target = *self.loops.last().unwrap();
                 self.jump_out(target, target.end);
             }
-            Stmt::Raise(value, pos) => self.raise(value.as_ref(), *pos),
+            Stmt::Raise { value, cause, pos } => self.raise(value.as_ref(), cause.as_ref(), *pos),
             Stmt::Try { body, handlers, else_body, finally_body } => {
                 self.try_statement(body, handlers, else_body, finally_body);
             }
@@ -2821,7 +2828,7 @@ impl<'a> Lowering<'a> {
                 self.call_line = expr.pos.line;
                 self.call(*function, args, expr.ty)
             }
-            ExprKind::New { class, init, args, positional } => {
+            ExprKind::New { class, init, args, positional, rest } => {
                 let values = self.exprs(args);
                 let class = self.int(*class as i64);
                 let object = self.runtime(&rt::OBJECT_NEW, vec![class]);
@@ -2829,7 +2836,11 @@ impl<'a> Lowering<'a> {
                 let class = exception_class(expr.ty);
                 if class.0.is_exception {
                     let given: Vec<Value> = values.iter().zip(args).map(|(value, arg)| (*value, arg.ty)).collect();
-                    self.init_exception(object, class, &given[..*positional], expr.pos);
+                    // As in Python, an OSError whose `__init__` is replaced does not
+                    // look at the arguments before that calls the builtin one.
+                    let waits = init.is_some() && class.ancestors().any(|class| class.0.name.trim_start_matches('@') == "OSError");
+                    let (first, rest) = if waits { (&given[..0], None) } else { (&given[..*positional], *rest) };
+                    self.init_exception(object, first, rest, expr.pos);
                     if init.is_none() {
                         for value in given {
                             self.unhold(value.0);
@@ -2852,11 +2863,11 @@ impl<'a> Lowering<'a> {
                 self.unhold(object);
                 object
             }
-            ExprKind::InitException { object, args } => {
-                let class = exception_class(object.ty);
+            ExprKind::InitException { object, args, rest } => {
                 let object = self.operand_before(object, &args.iter().collect::<Vec<_>>());
                 let values: Vec<Value> = self.exprs(args).into_iter().zip(args).map(|(v, arg)| (v, arg.ty)).collect();
-                self.init_exception(object.value.0, class, &values, expr.pos);
+                let given = &values[..values.len() - rest.is_some() as usize];
+                self.init_exception(object.value.0, given, *rest, expr.pos);
                 for value in values {
                     self.unhold(value.0);
                     self.release(value);

@@ -111,30 +111,6 @@ pub unsafe extern "C" fn py_catch_errors() {
     *CATCHING.0.get() = true;
 }
 
-/// Reports an error such as `KeyError: 'x'` without unwinding, for functions
-/// that compiled code calls directly. The result has no meaning.
-#[cold]
-fn raise<T>(line: i64, message: &str) -> T {
-    unsafe {
-        if !*CATCHING.0.get() {
-            fatal(&located(real_line(line), message));
-        }
-        let (name, text) = message.split_once(": ").unwrap_or((message, ""));
-        // A KeyError shows the key as `repr` does, and so does the message.
-        let args = if name == "KeyError" {
-            text.to_string()
-        } else {
-            let mut quoted = String::new();
-            str_repr(text, &mut quoted);
-            quoted
-        };
-        let exception = py_object_new(find_class(name) as i64);
-        py_exception_init(exception, new_str(text), new_str(&format!("({args})")));
-        py_raise(exception, line);
-        std::mem::zeroed()
-    }
-}
-
 /// Like [`raise`], for use below a [`guard`].
 #[cold]
 fn fail(line: i64, message: &str) -> ! {
@@ -200,105 +176,6 @@ fn located(line: i64, message: &str) -> String {
         Some((_, name)) => format!("{name}, line {line}: {message}"),
         None => format!("line {line}: {message}"),
     }
-}
-
-// Attributes of exceptions, see `hidden_fields` in the type analysis.
-const TEXT: usize = 0;
-const ARGS: usize = 1;
-const LINE: usize = 2;
-/// The attributes of what `__exit__` gets as the type of an exception.
-const TYPE_NAME: usize = 0;
-const TYPE_TEXT: usize = 1;
-
-/// What `str` gives for an exception or type. `None` for other objects.
-unsafe fn hidden_text(object: *mut PyObject) -> Option<*mut PyStr> {
-    if object.is_null() {
-        return None;
-    }
-    let place = class_data((*object).class).text?;
-    Some(*attributes(object).add(place) as *mut PyStr)
-}
-
-unsafe fn is_exception(object: *const PyObject) -> bool {
-    class_data((*object).class).text == Some(TEXT)
-}
-
-/// Finds a builtin class. If the program uses its name for something else, the
-/// name of the class starts with `@`.
-unsafe fn find_class(name: &str) -> usize {
-    let classes = &*CLASSES.0.get();
-    classes.iter().position(|class| class.name.trim_start_matches('@') == name).expect("the class exists")
-}
-
-/// Stores the text and the arguments of an exception. Takes ownership of them.
-#[no_mangle]
-pub unsafe extern "C" fn py_exception_init(exception: *mut PyObject, text: *const PyStr, args: *const PyStr) {
-    for (place, value) in [(TEXT, text), (ARGS, args)] {
-        let old = std::mem::replace(&mut *attributes(exception).add(place), value as u64);
-        py_release(old as *mut PyStr);
-    }
-}
-
-/// Makes an exception the pending one, and takes ownership of it.
-#[no_mangle]
-pub unsafe extern "C" fn py_raise(exception: *mut PyObject, line: i64) {
-    if exception.is_null() {
-        return raise(line, "TypeError: exceptions must derive from BaseException");
-    }
-    // An exception that is raised again keeps the first line.
-    let place = attributes(exception).add(LINE);
-    if *place == 0 {
-        *place = real_line(line) as u64;
-    }
-    if !*CATCHING.0.get() {
-        let code = report(exception);
-        close_files();
-        system::exit(code);
-    }
-    py_raised = exception;
-}
-
-/// Passes on the pending exception, so that there is none any more.
-#[no_mangle]
-pub unsafe extern "C" fn py_take_raised() -> *mut PyObject {
-    std::mem::replace(&mut *std::ptr::addr_of_mut!(py_raised), std::ptr::null_mut())
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn py_exception_matches(exception: *const PyObject, class: i64) -> u8 {
-    is_subclass((*exception).class, class as usize) as u8
-}
-
-/// Prints an exception that nothing caught, and returns the exit code.
-unsafe fn report(exception: *mut PyObject) -> i32 {
-    let message = catch(|| {
-        let shown = object_to_str(exception);
-        let message = text(shown).to_string();
-        py_release(shown as *mut PyStr);
-        message
-    });
-    let message = message.unwrap_or_else(|_| {
-        py_object_release(py_take_raised());
-        "<exception str() failed>".to_string()
-    });
-    flush();
-    if is_subclass((*exception).class, find_class("SystemExit")) {
-        let args = text(*attributes(exception).add(ARGS) as *const PyStr);
-        return match args {
-            "()" | "(None)" => 0,
-            _ => args[1..args.len() - 1].parse::<i64>().map_or_else(
-                |_| {
-                    system::print_error(&format!("{message}\n"));
-                    1
-                },
-                |code| code as i32,
-            ),
-        };
-    }
-    let separator = if message.is_empty() { "" } else { ": " };
-    let line = *attributes(exception).add(LINE) as i64;
-    system::print_error(&format!("{}\n", located(line, &format!("{}{separator}{message}", qualified_name(exception)))));
-    1
 }
 
 /// The type of an exception, as an object of the class `class`.
@@ -1459,7 +1336,7 @@ unsafe fn retain_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64>
 unsafe fn release_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64>) {
     let values = values.into_iter();
     match kind & 255 {
-        KIND_STR | KIND_BYTES | KIND_COMPLEX => values.for_each(|value| py_release(*value as *mut PyStr)),
+        KIND_STR | KIND_BYTES | KIND_COMPLEX | KIND_SHOWN => values.for_each(|value| py_release(*value as *mut PyStr)),
         KIND_BIG => values.for_each(|value| py_big_release(*value)),
         KIND_LIST => values.for_each(|value| py_list_release(*value as *mut PyList)),
         KIND_DICT | KIND_ITEMS | KIND_KEYS | KIND_VALUES => {
@@ -1596,6 +1473,7 @@ unsafe fn value_repr(kind: i64, value: u64, out: &mut String) {
         KIND_FLOAT => out.push_str(&float_repr(f64::from_bits(value))),
         KIND_BOOL => out.push_str(bool_repr(value as u8)),
         KIND_STR => str_repr(text(value as *const PyStr), out),
+        KIND_SHOWN => out.push_str(text(value as *const PyStr)),
         KIND_BYTES => bytes_repr(raw(value as *const PyStr), out),
         KIND_BIG => big_repr(value, out),
         KIND_COMPLEX => out.push_str(&complex_repr(complex(value as *const PyStr))),
@@ -2496,8 +2374,7 @@ struct ClassData {
     is_hashable: bool,
     /// Whether objects can refer to themselves through others.
     is_tracked: bool,
-    /// For exceptions and types, the attribute with the text that `str` gives.
-    text: Option<usize>,
+    special: Special,
     /// The kinds of the attributes.
     fields: Vec<i64>,
     /// Methods that the runtime calls, with the classes that a second operand must have.
@@ -2526,12 +2403,7 @@ unsafe fn class_data(id: usize) -> &'static ClassData {
 #[no_mangle]
 pub unsafe extern "C" fn py_class_define(id: i64, name: *const PyStr) {
     let name = text(name);
-    let hidden = match name {
-        // If the program has the builtin exceptions, this is the first class.
-        "BaseException" | "@BaseException" if id == 0 => Some(TEXT),
-        "@type" => Some(TYPE_TEXT),
-        _ => None,
-    };
+    let special = special_name(id, name);
     let class = ClassData {
         name: name.to_string(),
         function: None,
@@ -2539,7 +2411,7 @@ pub unsafe extern "C" fn py_class_define(id: i64, name: *const PyStr) {
         bases: Vec::new(),
         is_hashable: true,
         is_tracked: false,
-        text: hidden,
+        special,
         fields: Vec::new(),
         hooks: [None; 10],
     };
@@ -2548,10 +2420,13 @@ pub unsafe extern "C" fn py_class_define(id: i64, name: *const PyStr) {
 
 #[no_mangle]
 pub unsafe extern "C" fn py_class_base(id: i64, base: i64) {
-    let hidden = class_data(base as usize).text;
+    let special = class_data(base as usize).special;
     let class = &mut (&mut *CLASSES.0.get())[id as usize];
     class.bases.push(base as usize);
-    class.text = class.text.or(hidden);
+    // The base classes of an OSError come after it.
+    if matches!(class.special, Special::No | Special::Plain) && special != Special::No {
+        class.special = special;
+    }
 }
 
 /// Adds 1 if objects cannot be dict keys, and 2 if they can refer to each other
@@ -2888,11 +2763,8 @@ unsafe fn object_to_repr(object: *mut PyObject) -> *const PyStr {
         return new_str(&function_repr(object, description));
     }
     call_to_str(object, HOOK_REPR).unwrap_or_else(|| {
-        if let Some(hidden) = hidden_text(object) {
-            // An exception, or else a type.
-            let args = if is_exception(object) { *attributes(object).add(ARGS) as *const PyStr } else { hidden };
-            let name = if is_exception(object) { class_name(object) } else { "" };
-            return new_str(&format!("{name}{}", text(args)));
+        if special(object) != Special::No {
+            return new_str(&exception_repr(object));
         }
         new_str(&format!("<{} object at 0x{:016X}>", full_name(object, 0), object as usize))
     })
@@ -2904,12 +2776,11 @@ pub unsafe extern "C" fn py_object_to_str(object: *mut PyObject) -> *const PyStr
 }
 
 unsafe fn object_to_str(object: *mut PyObject) -> *const PyStr {
-    call_to_str(object, HOOK_STR).unwrap_or_else(|| match hidden_text(object) {
-        Some(text) => {
-            py_retain(text);
-            text
+    call_to_str(object, HOOK_STR).unwrap_or_else(|| {
+        if special(object) != Special::No {
+            return new_str(&exception_text(object));
         }
-        None => object_to_repr(object),
+        object_to_repr(object)
     })
 }
 
@@ -3448,12 +3319,6 @@ pub unsafe extern "C" fn py_dict_release(this: *mut PyDict) {
         (*this).table = Vec::new();
         LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
-}
-
-unsafe fn key_error(kind: i64, key: u64, line: i64) -> ! {
-    let mut message = "KeyError: ".to_string();
-    value_repr(kind, key, &mut message);
-    fail(line, &message)
 }
 
 /// The address of the value for a key that must exist.
@@ -4849,10 +4714,9 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
                 let is_str = mapping.kind & 255 == KIND_STR;
                 let found = if is_str { PyDict::find(mapping, hash_key(KIND_STR, key as u64), key as u64) } else { None };
                 let Some(index) = found else {
-                    let mut message = "KeyError: ".to_string();
-                    str_repr(text(key), &mut message);
+                    let name = text(key).to_string();
                     py_release(key as *mut PyStr);
-                    fail(line, &message);
+                    missing_key(&name, line);
                 };
                 py_release(key as *mut PyStr);
                 named = Some(resolve(mapping.value_kind(), mapping.entries[index].value));
@@ -5415,8 +5279,10 @@ unsafe fn resume(this: *mut PyGenerator) -> bool {
     (*this).running = 1;
     // The body can drop the last reference to its own generator.
     (*this).refs += 1;
+    let depth = enter_blocks(this);
     // If there is not enough stack to begin, the state does not change.
     let more = ((*this).resume)(this) != 0;
+    leave_blocks(this, depth);
     (*this).running = 0;
     py_generator_release(this);
     more
@@ -5439,6 +5305,9 @@ unsafe fn enter_generator(this: *mut PyGenerator, line: i64) -> bool {
 /// Reports the end of a generator to code that needs another value.
 unsafe fn stop_iteration(this: *mut PyGenerator, line: i64) {
     if py_raised.is_null() {
+        if (*this).state == FINISHED && std::mem::take(&mut (*this).has_value) != 0 {
+            return raise_stop((*this).result_kind, (*this).value, line);
+        }
         drop_values(this);
         raise::<()>(line, "StopIteration");
     }

@@ -794,7 +794,8 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 self.expr(e)?;
                 let is_builtin = |name: &str| name != "exit" && name != "quit" || !self.is_defined(name);
                 let called = matches!(&e.kind, ExprKind::Call { function, .. } if is_builtin(function));
-                if let (Some(args), true) = (exit_arguments(e), called) {
+                if let (Some(mut args), true) = (exit_arguments(e), called) {
+                    args.retain(|arg| !matches!(arg.kind, ExprKind::None));
                     // So that the compiler knows that nothing follows.
                     let kind = ExprKind::Call { function: "SystemExit".into(), args, keywords: Vec::new() };
                     self.loader.builtins.insert("SystemExit".into());
@@ -868,9 +869,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             StmtKind::Try { body, handlers, else_body, finally_body } => {
                 self.block(body)?;
                 for handler in handlers {
-                    for (class, pos) in handler.classes.iter_mut().flatten() {
-                        self.dotted(class, *pos)?;
-                    }
+                    handler.classes.iter_mut().flatten().try_for_each(|class| self.expr(class))?;
                     // The name only exists inside the handler.
                     self.scopes.push(handler.name.iter().map(|name| (name.clone(), Local::Variable)).collect());
                     let done = self.block(&mut handler.body);

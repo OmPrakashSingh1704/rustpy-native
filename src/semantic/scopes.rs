@@ -270,6 +270,7 @@ impl<'a> Scanner<'a, '_> {
         if let ast::StmtKind::Try { body, handlers, else_body, finally_body } = &stmt.kind {
             body.iter().try_for_each(|stmt| self.statement(stmt))?;
             for handler in handlers {
+                handler.classes.iter().flatten().try_for_each(|class| self.expr(class))?;
                 let outer = self.frames.last().unwrap().scopes.len();
                 if let Some(name) = &handler.name {
                     let hidden = exceptions::hidden_name(name, handler.pos);

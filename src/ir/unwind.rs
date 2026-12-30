@@ -13,6 +13,7 @@
 //! that leads through it.
 
 use super::*;
+use std::collections::HashSet;
 
 /// Where errors go.
 #[derive(Clone, Copy)]
@@ -54,8 +55,25 @@ pub(super) struct Unwinding<'a> {
     held: Vec<Value>,
     /// The exceptions that enclosing `except` blocks handle.
     handling: Vec<LocalId>,
+    /// All variables with exceptions that the runtime knows to be handled.
+    tracked: HashSet<LocalId>,
     /// The blocks made so far, by what they release and where they go.
     cleanups: HashMap<Cleanup, BlockId>,
+}
+
+/// Whether the runtime can make a value of the type `from` look like one of the
+/// type `to`. It can only convert the items of a tuple, not what is in them.
+fn fits_argument(from: Type, to: Type) -> bool {
+    let is_container = |ty: Type| ty.is_tuple() || matches!(ty, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_));
+    let item = |from: Type, to: Type| {
+        let all = to.members();
+        from.members().into_iter().all(|ty| !is_container(ty) || all.contains(&ty))
+    };
+    match (from, to) {
+        (Type::Tuple(from), Type::Tuple(to)) => from.iter().zip(to).all(|(from, to)| item(*from, *to)),
+        (from, Type::Row(to)) if from.is_tuple() => from.tuple_types(1).into_iter().all(|from| item(from, *to)),
+        _ => !is_container(from) || from == to,
+    }
 }
 
 impl<'a> Lowering<'a> {
@@ -118,13 +136,20 @@ impl<'a> Lowering<'a> {
             self.release(value);
         }
         if let Some((local, ty)) = last_owned {
-            let value = self.load(local);
-            self.release((value, ty));
+            self.release_owned(local, ty);
         }
         self.terminate(Terminator::Jump(next));
         self.current = current;
         self.unwinding.cleanups.insert(key, block);
         block
+    }
+
+    fn release_owned(&mut self, local: LocalId, ty: Type) {
+        if self.unwinding.tracked.contains(&local) {
+            self.runtime_void(&rt::HANDLED, vec![]);
+        }
+        let value = self.load(local);
+        self.release((value, ty));
     }
 
     /// Follows everything that can fail.
@@ -161,10 +186,7 @@ impl<'a> Lowering<'a> {
         let saved_handling = self.unwinding.handling.clone();
         while self.unwinding.scopes.len() > scopes && !self.terminated() {
             match self.unwinding.scopes.pop().expect("there are more than `scopes`") {
-                Scope::Owned(local, ty) => {
-                    let value = self.load(local);
-                    self.release((value, ty));
-                }
+                Scope::Owned(local, ty) => self.release_owned(local, ty),
                 Scope::Finally { body, frames, handling } => {
                     self.unwinding.frames.truncate(frames);
                     self.unwinding.handling.truncate(handling);
@@ -219,31 +241,51 @@ impl<'a> Lowering<'a> {
 
     // ---- Statements ----
 
-    pub(super) fn raise(&mut self, value: Option<&Expr>, pos: Pos) {
-        let exception = match value {
-            Some(value) => self.expr(value),
-            None => {
-                let handled = *self.unwinding.handling.last().expect("checked by the type analysis");
+    pub(super) fn raise(&mut self, value: Option<&Expr>, cause: Option<&Expr>, pos: Pos) {
+        let exception = match (value, self.unwinding.handling.last().copied()) {
+            (Some(value), _) => {
+                let exception = self.expr(value);
+                if let Some(cause) = cause {
+                    self.hold((exception, value.ty));
+                    let cause = self.expr(cause);
+                    self.unhold(exception);
+                    self.runtime_void(&rt::EXCEPTION_CAUSE, vec![exception, cause]);
+                }
+                exception
+            }
+            (None, Some(handled)) => {
                 let exception = self.load(handled);
                 self.runtime_void(&rt::OBJECT_RETAIN, vec![exception]);
                 exception
             }
+            (None, None) => {
+                let line = self.int(pos.line as i64);
+                self.runtime_void(&rt::RAISE_AGAIN, vec![line]);
+                return self.failed();
+            }
         };
-        self.raise_owned(exception, pos);
-    }
-
-    fn raise_owned(&mut self, exception: Reg, pos: Pos) {
         let line = self.int(pos.line as i64);
         self.runtime_void(&rt::RAISE, vec![exception, line]);
         self.failed();
     }
 
-    /// Starts to handle the pending exception. A scope owns it from here on.
+    /// Takes the pending exception. A scope owns it from here on.
     fn take_raised(&mut self) -> LocalId {
         let exception = self.runtime(&rt::TAKE_RAISED, vec![]);
         let local = self.new_local(Ty::Ptr);
         self.store(local, exception);
         self.unwinding.scopes.push(Scope::Owned(local, self.exception_type()));
+        local
+    }
+
+    /// The same, where the program can see that the exception is being handled.
+    fn handle_raised(&mut self) -> LocalId {
+        let local = self.take_raised();
+        if self.program.tracks_handling {
+            let exception = self.load(local);
+            self.runtime_void(&rt::HANDLE, vec![exception]);
+            self.unwinding.tracked.insert(local);
+        }
         local
     }
 
@@ -256,8 +298,7 @@ impl<'a> Lowering<'a> {
     fn handled(&mut self, exception: LocalId, end: BlockId) {
         self.unwinding.scopes.pop();
         if !self.terminated() {
-            let value = self.load(exception);
-            self.release((value, self.exception_type()));
+            self.release_owned(exception, self.exception_type());
             self.terminate(Terminator::Jump(end));
         }
     }
@@ -266,8 +307,12 @@ impl<'a> Lowering<'a> {
     fn pass_on(&mut self, exception: LocalId) {
         self.unwinding.scopes.pop();
         if !self.terminated() {
-            let value = self.load(exception);
-            self.raise_owned(value, Pos::default());
+            let (value, line) = (self.load(exception), self.int(0));
+            self.runtime_void(&rt::RAISE, vec![value, line]);
+            if self.unwinding.tracked.contains(&exception) {
+                self.runtime_void(&rt::HANDLED, vec![]);
+            }
+            self.failed();
         }
     }
 
@@ -298,7 +343,7 @@ impl<'a> Lowering<'a> {
         self.terminate(Terminator::Jump(end));
 
         self.current = failed;
-        let exception = self.take_raised();
+        let exception = self.handle_raised();
         self.block(finally_body);
         self.pass_on(exception);
         self.current = end;
@@ -316,7 +361,7 @@ impl<'a> Lowering<'a> {
         self.terminate(Terminator::Jump(end));
 
         self.current = failed;
-        let exception = self.take_raised();
+        let exception = self.handle_raised();
         for handler in handlers {
             let next = self.new_block();
             if let Some(classes) = &handler.classes {
@@ -328,7 +373,15 @@ impl<'a> Lowering<'a> {
                     self.branch(matches, found, other);
                     self.current = other;
                 }
-                self.terminate(Terminator::Jump(next));
+                if let Some((var, test)) = &handler.test {
+                    self.assign_exception(*var, exception);
+                    let matches = self.expr(test);
+                    let nothing = self.none(self.exception_type());
+                    self.replace(*var, (nothing, self.exception_type()));
+                    self.branch(matches, found, next);
+                } else {
+                    self.terminate(Terminator::Jump(next));
+                }
                 self.current = found;
             }
             let scopes = self.unwinding.scopes.len();
@@ -397,7 +450,7 @@ impl<'a> Lowering<'a> {
         }
 
         self.current = failed;
-        let exception = self.take_raised();
+        let exception = self.handle_raised();
         self.assign_exception(error, exception);
         let value = self.load(exception);
         let is_type = |class: &typed::ClassLayout| class.info.0.name == "@type";
@@ -417,48 +470,74 @@ impl<'a> Lowering<'a> {
         self.current = end;
     }
 
-    /// Evaluates the arguments for the constructor of a builtin exception, and
-    /// stores what the exception must know of them. The arguments are held.
-    pub(super) fn init_exception(&mut self, object: Reg, class: typed::Class, args: &[Value], pos: Pos) {
-        // As in Python, str() of a KeyError shows the key like repr().
-        let is_key_error = class.ancestors().any(|class| class.0.name.trim_start_matches('@') == "KeyError");
-        let text = match args {
-            [] => self.string(""),
-            [arg] => {
-                let builtin = if is_key_error { Builtin::Repr } else { Builtin::Str };
-                self.owned_text(builtin, *arg, pos)
-            }
-            _ => self.arguments_text(args, pos),
+    /// Stores the arguments of a builtin exception, which are held. Those in the
+    /// list `rest` follow.
+    pub(super) fn init_exception(&mut self, object: Reg, args: &[Value], rest: Option<VarRef>, pos: Pos) {
+        self.at = pos;
+        let field = |(name, field): &(String, usize)| (name == "@args").then_some(*field);
+        let field = self.program.classes[0].info.0.fields.iter().find_map(field).expect("all exceptions have it");
+        // Unknown if the program does not read them.
+        let whole = self.program.fields[field].ty.item();
+        let mut items = Vec::new();
+        for (value, ty) in args.iter().copied() {
+            self.retain((value, ty));
+            items.push(if whole == Type::Unknown { (value, ty) } else { (self.convert((value, ty), whole), whole) });
+        }
+        let mut tuple = if items.is_empty() && rest.is_none() {
+            self.define(|dst| Instruction::ConstNull { dst })
+        } else {
+            self.tuple(items)
         };
-        self.hold((text, Type::Str));
-        let args = self.arguments_text(args, pos);
-        self.unhold(text);
-        self.runtime_void(&rt::EXCEPTION_INIT, vec![object, text, args]);
+        if let Some(rest) = rest {
+            let (first, list, ty) = (tuple, self.read(rest), self.variable_type(rest));
+            let last = self.runtime(&rt::LIST_TO_TUPLE, vec![list]);
+            let item = if whole != Type::Unknown {
+                whole
+            } else {
+                args.iter().fold(ty.item(), |all, (_, ty)| all.mix(*ty).unwrap_or(all))
+            };
+            let (kind, line) = (self.int(kind(item)), self.int(pos.line as i64));
+            tuple = self.runtime(&rt::TUPLE_CONCAT, vec![first, last, kind, line]);
+            self.runtime_void(&rt::TUPLE_RELEASE, vec![first]);
+            self.runtime_void(&rt::TUPLE_RELEASE, vec![last]);
+        }
+        self.runtime_void(&rt::EXCEPTION_INIT, vec![object, tuple]);
     }
 
-    /// Like [`Self::builtin`], for a value that can be a string already.
-    fn owned_text(&mut self, builtin: Builtin, value: Value, pos: Pos) -> Reg {
-        if (builtin, value.1) == (Builtin::Str, Type::Str) {
-            self.retain(value);
-            return value.0;
+    /// Tells the runtime which of the arguments that it makes fit the type of
+    /// `args`.
+    pub(super) fn define_arguments(&mut self) {
+        let fields = self.program.classes.first().and_then(|class| class.info.field("@args"));
+        let Some(whole) = fields.map(|field| self.program.fields[field.id].ty.item()) else { return };
+        if self.program.origins.iter().any(Option::is_some) {
+            for member in whole.members() {
+                let (len, kinds) = match member {
+                    Type::Tuple(items) => (items.len() as i64, items.iter().map(|ty| kind(*ty) as u8 as char).collect()),
+                    Type::Row(item) => (-1, (kind(*item) as u8 as char).to_string()),
+                    _ => continue,
+                };
+                let (len, kinds) = (self.int(len), self.string(&kinds));
+                self.runtime_void(&rt::EXCEPTION_TUPLE, vec![len, kinds]);
+            }
         }
-        self.builtin(builtin, value, pos)
-    }
-
-    /// The arguments in parentheses, as `repr` shows them.
-    fn arguments_text(&mut self, args: &[Value], pos: Pos) -> Reg {
-        let size = self.int(16);
-        let mut buffer = self.runtime(&rt::STR_BUFFER, vec![size]);
-        for (i, arg) in args.iter().enumerate() {
-            let before = self.string(if i == 0 { "(" } else { ", " });
-            buffer = self.runtime(&rt::STR_APPEND, vec![buffer, before]);
-            self.hold((buffer, Type::Str));
-            let part = self.owned_text(Builtin::Repr, *arg, pos);
-            self.unhold(buffer);
-            buffer = self.runtime(&rt::STR_APPEND, vec![buffer, part]);
-            self.release((part, Type::Str));
+        for (origin, types) in self.program.origins.iter().enumerate() {
+            let Some(types) = types else { continue };
+            let mut kinds = 0i64;
+            for member in whole.members() {
+                let same = |ty: &Type| ty.members().into_iter().filter(|ty| ty.is_like(member)).all(|ty| fits_argument(ty, member));
+                kinds |= match member {
+                    // A small one can be put there as a machine number.
+                    Type::Big => 1 << kind(Type::Big) | 1 << kind(Type::Int),
+                    // The contents must look as expected.
+                    _ if !types.iter().all(same) => 0,
+                    member => 1 << kind(member),
+                };
+            }
+            if whole.can_be_none() {
+                kinds |= 1 << kind(Type::None);
+            }
+            let (origin, kinds) = (self.int(origin as i64), self.int(kinds));
+            self.runtime_void(&rt::EXCEPTION_KINDS, vec![origin, kinds]);
         }
-        let after = self.string(if args.is_empty() { "()" } else { ")" });
-        self.runtime(&rt::STR_APPEND, vec![buffer, after])
     }
 }

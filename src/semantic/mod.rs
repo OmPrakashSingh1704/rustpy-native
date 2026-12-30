@@ -120,6 +120,7 @@ fn analyze_types(module: &ast::Module) -> Result<Analysis> {
         callables: Vec::new(),
         live: Vec::new(),
         has_asyncio: exceptions::any_statement(&module.body, &|stmt| matches!(stmt.kind, ast::StmtKind::ImportAsyncio)),
+        exceptions: exceptions::Known::default(),
     };
     for settled in [false, true] {
         (analyzer.settled, analyzer.changed) = (settled, true);
@@ -172,7 +173,17 @@ fn analyze_types(module: &ast::Module) -> Result<Analysis> {
         .collect::<Vec<Function>>();
     // Closing a generator raises an exception in it.
     let catches = exceptions::catches(module) || functions.iter().any(|f| f.kind != FunctionKind::Plain);
-    let program = Program { functions, globals: analyzer.globals, classes, values, fields: analyzer.fields, catches };
+    let program = Program {
+        functions,
+        globals: analyzer.globals,
+        classes,
+        values,
+        fields: analyzer.fields,
+        catches,
+        tracks_handling: analyzer.exceptions.tracked && catches,
+        raised: analyzer.exceptions.raised.into_iter().flat_map(|(_, types)| types).collect(),
+        origins: analyzer.exceptions.origins,
+    };
     Ok(Analysis { program, warnings })
 }
 
@@ -397,6 +408,7 @@ struct Analyzer<'a> {
     live: Vec<bool>,
     /// Whether the program imports `asyncio`.
     has_asyncio: bool,
+    exceptions: exceptions::Known,
 }
 
 /// The variables certainly assigned at a program point; `None` if the point is
@@ -1019,6 +1031,9 @@ impl<'a> Analyzer<'a> {
                 let value = given;
                 let mut value = self.expr(cx, value)?;
                 self.declare(cx, annotation.as_ref(), &mut value);
+                if name == "errno" {
+                    self.whole(&mut value);
+                }
                 if let Some(variable) = self.class_variable(cx, object, name)? {
                     return Ok(Some(Stmt::Assign { var: self.assign_value(cx, &variable, &mut value, pos)?, value }));
                 }
@@ -1456,6 +1471,7 @@ impl<'a> Analyzer<'a> {
     fn key(&mut self, cx: &mut Context, dict: &mut Expr, key: &ast::Expr) -> Result<Expr> {
         let key = self.expr(cx, key)?;
         self.key_type(cx, dict, key.ty, key.pos)?;
+        self.can_miss(dict.ty.key(), key.pos)?;
         Ok(key)
     }
 

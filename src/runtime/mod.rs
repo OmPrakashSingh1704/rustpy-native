@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("system.rs"));
 
 #[derive(Debug, PartialEq)]
 pub struct RuntimeFn {
@@ -346,9 +346,19 @@ runtime! {
     DICT_ADD_REST = "py_dict_add_rest"(Ptr, Ptr, Ptr);
     // Must come first in programs that can catch errors.
     CATCH_ERRORS = "py_catch_errors"();
-    // These two take ownership: of the texts for `str` and of the arguments,
-    // and of an exception, which becomes the pending one.
-    EXCEPTION_INIT = "py_exception_init"(Ptr, Ptr, Ptr);
+    // Takes ownership of the tuple of arguments, or null if there are none.
+    EXCEPTION_INIT = "py_exception_init"(Ptr, Ptr) or error;
+    // Which kinds of arguments from one origin fit the type of `args`.
+    EXCEPTION_KINDS = "py_exception_kinds"(I64, I64);
+    // The kinds of the items of tuples among them.
+    EXCEPTION_TUPLE = "py_exception_tuple"(I64, Ptr);
+    // Takes ownership of the second exception, the cause of the first.
+    EXCEPTION_CAUSE = "py_exception_cause"(Ptr, Ptr);
+    // Around the blocks that handle an exception, for programs that need it.
+    HANDLE = "py_handle"(Ptr);
+    HANDLED = "py_handled"();
+    RAISE_AGAIN = "py_raise_again"(I64);
+    // Takes ownership of an exception, which becomes the pending one.
     RAISE = "py_raise"(Ptr, I64);
     // Passes on the pending exception.
     TAKE_RAISED = "py_take_raised"() -> Ptr;

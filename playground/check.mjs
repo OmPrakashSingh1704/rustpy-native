@@ -53,7 +53,7 @@ for (const { name, source } of examples) {
 }
 
 // These need files or input, or the last digits of the system's math library.
-const LEFT_OUT = ["arithmetic", "bytes", "files", "generator_modules", "math_module", "system_module"];
+const LEFT_OUT = ["arithmetic", "bytes", "exception_files", "files", "generator_modules", "math_module", "system_module"];
 const tests = new URL("../tests/programs/", import.meta.url);
 const names = readdirSync(tests).filter((name) => name.endsWith(".py")).map((name) => name.slice(0, -3));
 const chosen = names.filter((name) => !LEFT_OUT.includes(name));

@@ -819,6 +819,13 @@ pub struct Program {
     pub fields: Vec<FieldInfo>,
     /// Whether errors can be caught, so that compiled code must check for them.
     pub catches: bool,
+    /// Whether the runtime must know which exceptions are being handled.
+    pub tracks_handling: bool,
+    /// The types of what exceptions are created with.
+    pub raised: Vec<Type>,
+    /// The types of arguments that the runtime makes, by `Origin` in the runtime,
+    /// if the program reads them.
+    pub origins: [Option<Vec<Type>>; 3],
 }
 
 /// What the runtime must know about a class.
@@ -952,8 +959,9 @@ pub enum Stmt {
     Return(Option<Expr>),
     Break,
     Continue,
-    /// Raises an exception, or without one, the one being handled again.
-    Raise(Option<Expr>, Pos),
+    /// Raises an exception with its cause, or without one, the one being handled
+    /// again.
+    Raise { value: Option<Expr>, cause: Option<Expr>, pos: Pos },
     Try { body: Vec<Stmt>, handlers: Vec<Handler>, else_body: Vec<Stmt>, finally_body: Vec<Stmt> },
     /// After `enter`, `exit` is evaluated however the body ends. If that is by
     /// an exception, `error` holds it and `kind` its type; the exception goes on
@@ -966,6 +974,9 @@ pub enum Stmt {
 pub struct Handler {
     /// What it handles, including subclasses; `None` for everything.
     pub classes: Option<Vec<usize>>,
+    /// Another way to find out whether it handles an exception, which is in the
+    /// variable meanwhile.
+    pub test: Option<(VarRef, Expr)>,
     pub var: Option<VarRef>,
     pub body: Vec<Stmt>,
 }
@@ -1102,10 +1113,11 @@ pub enum ExprKind {
     /// Assigns a hidden variable for the time that `body` is evaluated.
     Let { var: VarRef, value: Box<Expr>, body: Box<Expr> },
     /// Creates an object, and calls the function `init` for it. The first
-    /// `positional` arguments have no names.
-    New { class: usize, init: Option<(usize, Vec<Passed>)>, args: Vec<Expr>, positional: usize },
+    /// `positional` arguments have no names. For an exception, a list can follow
+    /// that is unpacked. It is in the variable then.
+    New { class: usize, init: Option<(usize, Vec<Passed>)>, args: Vec<Expr>, positional: usize, rest: Option<VarRef> },
     /// The constructor of the builtin exceptions, for an existing object.
-    InitException { object: Box<Expr>, args: Vec<Expr> },
+    InitException { object: Box<Expr>, args: Vec<Expr>, rest: Option<VarRef> },
     /// Calls a method of the argument with index `object`, whose class selects
     /// the target.
     Invoke { name: String, targets: Vec<(Vec<usize>, Target)>, complete: bool, args: Vec<Expr>, object: usize },

@@ -54,6 +54,15 @@ impl Given {
         self.unpacked.as_ref().is_some_and(|from| matches!(from.ty, Type::List(_)))
     }
 
+    /// The variable with the list of positional arguments, if there is one.
+    pub fn list_variable(&self) -> Option<(VarRef, Type)> {
+        let from = self.unpacked.as_ref().filter(|_| self.unpacks_list())?;
+        let ExprKind::Store { var, .. } = &self.values[self.positional.len()].kind else {
+            unreachable!("lists are stored right after the other arguments")
+        };
+        Some((*var, from.ty))
+    }
+
     /// Adds the object of a method as the first argument. Of the object and the
     /// other values, in that order, the one at `first` is evaluated first.
     pub fn with_object(mut self, object: Expr, first: usize) -> Given {

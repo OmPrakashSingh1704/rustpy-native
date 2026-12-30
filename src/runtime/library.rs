@@ -440,7 +440,10 @@ pub extern "C" fn py_time_counter(line: i64) -> f64 {
 /// By how many seconds local time is ahead of UTC, at a time in seconds since 1970.
 #[no_mangle]
 pub extern "C" fn py_time_zone_offset(seconds: i64, line: i64) -> i64 {
-    system::zone_offset(seconds).unwrap_or_else(|| raise(line, "OSError: [Errno 22] Invalid argument"))
+    system::zone_offset(seconds).unwrap_or_else(|| {
+        INVALID_ARGUMENT.raise(line);
+        0
+    })
 }
 
 #[no_mangle]
@@ -567,16 +570,19 @@ fn error_class(error: &std::io::Error) -> (&'static str, i32, &'static str) {
     }
 }
 
+const INVALID_ARGUMENT: SystemError = SystemError { class: "OSError", number: 22, windows: None, reason: "Invalid argument", files: &[] };
+
 /// Fails with an error of the system, for functions of `os`.
-fn fail_system(error: std::io::Error, path: &str, line: i64) -> ! {
-    let (class, _, _) = error_class(&error);
+fn fail_system(error: std::io::Error, files: &[&str], line: i64) -> ! {
+    let (class, number, _) = error_class(&error);
     let text = error.to_string();
     let text = text.split(" (os error").next().unwrap_or_default().trim_end_matches('.');
-    let kind = if cfg!(windows) { "WinError" } else { "Errno" };
-    match error.raw_os_error() {
-        Some(code) => fail(line, &format!("{class}: [{kind} {code}] {text}: {path}")),
-        None => fail(line, &format!("{class}: {text}: {path}")),
-    }
+    let code = error.raw_os_error().map(i64::from);
+    let (number, windows) = match code {
+        Some(code) if cfg!(windows) => (if number == 0 { 22 } else { number as i64 }, Some(code)),
+        code => (code.unwrap_or(number as i64), None),
+    };
+    SystemError { class, number, windows, reason: text, files }.fail(line)
 }
 
 fn quoted(text: &str) -> String {
@@ -651,7 +657,7 @@ impl OpenFile {
             let (class, code, text) = error_class(&error);
             match code {
                 0 => fail(line, &format!("OSError: {error}")),
-                _ => fail(line, &format!("{class}: [Errno {code}] {text}")),
+                _ => SystemError { class, number: code as i64, windows: None, reason: text, files: &[] }.fail(line),
             }
         })
     }
@@ -798,8 +804,8 @@ pub unsafe extern "C" fn py_file_open(
         let raw = raw.unwrap_or_else(|error| {
             let (class, code, reason) = error_class(&error);
             match code {
-                0 => fail_system(error, &quoted(path), line),
-                _ => fail(line, &format!("{class}: [Errno {code}] {reason}: {}", quoted(path))),
+                0 => fail_system(error, &[path], line),
+                _ => SystemError { class, number: code as i64, windows: None, reason, files: &[path] }.fail(line),
             }
         });
         let mut file = OpenFile {
@@ -978,7 +984,7 @@ pub extern "C" fn py_file_seek(number: i64, offset: i64, from: i64, line: i64) -
                 let base = if from == 1 { file.position(line) } else { file.move_to(std::io::SeekFrom::End(0), line) };
                 match base.checked_add_signed(offset) {
                     Some(place) => std::io::SeekFrom::Start(place),
-                    None => fail(line, "OSError: [Errno 22] Invalid argument"),
+                    None => INVALID_ARGUMENT.fail(line),
                 }
             }
             (1, _) => fail(line, "OSError: can't do nonzero cur-relative seeks"),
@@ -1038,7 +1044,7 @@ pub unsafe extern "C" fn py_os_is(path: *const PyStr, question: i64, _line: i64)
 pub unsafe extern "C" fn py_os_size(path: *const PyStr, line: i64) -> i64 {
     guard(|| match std::fs::metadata(text(path)) {
         Ok(found) => found.len() as i64,
-        Err(error) => fail_system(error, &quoted(text(path)), line),
+        Err(error) => fail_system(error, &[text(path)], line),
     })
 }
 
@@ -1051,7 +1057,7 @@ pub unsafe extern "C" fn py_os_change(path: *const PyStr, action: i64, line: i64
             1 => std::fs::create_dir(path),
             _ => std::fs::remove_dir(path),
         };
-        done.unwrap_or_else(|error| fail_system(error, &quoted(path), line))
+        done.unwrap_or_else(|error| fail_system(error, &[path], line))
     })
 }
 
@@ -1059,7 +1065,7 @@ pub unsafe extern "C" fn py_os_change(path: *const PyStr, action: i64, line: i64
 pub unsafe extern "C" fn py_os_rename(from: *const PyStr, to: *const PyStr, replace: u8, line: i64) {
     guard(|| {
         let (from, to) = (text(from), text(to));
-        let paths = format!("{} -> {}", quoted(from), quoted(to));
+        let paths = [from, to];
         if cfg!(windows) && replace == 0 && std::fs::symlink_metadata(to).is_ok() && std::fs::symlink_metadata(from).is_ok() {
             // ERROR_ALREADY_EXISTS
             fail_system(std::io::Error::from_raw_os_error(183), &paths, line);
@@ -1076,7 +1082,7 @@ pub unsafe extern "C" fn py_os_list(path: *const PyStr, line: i64) -> *mut PyLis
             .and_then(|all| all.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned())).collect());
         match names {
             Ok(names) => str_list(names.iter().map(String::as_str)),
-            Err(error) => fail_system(error, &quoted(path), line),
+            Err(error) => fail_system(error, &[path], line),
         }
     })
 }
@@ -1085,7 +1091,7 @@ pub unsafe extern "C" fn py_os_list(path: *const PyStr, line: i64) -> *mut PyLis
 pub extern "C" fn py_os_folder(line: i64) -> *const PyStr {
     guard(|| match std::env::current_dir() {
         Ok(path) => new_str(&path.to_string_lossy()),
-        Err(error) => fail_system(error, "'.'", line),
+        Err(error) => fail_system(error, &["."], line),
     })
 }
 

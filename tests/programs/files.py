@@ -135,3 +135,14 @@ print(os.path.basename("a/b/c.txt"), os.path.dirname("a/b/c.txt"), os.path.split
 print(os.path.splitext("dir.d/file.tar.gz"), os.path.splitext(".bashrc"), os.path.splitext("dir.d/file"), os.path.splitext("..a.b"))
 print(os.path.isabs("a"), os.path.join("a", "/b"), os.path.join("a/", "b"), os.path.join("", "b"))
 print(os.getenv("RUSTPY SURELY NOT SET", "default"), os.getcwd() != "", len(sys.argv))
+
+# The attributes of the errors
+try:
+    open("missing file.txt")
+except OSError as e:
+    print(e.errno, e.strerror, e.filename, e.filename2, e.args, type(e).__name__)
+    print(repr(e))
+try:
+    os.rename("missing file.txt", "other.txt")
+except OSError as e:
+    print(e.errno, e.filename, e.filename2, e.args[0])

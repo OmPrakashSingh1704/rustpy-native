@@ -1,0 +1,9 @@
+StopIteration({'r': [1]}) {'r': [1]}
+AppError('b', 1, 2) ('b', 1, 2) 7
+KeyError(2.5) 2.5
+KeyError(3.5) 3.5
+KeyError((3, 4)) (3, 4) [KeyError((3, 4))]
+HTTPError(404, 'x') 404 x
+SystemExit(3) 3
+SystemExit(4) 4
+SystemExit('text') text

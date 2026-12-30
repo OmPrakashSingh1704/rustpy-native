@@ -30,12 +30,20 @@ const CLASSES: &[(&str, Option<&str>)] = &[
     ("NameError", Some("Exception")),
     ("UnboundLocalError", Some("NameError")),
     ("OSError", Some("Exception")),
+    ("BlockingIOError", Some("OSError")),
+    ("ChildProcessError", Some("OSError")),
     ("ConnectionError", Some("OSError")),
+    ("BrokenPipeError", Some("ConnectionError")),
+    ("ConnectionAbortedError", Some("ConnectionError")),
+    ("ConnectionRefusedError", Some("ConnectionError")),
+    ("ConnectionResetError", Some("ConnectionError")),
     ("FileExistsError", Some("OSError")),
     ("FileNotFoundError", Some("OSError")),
+    ("InterruptedError", Some("OSError")),
     ("IsADirectoryError", Some("OSError")),
     ("NotADirectoryError", Some("OSError")),
     ("PermissionError", Some("OSError")),
+    ("ProcessLookupError", Some("OSError")),
     ("TimeoutError", Some("OSError")),
     ("RuntimeError", Some("Exception")),
     ("NotImplementedError", Some("RuntimeError")),
@@ -55,13 +63,64 @@ const TYPE_CLASS: &str = "@type";
 /// the runtime expects.
 pub(super) fn hidden_fields(name: &str) -> &'static [(&'static str, Type)] {
     match name.trim_start_matches('@') {
-        // What `str` gives, the arguments as `repr` shows them, and the line
-        // where the exception was raised, or 0.
-        "BaseException" => &[("@text", Type::Str), ("@args", Type::Str), ("@line", Type::Int)],
+        // The arguments, the line where the exception was raised, or 0, and what
+        // `__cause__` and `__context__` give. The types of the last two are only
+        // set in programs that use them. The items of the first one have a type
+        // if the program reads them.
+        "BaseException" => {
+            &[("@args", Type::Row(&Type::Unknown)), ("@line", Type::Int), ("@cause", Type::Unknown), ("@context", Type::Unknown)]
+        }
+        "OSError" => &[
+            ("@errno", Type::Optional(&Type::Int)),
+            ("@strerror", Type::Optional(&Type::Str)),
+            ("@filename", Type::Optional(&Type::Str)),
+            ("@filename2", Type::Optional(&Type::Str)),
+            ("@winerror", Type::Optional(&Type::Int)),
+        ],
         "type" => &[("__name__", Type::Str), ("@text", Type::Str)],
         _ => &[],
     }
 }
+
+/// The class that has a builtin attribute, and the name of the hidden one that
+/// holds it. If that is empty, the first argument is the value.
+fn builtin_attribute(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "args" => ("BaseException", "@args"),
+        "__cause__" => ("BaseException", "@cause"),
+        "__context__" => ("BaseException", "@context"),
+        "errno" => ("OSError", "@errno"),
+        "strerror" => ("OSError", "@strerror"),
+        "filename" => ("OSError", "@filename"),
+        "filename2" => ("OSError", "@filename2"),
+        "winerror" if cfg!(windows) => ("OSError", "@winerror"),
+        "value" => ("StopIteration", ""),
+        "code" => ("SystemExit", ""),
+        _ => return None,
+    })
+}
+
+/// Whether assigning the attribute to an object of a class that derives from
+/// builtin ones with these names changes a builtin attribute.
+pub(super) fn is_builtin_attribute(name: &str, is_a: impl Fn(&str) -> bool) -> bool {
+    builtin_attribute(name).is_some_and(|(class, hidden)| !hidden.is_empty() && is_a(class))
+}
+
+/// What the program is known to do with exceptions.
+#[derive(Default)]
+pub(super) struct Known {
+    /// Whether something must know which exceptions are being handled.
+    pub tracked: bool,
+    /// The classes of all exceptions that it creates, with their arguments.
+    pub raised: Vec<(usize, Vec<Type>)>,
+    /// If it reads arguments that the runtime makes, their types: keys that are
+    /// missing, what generators return, and parts of an OSError.
+    pub origins: [Option<Vec<Type>>; 3],
+}
+
+const KEY: usize = 0;
+const RESULT: usize = 1;
+const SYSTEM: usize = 2;
 
 /// The variable for `as name` of an `except` block at `pos`.
 pub(super) fn hidden_name(name: &str, pos: Pos) -> String {
@@ -174,33 +233,270 @@ impl Analyzer<'_> {
         class.expect("programs that need exceptions have the builtin classes").info
     }
 
-    /// Exceptions show their arguments, so the number of them must be known.
-    pub(super) fn known_arguments(&self, given: &Given, pos: Pos) -> Result<()> {
-        if given.unpacks_list() {
-            return err(pos, "cannot unpack a list into the arguments of an exception; unpack a tuple, or write them out");
+    /// Checks the arguments that the constructor of a builtin exception gets.
+    pub(super) fn exception_arguments(&self, class: Class, given: &Given, pos: Pos) -> Result<()> {
+        if !given.named.is_empty() || (given.unpacked.is_some() && !given.unpacks_list()) {
+            return err(pos, format!("'{}' takes no arguments with names", class.0.name));
+        }
+        if !class.is_a(self.builtin_class("OSError")) || !(2..=5).contains(&given.values.len()) {
+            return Ok(());
+        }
+        for (i, value) in given.values.iter().enumerate().take(given.positional.len()) {
+            let (allowed, wanted) = match i {
+                0 | 3 => (Type::Big, "an int"),
+                _ => (Type::Str, "a string"),
+            };
+            let fits = |ty: &Type| ty.is_like(allowed) || (*ty == Type::Bool && allowed == Type::Big);
+            if value.ty != Type::Unknown && value.ty != Type::None && !value.ty.members().iter().any(fits) {
+                return err(value.pos, format!("argument {} of an OSError must be {wanted} here, not {}", i + 1, value.ty));
+            }
         }
         Ok(())
     }
 
-    /// Checks the arguments that the constructor of a builtin exception gets.
-    pub(super) fn exception_arguments(&self, class: Class, given: &Given, pos: Pos) -> Result<()> {
-        self.known_arguments(given, pos)?;
-        if !given.named.is_empty() || given.unpacked.is_some() {
-            return err(pos, format!("'{}' takes no arguments with names", class.0.name));
+    /// Notes what an exception is created with. Returns the variable with the
+    /// list of further arguments, if there is one.
+    pub(super) fn note_arguments(&mut self, cx: &Context, class: Class, given: &mut Given, pos: Pos) -> Result<Option<VarRef>> {
+        let count = given.positional.len();
+        let mut types: Vec<Type> = given.values[..count].iter().map(|value| value.ty).collect();
+        let list = given.list_variable();
+        types.extend(list.map(|(_, ty)| ty.item()));
+        for ty in &types {
+            self.learn_argument(*ty, pos)?;
         }
-        if given.values.len() > 1 && class.is_a(self.builtin_class("OSError")) {
-            return err(pos, "an OSError with several arguments is not supported yet");
+        let known = (class.0.id, types);
+        if !self.exceptions.raised.contains(&known) {
+            self.exceptions.raised.push(known);
+            self.changed = true;
+        }
+        let whole = self.argument_type();
+        if whole != Type::Unknown {
+            for value in &mut given.values[..count] {
+                self.refine(cx, value, whole);
+            }
+            if let Some((var, ty)) = list {
+                let wanted = ty.item().shaped(whole).list();
+                let variable = self.variable(cx, var);
+                let merged = variable.ty.merge(wanted).unwrap_or(variable.ty);
+                let changed = merged != variable.ty;
+                variable.ty = merged;
+                self.changed |= changed;
+            }
+        }
+        Ok(list.map(|(var, _)| var))
+    }
+
+    fn arguments_field(&self) -> usize {
+        self.builtin_class("BaseException").field("@args").expect("all exceptions have it").id
+    }
+
+    /// The type of the items of `args`, which is the same for all exceptions.
+    /// Unknown if the program does not read them.
+    fn argument_type(&self) -> Type {
+        self.fields[self.arguments_field()].ty.item()
+    }
+
+    fn learn_argument(&mut self, ty: Type, pos: Pos) -> Result<()> {
+        let known = self.argument_type();
+        if known == Type::Unknown || ty == Type::Unknown {
+            return Ok(());
+        }
+        let Some(merged) = known.mix(ty) else {
+            return err(pos, format!("the arguments of exceptions cannot be both {known} and {ty} if the program reads them"));
+        };
+        self.changed |= merged != known;
+        let field = self.arguments_field();
+        self.fields[field].ty = merged.row();
+        Ok(())
+    }
+
+    /// Notes that a KeyError can have a key of this type.
+    pub(super) fn can_miss(&mut self, key: Type, pos: Pos) -> Result<()> {
+        self.made_by_runtime(KEY, key, pos)
+    }
+
+    fn made_by_runtime(&mut self, origin: usize, ty: Type, pos: Pos) -> Result<()> {
+        let Some(types) = &mut self.exceptions.origins[origin] else { return Ok(()) };
+        if !types.contains(&ty) {
+            types.push(ty);
+        }
+        self.learn_argument(ty, pos)
+    }
+
+    /// Notes that the program reads the arguments of exceptions of a class.
+    fn read_arguments(&mut self, class: Class, pos: Pos) -> Result<()> {
+        if self.argument_type() == Type::Unknown {
+            let field = self.arguments_field();
+            // Most errors have a text.
+            self.fields[field].ty = Type::Str.row();
+            self.changed = true;
+        }
+        for (origin, name) in [(KEY, "KeyError"), (RESULT, "StopIteration"), (SYSTEM, "OSError")] {
+            let made = self.builtin_class(name);
+            if (made.is_a(class) || class.is_a(made)) && self.exceptions.origins[origin].is_none() {
+                self.exceptions.origins[origin] = Some(Vec::new());
+                self.changed = true;
+            }
+        }
+        if self.exceptions.origins[SYSTEM].is_some() {
+            self.made_by_runtime(SYSTEM, Type::Int, pos)?;
+        }
+        if self.exceptions.origins[RESULT].is_some() {
+            // Results can have got wider types since the last time.
+            self.exceptions.origins[RESULT] = Some(Vec::new());
+            for instance in 0..self.instances.len() {
+                let Type::Iterator(steps) = self.instances[instance].ret else { continue };
+                if self.function_kind(instance) != FunctionKind::Generator || steps.result == Type::Unknown {
+                    continue;
+                }
+                self.made_by_runtime(RESULT, steps.result, pos)?;
+                let shaped = steps.result.shaped(self.argument_type());
+                if let Some(result) = steps.result.merge(shaped) {
+                    self.learn_result(instance, Type::iterator(Type::Unknown, Type::Unknown, result));
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Types `object.name` for the attributes that builtin exceptions have.
+    /// `None` if it is something else.
+    pub(super) fn exception_attribute(
+        &mut self,
+        cx: &mut Context,
+        object: &mut Option<Expr>,
+        class: Class,
+        name: &str,
+        pos: Pos,
+    ) -> Result<Option<Expr>> {
+        let Some((owner, hidden)) = builtin_attribute(name).filter(|_| class.0.is_exception) else { return Ok(None) };
+        let owner = self.builtin_class(owner);
+        let own = |s: &Self, class: Class| {
+            class.field(name).is_some() || s.find_variable(class, name).is_some() || s.find_method(class, name).is_some()
+        };
+        if !(class.is_a(owner) || owner.is_a(class)) || self.family(class).into_iter().any(|class| own(self, class)) {
+            return Ok(None);
+        }
+        let mut object = object.take().expect("given");
+        if class.is_a(owner) {
+            object = self.not_none(cx, object, name);
+        } else {
+            let classes = Some(self.family(owner).iter().map(|class| class.0.id).collect());
+            let kind = ExprKind::Require { object: Box::new(object), name: name.to_string(), classes };
+            object = Expr { kind, ty: Type::Class(owner), pos };
+        }
+        let class = if class.is_a(owner) { class } else { owner };
+        match hidden {
+            "" | "@args" => self.read_arguments(class, pos)?,
+            "@cause" | "@context" => {
+                self.exceptions.tracked |= hidden == "@context";
+                let field = class.field(hidden).expect("all exceptions have it");
+                self.assign_field(field.id, name, Type::Class(self.builtin_class("BaseException")), pos)?;
+            }
+            _ => {}
+        }
+        let field = class.field(if hidden.is_empty() { "@args" } else { hidden }).expect("the class has it");
+        let ty = self.fields[field.id].ty;
+        let kind = ExprKind::Attribute { object: Box::new(object), name: name.to_string(), field: Some(field), defaults: Vec::new() };
+        let value = Expr { kind, ty, pos };
+        if hidden.is_empty() { self.first_argument(cx, value, class, pos).map(Some) } else { Ok(Some(value)) }
+    }
+
+    /// The first argument of an exception, or None if it has none.
+    fn first_argument(&mut self, cx: &mut Context, mut args: Expr, class: Class, pos: Pos) -> Result<Expr> {
+        // What it can be is known better than for all arguments.
+        let mut possible = Type::None;
+        let mut types = Vec::new();
+        let mut several = false;
+        for (id, given) in &self.exceptions.raised {
+            if self.classes[*id].info.is_a(class) {
+                types.extend(given.first());
+                several |= given.len() > 1;
+            }
+        }
+        if class.is_a(self.builtin_class("StopIteration")) {
+            types.extend(self.exceptions.origins[RESULT].iter().flatten());
+        }
+        if several {
+            return err(pos, format!("this is not supported if a {} is created with several arguments; use 'args'", class.0.name));
+        }
+        for ty in types {
+            possible = possible.mix(ty).unwrap_or(possible);
+        }
+        let name = format!("arguments@{}:{}", pos.line, pos.col);
+        let whole = args.ty.item();
+        let var = self.assign_value(cx, &name, &mut args, pos)?;
+        let load = |s: &mut Self, cx: &mut Context| s.load(cx, &name, pos).map(Box::new);
+        let zero = Expr { kind: ExprKind::Int(0), ty: Type::Int, pos };
+        let kind = ExprKind::Method { method: Method::TupleIndex, object: load(self, cx)?, args: vec![zero] };
+        let mut first = Expr { kind, ty: whole, pos };
+        let left: Vec<Type> =
+            whole.members().into_iter().filter(|ty| possible.members().iter().any(|other| other.is_like(*ty))).collect();
+        let ty = if left.is_empty() { Type::None } else { Type::one_of(left).or_none() };
+        if ty == Type::None {
+            // Nothing says what else it could be.
+            let ty = if self.strict { Type::None } else { Type::Unknown };
+            first = Expr { kind: ExprKind::None, ty, pos };
+        } else if whole.is_mixed() && ty != whole {
+            let to = if whole.can_be_none() { ty } else { Type::one_of(ty.members()) };
+            let message = Some("TypeError: this argument of the exception cannot be {} here".to_string());
+            first = Expr { kind: ExprKind::Cast { value: Box::new(first), message }, ty: to, pos };
+        }
+        let ty = if first.ty == Type::Unknown { Type::Unknown } else { ty };
+        let condition = Expr { kind: ExprKind::Truthy(load(self, cx)?), ty: Type::Bool, pos };
+        let none = Expr { kind: ExprKind::None, ty: Type::None, pos };
+        let kind = ExprKind::Conditional { condition: Box::new(condition), then_value: Box::new(first), else_value: Box::new(none) };
+        let body = Box::new(Expr { kind, ty, pos });
+        Ok(Expr { kind: ExprKind::Let { var, value: Box::new(args), body }, ty, pos })
+    }
+
+    /// Finds the attribute for `object.name = value` if it is a builtin one.
+    pub(super) fn exception_target(&mut self, class: Class, name: &str, ty: Type, pos: Pos) -> Result<Option<Field>> {
+        let is_a = |name: &str| class.is_a(self.builtin_class(name));
+        if !class.0.is_exception || !is_builtin_attribute(name, is_a) || class.field(name).is_some() {
+            return Ok(None);
+        }
+        let (_, hidden) = builtin_attribute(name).expect("checked above");
+        let field = class.field(hidden).expect("the class has it");
+        match hidden {
+            "@args" => {
+                if !ty.is_tuple() && ty != Type::Unknown {
+                    return err(pos, format!("the attribute 'args' must be a tuple here, not {ty}"));
+                }
+                self.read_arguments(class, pos)?;
+                self.assign_field(field.id, name, ty, pos)?;
+            }
+            "@cause" | "@context" => {
+                if !self.is_cause(ty) {
+                    return err(pos, format!("the attribute '{name}' must be an exception or None, not {ty}"));
+                }
+                self.assign_field(field.id, name, Type::Class(self.builtin_class("BaseException")), pos)?;
+            }
+            _ => {
+                let known = self.fields[field.id].ty;
+                if ty != Type::Unknown && known.mix(ty) != Some(known) {
+                    return err(pos, format!("cannot assign {ty} to the attribute '{name}', which is {known}"));
+                }
+            }
+        }
+        Ok(Some(field))
+    }
+
+    fn is_cause(&self, ty: Type) -> bool {
+        match ty {
+            Type::Class(class) => class.0.is_exception,
+            ty => matches!(ty, Type::None | Type::Unknown),
+        }
     }
 
     /// Types a call of the builtin constructor for an existing object.
-    pub(super) fn init_exception(&self, class: Class, object: Expr, given: Option<Given>, pos: Pos) -> Result<Expr> {
-        let Some(given) = given else {
+    pub(super) fn init_exception(&mut self, cx: &Context, class: Class, object: Expr, given: Option<Given>, pos: Pos) -> Result<Expr> {
+        let Some(mut given) = given else {
             return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
         };
         self.exception_arguments(class, &given, pos)?;
-        let kind = ExprKind::InitException { object: Box::new(object), args: given.values };
+        let rest = self.note_arguments(cx, class, &mut given, pos)?;
+        let kind = ExprKind::InitException { object: Box::new(object), args: given.values, rest };
         Ok(Expr { kind, ty: Type::None, pos })
     }
 
@@ -212,35 +508,45 @@ impl Analyzer<'_> {
         pos: Pos,
     ) -> Result<Stmt> {
         let Some(value) = value else {
-            if cx.handlers == 0 {
+            if cx.handlers == 0 && cx.instance == 0 {
                 return err(pos, "'raise' without an exception can only be used in an 'except' block");
             }
+            // The function can be called from such a block.
+            self.exceptions.tracked |= cx.handlers == 0;
             cx.flow = None;
-            return Ok(Stmt::Raise(None, pos));
+            return Ok(Stmt::Raise { value: None, cause: None, pos });
         };
-        let class = self.class_ref(cx, value);
-        let mut value = match class {
-            Some(class) => self.construct(cx, class, &[], &[], value.pos)?,
-            None => self.expr(cx, value)?,
-        };
-        self.soften(&mut value);
+        let value = self.raised_object(cx, value)?;
         match value.ty {
             Type::Class(class) if class.0.is_exception => {}
             Type::Unknown => {}
             ty => return err(value.pos, format!("only exceptions can be raised, not {ty}")),
         }
-        match cause.map(|cause| (&cause.kind, cause)) {
-            None | Some((ast::ExprKind::None, _)) => {}
-            // Tracebacks would show the cause, but there are none.
-            Some((ast::ExprKind::Name(name), cause)) => {
-                if self.class_named(cx, name).is_none() {
-                    self.load(cx, name, cause.pos)?;
-                }
+        let cause = cause.map(|cause| self.raised_object(cx, cause)).transpose()?;
+        if let Some(cause) = &cause {
+            if !self.is_cause(cause.ty) {
+                return err(cause.pos, format!("only an exception or None can follow 'from', not {}", cause.ty));
             }
-            Some((_, cause)) => return err(cause.pos, "only a name or None can follow 'from'"),
+            if let Type::Class(_) = cause.ty {
+                let base = self.builtin_class("BaseException");
+                let field = base.field("@cause").expect("all exceptions have it");
+                self.assign_field(field.id, "__cause__", Type::Class(base), cause.pos)?;
+            }
         }
         cx.flow = None;
-        Ok(Stmt::Raise(Some(value), pos))
+        // A cause that is always None changes nothing.
+        let cause = cause.filter(|cause| cause.ty != Type::None);
+        Ok(Stmt::Raise { value: Some(value), cause, pos })
+    }
+
+    /// An exception, which can be given as its class.
+    fn raised_object(&mut self, cx: &mut Context, value: &ast::Expr) -> Result<Expr> {
+        let mut value = match self.class_ref(cx, value) {
+            Some(class) => self.construct(cx, class, &[], &[], value.pos)?,
+            None => self.expr(cx, value)?,
+        };
+        self.soften(&mut value);
+        Ok(value)
     }
 
     /// `assert` is an `if` around a `raise`.
@@ -255,7 +561,7 @@ impl Analyzer<'_> {
         let class = self.builtin_class("AssertionError");
         let error = self.construct(cx, class, message.map_or(&[], std::slice::from_ref), &[], pos)?;
         let condition = Expr { kind: ExprKind::Not(Box::new(condition)), ty: Type::Bool, pos };
-        Ok(Stmt::If { condition, body: vec![Stmt::Raise(Some(error), pos)], else_body: Vec::new() })
+        Ok(Stmt::If { condition, body: vec![Stmt::Raise { value: Some(error), cause: None, pos }], else_body: Vec::new() })
     }
 
     pub(super) fn try_statement(
@@ -294,20 +600,46 @@ impl Analyzer<'_> {
 
     fn handler(&mut self, cx: &mut Context, handler: &ast::Handler) -> Result<Handler> {
         let mut ty = Type::Unknown;
-        let classes = handler.classes.as_ref().map(|names| {
-            let class = |(name, pos): &(String, Pos)| match self.class_named(cx, name) {
-                Some(class) if cx.instance == 0 && !cx.defined.contains(&class.0.name) => {
-                    err(*pos, format!("'{name}' is used before it is defined"))
+        let mut classes = handler.classes.as_ref().map(|_| Vec::new());
+        let caught = format!("caught@{}:{}", handler.pos.line, handler.pos.col);
+        let mut tests: Option<Expr> = None;
+        let (mut known, base) = (true, Type::Class(self.builtin_class("BaseException")));
+        for item in handler.classes.iter().flatten() {
+            if let Some(class) = self.class_ref(cx, item) {
+                if cx.instance == 0 && !cx.defined.contains(&class.0.name) && self.classes[class.0.id].pos.line != 0 {
+                    return err(item.pos, format!("'{}' is used before it is defined", class.0.name));
                 }
-                Some(class) if class.0.is_exception => {
-                    ty = ty.merge(Type::Class(class)).expect("exceptions have a common base class");
-                    Ok(class.0.id)
+                self.handled_class(class, &mut ty, item.pos)?;
+                classes.as_mut().expect("there are some").push(class.0.id);
+                continue;
+            }
+            let value = self.expr(cx, item).map_err(|error| match &item.kind {
+                ast::ExprKind::Name(name) if error.message.ends_with("is not defined") => {
+                    CompileError { pos: item.pos, message: format!("'{name}' is not an exception class") }
                 }
-                _ => err(*pos, format!("'{name}' is not an exception class")),
-            };
-            names.iter().map(class).collect::<Result<Vec<_>>>()
-        });
-        let classes = classes.transpose()?;
+                _ => error,
+            })?;
+            if value.ty == Type::Unknown {
+                known = false;
+                continue;
+            }
+            self.assign(cx, &caught, base, item.pos)?;
+            // A tuple cannot contain others.
+            let single = handler.classes.as_ref().is_some_and(|all| all.len() == 1);
+            let test = self.handles(cx, &caught, value, &mut ty, if single { 0 } else { 1 })?;
+            tests = Some(match tests {
+                Some(tests) => Expr { kind: ExprKind::Or(Box::new(tests), Box::new(test)), ty: Type::Bool, pos: item.pos },
+                None => test,
+            });
+        }
+        if ty == Type::Unknown && known && classes.is_some() {
+            // It handles nothing.
+            ty = base;
+        }
+        let test = match tests {
+            Some(test) => Some((self.resolve(cx, &caught).expect("assigned above"), test)),
+            None => None,
+        };
         let scopes = cx.scopes.len();
         let mut var = None;
         if let Some(name) = &handler.name {
@@ -321,7 +653,76 @@ impl Analyzer<'_> {
         let body = self.nested_block(cx, &handler.body)?;
         cx.handlers -= 1;
         cx.scopes.truncate(scopes);
-        Ok(Handler { classes, var, body })
+        Ok(Handler { classes, test, var, body })
+    }
+
+    fn handled_class(&self, class: Class, ty: &mut Type, pos: Pos) -> Result<()> {
+        if !class.0.is_exception {
+            return err(pos, format!("'{}' is not an exception class", class.0.name));
+        }
+        *ty = ty.merge(Type::Class(class)).expect("exceptions have a common base class");
+        Ok(())
+    }
+
+    /// Whether the exception in the variable `caught` is one of those that
+    /// `value` stands for: a class, or a tuple of classes. Adds the classes to
+    /// `ty`. Inside a tuple, `at` is the position from 1 on.
+    fn handles(&mut self, cx: &mut Context, caught: &str, mut value: Expr, ty: &mut Type, at: usize) -> Result<Expr> {
+        let pos = value.pos;
+        let bool = |kind| Expr { kind, ty: Type::Bool, pos };
+        if let Some(classes) = self.classes_of(value.ty) {
+            let single = classes.len() == 1;
+            let name = format!("{caught}:{at}");
+            let mut result: Option<Expr> = None;
+            let var = if single && calls::is_loaded(&value) { None } else { Some(self.assign_value(cx, &name, &mut value, pos)?) };
+            for class in classes {
+                self.handled_class(class, ty, pos)?;
+                let family = self.family(class).into_iter().map(|class| class.0.id).collect();
+                let object = Box::new(self.load(cx, caught, pos)?);
+                let mut test = bool(ExprKind::IsInstance { object, classes: family, otherwise: false });
+                if !single {
+                    let (left, right) = (Box::new(self.load(cx, &name, pos)?), Box::new(self.class_value(class, pos)));
+                    let same = bool(ExprKind::Is { left, right, negated: false });
+                    test = bool(ExprKind::And(Box::new(same), Box::new(test)));
+                }
+                result = Some(match result {
+                    Some(result) => bool(ExprKind::Or(Box::new(result), Box::new(test))),
+                    None => test,
+                });
+            }
+            let result = result.expect("there is a class");
+            return Ok(match var {
+                Some(var) => bool(ExprKind::Let { var, value: Box::new(value), body: Box::new(result) }),
+                None => result,
+            });
+        }
+        let name = format!("{caught}:tuple");
+        match value.ty {
+            Type::Tuple(types) if at == 0 => {
+                let var = self.assign_value(cx, &name, &mut value, pos)?;
+                let mut result = bool(ExprKind::Bool(false));
+                for (index, item) in types.iter().enumerate() {
+                    if *item == Type::Unknown {
+                        continue;
+                    }
+                    let base = Box::new(self.load(cx, &name, pos)?);
+                    let item = Expr { kind: ExprKind::TupleItem { base, index }, ty: *item, pos };
+                    let test = self.handles(cx, caught, item, ty, index + 1)?;
+                    result = if index == 0 { test } else { bool(ExprKind::Or(Box::new(result), Box::new(test))) };
+                }
+                Ok(bool(ExprKind::Let { var, value: Box::new(value), body: Box::new(result) }))
+            }
+            Type::Row(item) if *item == Type::Unknown && at == 0 => Ok(bool(ExprKind::Bool(false))),
+            Type::Row(item) if at == 0 => {
+                let list = self.tuple_to_list(cx, value)?;
+                let var = self.assign(cx, &name, *item, pos)?;
+                let item = self.load(cx, &name, pos)?;
+                let element = Box::new(self.handles(cx, caught, item, ty, 1)?);
+                let clause = Clause { pattern: Pattern::Var(var), iterable: Iterable::Sequence(list), conditions: Vec::new() };
+                Ok(bool(ExprKind::Fold { fold: Fold::Any, element, clauses: vec![clause] }))
+            }
+            ty => err(pos, format!("'except' needs an exception class or a tuple of them, not {ty}")),
+        }
     }
 
     pub(super) fn with_statement(

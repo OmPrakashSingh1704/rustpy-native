@@ -1,0 +1,52 @@
+0 High('high') Low('low') Low('low')
+1 High('high') None Low('low')
+2 High('high') ValueError() Low('low')
+3 High('high') KeyError('k3') Low('low')
+4 High('high') Low('other') Low('low')
+5 Low('low') Low('low') None
+6 High('high') None Low('low')
+0 High('high') Low('low') Low('low')
+Low None
+None
+inner IndexError('list index out of range') | inner IndexError('list index out of range') | outer IndexError('list index out of range')
+outer IndexError('list index out of range') | inner IndexError('list index out of range')
+KeyError('0')
+inner KeyError('b') | inner KeyError('b') | outer KeyError('b')
+outer KeyError('b') | inner KeyError('b')
+KeyError('1')
+outer ZeroDivisionError('integer division or modulo by zero') | inner ZeroDivisionError('integer division or modulo by zero') | outer ZeroDivisionError('integer division or modulo by zero')
+outer ZeroDivisionError('integer division or modulo by zero') | inner ZeroDivisionError('integer division or modulo by zero')
+KeyError('2')
+outer Low('in the end') | outer Low('in the end') | inner Low('in the end')
+outer Low('in the end') | inner Low('in the end')
+KeyError('3')
+chosen ValueError(0)
+chosen KeyError(1)
+chosen ValueError(2)
+one of 3 Low('x')
+mixed KeyError('y')
+True False False
+evaluated a
+found
+before nothing: No active exception to reraise
+inside deep
+again deep
+after nothing: No active exception to reraise
+finally from the body
+from the body
+after nothing: No active exception to reraise
+exit in with
+exit nothing: No active exception to reraise
+loop nothing: No active exception to reraise
+in generator
+outside nothing: No active exception to reraise
+caller caller
+still in generator
+caller caller
+past caller
+end nothing: No active exception to reraise
+in generator
+end nothing: No active exception to reraise
+return left end nothing: No active exception to reraise
+failed no text
+failed no text
