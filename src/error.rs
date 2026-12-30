@@ -34,6 +34,13 @@ impl Pos {
 /// it. Names of the main file have no such ending.
 pub const MODULE_MARK: char = '¦';
 
+/// Follows the name of a function in the names of the classes that it defines, as
+/// in `function.<locals>.Class`.
+pub const LOCALS: &str = ".<locals>";
+
+/// The class of slices as values, from `src/library/_builtins.py`.
+pub const SLICE: &str = "slice¦_builtins";
+
 /// Removes the modules from all names in a text: `area¦shapes` is `area`.
 pub fn plain(text: &str) -> String {
     let mut parts = text.split(MODULE_MARK);

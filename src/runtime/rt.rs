@@ -2480,7 +2480,8 @@ pub struct PyObject {
     refs: i64,
     class: usize,
     /// One bit for each attribute that has been assigned, as far as the
-    /// compiler is not sure of it anyway.
+    /// compiler is not sure of it anyway. The bits of those after the first 64
+    /// follow the attributes.
     assigned: u64,
 }
 
@@ -2615,8 +2616,21 @@ unsafe fn function_repr(function: *mut PyObject, description: &str) -> String {
     format!("<{description}>")
 }
 
+/// How many words hold the attributes and the bits of those after the first 64.
+fn attribute_words(fields: usize) -> usize {
+    fields + fields.saturating_sub(1) / 64
+}
+
 fn object_size(fields: usize) -> usize {
-    (size_of::<PyObject>() + 8 * fields).next_multiple_of(16)
+    (size_of::<PyObject>() + 8 * attribute_words(fields)).next_multiple_of(16)
+}
+
+/// The word with the bit that says whether an attribute has been assigned.
+unsafe fn assigned_bits(object: *mut PyObject, attribute: usize) -> *mut u64 {
+    if attribute < 64 {
+        return &mut (*object).assigned;
+    }
+    attributes(object).add(class_data((*object).class).fields.len() + attribute / 64 - 1)
 }
 
 unsafe fn attributes(object: *mut PyObject) -> *mut u64 {
@@ -2637,7 +2651,7 @@ pub unsafe extern "C" fn py_object_new(class: i64) -> *mut PyObject {
         heap::allocate_block(object_size(fields)) as *mut PyObject
     };
     object.write(PyObject { refs: 1, class, assigned: 0 });
-    std::ptr::write_bytes(attributes(object), 0, fields);
+    std::ptr::write_bytes(attributes(object), 0, attribute_words(fields));
     if data.is_tracked {
         track(object);
     }
@@ -2706,13 +2720,13 @@ unsafe fn free_object(object: *mut PyObject) {
 #[no_mangle]
 pub unsafe extern "C" fn py_object_has(object: *const PyObject, attribute: i64) -> u8 {
     check_alive(object);
-    ((*object).assigned >> attribute & 1) as u8
+    (*assigned_bits(object as *mut PyObject, attribute as usize) >> (attribute % 64) & 1) as u8
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn py_object_mark(object: *mut PyObject, attribute: i64) {
     check_alive(object);
-    (*object).assigned |= 1 << attribute;
+    *assigned_bits(object, attribute as usize) |= 1 << (attribute % 64);
 }
 
 /// Comes after the module of an imported class, see `with_module` in the compiler.
@@ -2793,6 +2807,11 @@ unsafe fn call_comparison(object: *mut PyObject, other: *mut PyObject, index: us
     py_object_retain(other);
     let function: unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> u8 = std::mem::transmute(function);
     let result = function(object, other) != 0;
+    if !py_raised.is_null() && class_data((*py_raised).class).name == "@NotImplemented" {
+        // This is how compiled methods return NotImplemented.
+        py_object_release(std::mem::replace(&mut py_raised, std::ptr::null_mut()));
+        return None;
+    }
     check_raised();
     Some(result)
 }

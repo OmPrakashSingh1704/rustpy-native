@@ -1,0 +1,14 @@
+6 6 3.0 vec4
+6
+9
+TypeError: can't multiply sequence by non-int of type 'M'
+TypeError: unsupported operand type(s) for +: 'M' and 'int'
+TypeError: can't multiply sequence by non-int of type 'M'
+TypeError: '>' not supported between instances of 'M' and 'str'
+TypeError: '<' not supported between instances of 'M' and 'M'
+True True False
+True True True False True True True
+False True False
+[True, False, False, False]
+[True, False, False, False]
+6

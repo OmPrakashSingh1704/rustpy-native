@@ -10,10 +10,10 @@
 //! functions of the runtime, whose names start with two underscores.
 
 use crate::copies::{is_copied, original, Copies};
-use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, MODULE_MARK};
+use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, SLICE};
 use crate::lexer::{self, token::TokenKind};
 use crate::parser::{self, ast::*};
-use crate::semantic::{assigned_names, global_names, target_names};
+use crate::semantic::{assigned_names, global_names, local_classes, name_inner_classes, target_names};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -591,11 +591,14 @@ struct Resolver<'l, 'a> {
     /// Whether a name only asks for a class, as in `isinstance(x, deque)`. That
     /// means all copies.
     asks: bool,
+    /// The name of the class or function that this is in, as `__qualname__`
+    /// gives it. After a function follows `.<locals>`.
+    path: String,
 }
 
 impl<'l, 'a> Resolver<'l, 'a> {
     fn new(loader: &'l mut Loader<'a>, unit: usize, copy: Option<String>) -> Resolver<'l, 'a> {
-        Resolver { loader, unit, scopes: Vec::new(), assigned: Vec::new(), copy, asks: false }
+        Resolver { loader, unit, scopes: Vec::new(), assigned: Vec::new(), copy, asks: false, path: String::new() }
     }
 
     /// Replaces the name of a class by the one of the copy for this place.
@@ -629,6 +632,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
         }
         if name == "open" {
             return Some(Binding::Name(format!("open{MODULE_MARK}_io")));
+        }
+        if name == "slice" && self.loader.units[self.unit].name != "_builtins" {
+            return Some(Binding::Name(SLICE.into()));
         }
         if self.unit != 0 {
             self.loader.builtins.insert(name.into());
@@ -785,7 +791,6 @@ impl<'l, 'a> Resolver<'l, 'a> {
 
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         let pos = stmt.pos;
-        replace_slice_target(stmt);
         match &mut stmt.kind {
             StmtKind::Expr(e) => {
                 self.expr(e)?;
@@ -856,6 +861,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
             StmtKind::ClassDef(def) => {
                 self.name(&mut def.name, pos)?;
                 self.class(def, None)?;
+                if def.name.contains(LOCALS) {
+                    name_inner_classes(def);
+                }
             }
             StmtKind::Raise { value, cause } => value.iter_mut().chain(cause).try_for_each(|e| self.expr(e))?,
             StmtKind::Assert { condition, message } => {
@@ -896,6 +904,15 @@ impl<'l, 'a> Resolver<'l, 'a> {
     /// Resolves a class, except for its name. `around` are the names in the body
     /// of the class around it.
     fn class(&mut self, def: &mut ClassDef, around: Option<&HashSet<String>>) -> Result<()> {
+        let own = def.name.split(MODULE_MARK).next().unwrap_or_default();
+        let path = if around.is_some() { format!("{}.{own}", self.path) } else { own.to_string() };
+        let outer = std::mem::replace(&mut self.path, path);
+        let done = self.class_parts(def, around);
+        self.path = outer;
+        done
+    }
+
+    fn class_parts(&mut self, def: &mut ClassDef, around: Option<&HashSet<String>>) -> Result<()> {
         self.scopes.push(around.into_iter().flatten().map(|name| (name.clone(), Local::Variable)).collect());
         let mut done = def.decorators.iter_mut().try_for_each(|e| self.expr(e));
         for (base, pos) in &mut def.bases {
@@ -992,14 +1009,30 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
         }
         nested(&def.body, &mut names);
-        scope.extend(names.into_iter().map(|name| (name, Local::Variable)));
         let mut globals = HashSet::new();
         global_names(&def.body, &mut globals);
+        let dot = if self.path.is_empty() { "" } else { "." };
+        let path = format!("{}{dot}{}{LOCALS}", self.path, def.name.split(MODULE_MARK).next().unwrap_or_default());
+        let mut classes = Vec::new();
+        local_classes(&def.body, &mut classes);
+        let classes: Vec<_> = classes.into_iter().map(|(def, pos)| (def.name.clone(), pos)).collect();
+        for (class, pos) in &classes {
+            if names.contains(class) || globals.contains(class) || classes.iter().filter(|(name, _)| name == class).count() > 1 {
+                return err(*pos, format!("'{class}' is the name of a class and of something else in this function, which is not supported"));
+            }
+        }
+        scope.extend(names.into_iter().map(|name| (name, Local::Variable)));
         scope.extend(globals.into_iter().map(|name| (name, Local::Global)));
+        scope.extend(classes.into_iter().map(|(class, _)| {
+            let full = self.loader.mangled(self.unit, &format!("{path}.{class}"));
+            (class, Local::Bound(Binding::Name(full)))
+        }));
 
         self.scopes.push(scope);
         self.assigned.push(Vec::new());
+        let outer = std::mem::replace(&mut self.path, path);
         let done = self.block(&mut def.body);
+        self.path = outer;
         self.scopes.pop();
         let assigned = self.assigned.pop().expect("just pushed");
         done?;
@@ -1325,25 +1358,4 @@ fn joined_list(items: Vec<Expr>, pos: Pos) -> Expr {
         let (element, target) = (Box::new(name()), name());
         ExprKind::Comprehension { element, value: None, clauses: vec![Clause { target, iterable: value, conditions: Vec::new() }] }
     })
-}
-
-/// Replaces `x[a:b] = values` and `del x[a:b]` by calls of functions in
-/// `src/library/_builtins.py`.
-fn replace_slice_target(stmt: &mut Stmt) {
-    let pos = stmt.pos;
-    let (function, target, value) = match &mut stmt.kind {
-        StmtKind::Unpack { target, value } => ("_set_slice", target, Some(value)),
-        StmtKind::Delete(targets) if targets.len() == 1 => ("_delete_slice", &mut targets[0], None),
-        _ => return,
-    };
-    let ExprKind::Slice { base, lower, upper, step } = &mut target.kind else { return };
-    let none = || Expr { kind: ExprKind::None, pos };
-    let mut args = vec![std::mem::replace(&mut **base, none())];
-    if let Some(value) = value {
-        args.insert(0, std::mem::replace(value, none()));
-    }
-    args.extend([lower.take(), upper.take()].map(|bound| bound.map_or_else(none, |bound| *bound)));
-    args.push(step.take().map_or(Expr { kind: ExprKind::Integer(1), pos }, |step| *step));
-    let kind = ExprKind::Call { function: format!("{function}{MODULE_MARK}_builtins"), args, keywords: Vec::new() };
-    stmt.kind = StmtKind::Expr(Expr { kind, pos });
 }

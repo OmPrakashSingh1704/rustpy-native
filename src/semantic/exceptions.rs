@@ -46,6 +46,8 @@ const CLASSES: &[(&str, Option<&str>)] = &[
     ("UnicodeError", Some("ValueError")),
     ("UnicodeDecodeError", Some("UnicodeError")),
     ("UnicodeEncodeError", Some("UnicodeError")),
+    // `return NotImplemented` raises this. No program can contain the name.
+    ("@NotImplemented", Some("BaseException")),
 ];
 
 /// What `__exit__` gets as its first argument. No program can contain the name.
@@ -86,8 +88,24 @@ pub(super) fn catches(module: &ast::Module) -> bool {
     any_statement(&module.body, &|stmt| match &stmt.kind {
         ast::StmtKind::Try { .. } | ast::StmtKind::With { .. } => true,
         ast::StmtKind::ClassDef(def) => is_iterated(def),
+        ast::StmtKind::Return(Some(value)) => gives_not_implemented(value),
         _ => false,
     })
+}
+
+/// Whether a returned expression can be `NotImplemented`.
+pub(super) fn gives_not_implemented(value: &ast::Expr) -> bool {
+    match &value.kind {
+        ast::ExprKind::Name(name) => name == "NotImplemented",
+        ast::ExprKind::Conditional { then_value, else_value, .. } => {
+            gives_not_implemented(then_value) || gives_not_implemented(else_value)
+        }
+        _ => false,
+    }
+}
+
+fn returns_not_implemented(body: &[ast::Stmt]) -> bool {
+    any_statement(body, &|stmt| matches!(&stmt.kind, ast::StmtKind::Return(Some(value)) if gives_not_implemented(value)))
 }
 
 /// Whether loops can go through objects of a class until it raises an
@@ -99,7 +117,7 @@ fn is_iterated(def: &ast::ClassDef) -> bool {
 
 /// Puts the builtin classes in front of a program that needs them.
 pub(super) fn with_builtin_classes(module: &ast::Module) -> Option<ast::Module> {
-    let is_builtin = |name: &str| CLASSES.iter().any(|(known, _)| *known == name);
+    let is_builtin = |name: &str| name == "NotImplemented" || CLASSES.iter().any(|(known, _)| *known == name);
     fn mentions(expr: &ast::Expr, is_builtin: &impl Fn(&str) -> bool) -> bool {
         let named = match &expr.kind {
             ast::ExprKind::Name(name) | ast::ExprKind::Call { function: name, .. } => is_builtin(name),
@@ -241,6 +259,38 @@ impl Analyzer<'_> {
         }
         cx.flow = None;
         Ok(Stmt::Raise(Some(value), pos))
+    }
+
+    /// Types `return NotImplemented`. The operator that called the method catches
+    /// the exception, see `with_fallback`.
+    pub(super) fn decline(&mut self, cx: &mut Context, value: &ast::Expr, pos: Pos) -> Result<Stmt> {
+        if let ast::ExprKind::Conditional { condition, then_value, else_value } = &value.kind {
+            let give = |value: &ast::Expr| vec![ast::Stmt { kind: ast::StmtKind::Return(Some(value.clone())), pos }];
+            let (body, else_body) = (give(then_value), give(else_value));
+            let choice = ast::Stmt { kind: ast::StmtKind::If { condition: (**condition).clone(), body, else_body }, pos };
+            let body = self.block(cx, &[choice])?;
+            let condition = Expr { kind: ExprKind::Bool(true), ty: Type::Bool, pos };
+            return Ok(Stmt::If { condition, body, else_body: Vec::new() });
+        }
+        let key = self.owner_key(cx.instance).to_string();
+        let name = key.rsplit('.').next().unwrap_or_default();
+        let source = self.functions.get(&key).filter(|source| source.class.is_some());
+        let Some(source) = source.filter(|_| classes::can_decline(name)) else {
+            return err(value.pos, "NotImplemented can only be returned by the methods for operators and comparisons");
+        };
+        let guards = |stmt: &ast::Stmt| match &stmt.kind {
+            ast::StmtKind::Try { body, else_body, .. } => returns_not_implemented(body) || returns_not_implemented(else_body),
+            ast::StmtKind::With { body, .. } => returns_not_implemented(body),
+            _ => false,
+        };
+        if any_statement(&source.def.body, &guards) {
+            return err(value.pos, "'return NotImplemented' in a 'try' or 'with' block is not supported yet");
+        }
+        self.instances[cx.instance].declines = true;
+        let class = self.builtin_class("NotImplemented");
+        let exception = ExprKind::New { class: class.0.id, init: None, args: Vec::new(), positional: 0, captures: Vec::new() };
+        cx.flow = None;
+        Ok(Stmt::Raise(Some(Expr { kind: exception, ty: Type::Class(class), pos }), pos))
     }
 
     /// `assert` is an `if` around a `raise`.

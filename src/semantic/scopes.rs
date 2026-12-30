@@ -71,6 +71,26 @@ pub(super) fn definitions<'a>(body: &'a [ast::Stmt], out: &mut Vec<(&'a ast::Fun
     }
 }
 
+/// Collects the classes defined in the body of a function, but not those in
+/// functions or classes inside.
+pub(crate) fn local_classes<'a>(body: &'a [ast::Stmt], out: &mut Vec<(&'a ast::ClassDef, Pos)>) {
+    for stmt in body {
+        if let ast::StmtKind::ClassDef(def) = &stmt.kind {
+            out.push((def, stmt.pos));
+        }
+        stmt.parts().1.into_iter().for_each(|block| local_classes(block, out));
+    }
+}
+
+/// What is known about a class that a function defines.
+pub(super) struct LocalClass {
+    /// The function.
+    pub parent: String,
+    /// The variables of functions around it that its methods use. Its objects
+    /// keep them in hidden attributes, where each method finds them.
+    pub captures: Vec<Capture>,
+}
+
 /// Collects the names in `nonlocal` statements. With `nested`, also those of
 /// functions inside.
 pub(super) fn nonlocal_names(body: &[ast::Stmt], nested: bool, out: &mut HashSet<String>) {
@@ -95,6 +115,8 @@ struct Frame {
     scopes: Vec<(String, String)>,
     /// The index of the current statement of the body.
     statement: isize,
+    /// Whether this is not a function, but a class in one.
+    is_class: bool,
 }
 
 /// What is remembered about a function after walking it.
@@ -125,12 +147,16 @@ struct Scanner<'a, 'b> {
 
 enum Binding {
     Variable { name: String, owner: usize },
+    /// Or a class.
     Function { key: String, owner: usize },
 }
 
+/// The variables of the module that need cells, and the classes in functions.
+type Scopes = (HashSet<String>, HashMap<String, LocalClass>);
+
 /// Adds all nested functions and lambdas to `functions` and completes what is
-/// known about scopes. Returns the variables of the module that need cells.
-pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, Source<'a>>) -> Result<HashSet<String>> {
+/// known about scopes.
+pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, Source<'a>>) -> Result<Scopes> {
     let root = Frame {
         key: String::new(),
         locals: HashSet::new(),
@@ -138,6 +164,7 @@ pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, 
         fixed: HashMap::new(),
         scopes: Vec::new(),
         statement: 0,
+        is_class: false,
     };
     let mut scanner =
         Scanner { functions, frames: vec![root], facts: HashMap::new(), order: Vec::new(), reassigned: HashSet::new() };
@@ -150,19 +177,46 @@ pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, 
             _ => scanner.statement(stmt)?,
         }
     }
-    Ok(scanner.finish())
+    scanner.finish()
 }
 
 impl<'a> Scanner<'a, '_> {
     fn class(&mut self, class: &'a ast::ClassDef) -> Result<()> {
         class.decorators.iter().try_for_each(|expr| self.expr(expr))?;
+        let is_local = self.frames.iter().any(|frame| !frame.key.is_empty());
+        let mut frame = is_local.then(|| Frame {
+            key: class.name.clone(),
+            locals: HashSet::new(),
+            globals: HashSet::new(),
+            fixed: HashMap::new(),
+            scopes: Vec::new(),
+            statement: 0,
+            is_class: true,
+        });
+        if let Some(frame) = frame.take() {
+            let outer = self.frames.last().unwrap();
+            let facts = Facts { parent: outer.key.clone(), statement: outer.statement, ..Facts::default() };
+            self.facts.insert(class.name.clone(), facts);
+            self.order.push(class.name.clone());
+            self.frames.push(frame);
+            for (base, _) in &class.bases {
+                self.name(base);
+            }
+        }
+        let own = is_local.then(|| self.frames.pop().unwrap());
+        let mut own = own.into_iter().collect::<Vec<_>>();
         for item in &class.body {
             match &item.kind {
                 ast::StmtKind::FunctionDef(def) => {
                     let (key, _, others) = classes::method_parts(&class.name, def)?;
                     others.iter().try_for_each(|expr| self.expr(expr))?;
-                    let key = if others.is_empty() { key } else { nested_key(&def.name, item.pos) };
+                    if !others.is_empty() {
+                        self.function(def, nested_key(&def.name, item.pos), item.pos)?;
+                        continue;
+                    }
+                    self.frames.append(&mut own);
                     self.function(def, key, item.pos)?;
+                    own.extend(is_local.then(|| self.frames.pop().unwrap()));
                 }
                 ast::StmtKind::ClassDef(inner) => self.class(inner)?,
                 _ => self.statement(item)?,
@@ -173,7 +227,10 @@ impl<'a> Scanner<'a, '_> {
 
     fn function(&mut self, def: &'a ast::FunctionDef, key: String, pos: Pos) -> Result<()> {
         let defaults = || def.params.iter().filter_map(|param| Some((param, param.default.as_ref()?)));
+        // The class statement evaluates those of methods.
+        let class = if self.frames.last().unwrap().is_class { self.frames.pop() } else { None };
         defaults().try_for_each(|(_, default)| self.expr(default))?;
+        self.frames.extend(class);
         let mut captures = Vec::new();
         if key.contains('@') {
             // The defaults of other functions are module variables.
@@ -204,7 +261,11 @@ impl<'a> Scanner<'a, '_> {
                 && !rebound.contains(name)
                 && defs.iter().filter(|(other, _)| other.name == *name).count() == 1
         };
-        let fixed = defs.iter().filter(is_fixed).map(|(def, pos)| (def.name.clone(), nested_key(&def.name, *pos))).collect();
+        let mut fixed: HashMap<String, String> =
+            defs.iter().filter(is_fixed).map(|(def, pos)| (def.name.clone(), nested_key(&def.name, *pos))).collect();
+        let mut classes = Vec::new();
+        local_classes(&def.body, &mut classes);
+        fixed.extend(classes.iter().map(|(class, _)| (class.name.clone(), class.name.clone())));
 
         let mut last: HashMap<String, isize> = def.params.iter().map(|param| (param.name.clone(), -1)).collect();
         let mut definite: HashSet<String> = last.keys().cloned().collect();
@@ -237,6 +298,7 @@ impl<'a> Scanner<'a, '_> {
             fixed,
             scopes: Vec::new(),
             statement: 0,
+            is_class: false,
         };
         self.facts.insert(key.clone(), Facts { parent, statement, last, definite, captures, ..Facts::default() });
         self.order.push(key);
@@ -261,6 +323,7 @@ impl<'a> Scanner<'a, '_> {
                 def.decorators.iter().try_for_each(|expr| self.expr(expr))?;
                 self.function(def, nested_key(&def.name, stmt.pos), stmt.pos)?;
             }
+            ast::StmtKind::ClassDef(class) => return self.class(class),
             ast::StmtKind::Unpack { target, .. } | ast::StmtKind::For { target, .. } => self.target(target)?,
             _ => {}
         }
@@ -381,7 +444,7 @@ impl<'a> Scanner<'a, '_> {
     }
 
     /// Passes captures on to the functions that need them to create others.
-    fn finish(mut self) -> HashSet<String> {
+    fn finish(mut self) -> Result<Scopes> {
         loop {
             let mut changed = false;
             for key in &self.order {
@@ -430,7 +493,7 @@ impl<'a> Scanner<'a, '_> {
             });
             !is_final || self.reassigned.contains(&(owner.clone(), name.clone()))
         };
-        let mut module_cells = HashSet::new();
+        let (mut module_cells, mut classes) = (HashSet::new(), HashMap::new());
         for variable in first.keys().filter(|variable| is_cell(variable)) {
             match self.functions.get_mut(&variable.0) {
                 Some(source) => source.cells.insert(variable.1.clone()),
@@ -443,12 +506,34 @@ impl<'a> Scanner<'a, '_> {
             for capture in captures.iter_mut().filter(|c| !c.default) {
                 capture.cell = is_cell(&(capture.owner.clone(), capture.name.clone()));
             }
-            let source = self.functions.get_mut(key).unwrap();
-            source.parent = facts.parent.clone();
-            source.captures = captures;
+            let Some(source) = self.functions.get_mut(key) else {
+                classes.insert(key.clone(), LocalClass { parent: facts.parent.clone(), captures });
+                continue;
+            };
             source.outer = facts.functions.clone();
+            source.outer.retain(|name, _| !name.contains(LOCALS));
+            if source.class.is_none() {
+                source.parent = facts.parent.clone();
+                source.captures = captures;
+                continue;
+            }
+            // Methods can be called from anywhere, also by the runtime.
+            let name = |c: &Capture| label(&c.name).to_string();
+            if key.contains('@') {
+                source.parent = facts.parent.clone();
+                source.captures = captures;
+                if let Some(capture) = source.captures.iter().find(|c| !c.default) {
+                    return err(source.pos, format!("a method with a decorator cannot use the variable '{}' of a function around its class", name(capture)));
+                }
+            } else {
+                if let Some(capture) = captures.iter().find(|c| c.cell) {
+                    let message = "of a function around its class, because it can change after the class is defined; keep it in an object or a list";
+                    return err(source.pos, format!("a method cannot use the variable '{}' {message}", name(capture)));
+                }
+                source.attributes = captures;
+            }
         }
-        module_cells
+        Ok((module_cells, classes))
     }
 }
 

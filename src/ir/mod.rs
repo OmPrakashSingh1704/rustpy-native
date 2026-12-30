@@ -422,7 +422,7 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
         ExprKind::Function { captures, .. } => any(captures),
         ExprKind::FunctionName(e) => reaches(e, var, reads),
         ExprKind::Let { value, body, .. } => reaches(value, var, reads) || reaches(body, var, reads),
-        ExprKind::New { init: None, args, .. } => any(args),
+        ExprKind::New { init: None, args, captures, .. } => any(args) || captures.iter().any(|(_, e)| reaches(e, var, reads)),
         ExprKind::Attribute { object, defaults, .. } => {
             reaches(object, var, reads) || defaults.iter().any(|(_, value)| reaches(value, var, reads))
         }
@@ -1798,6 +1798,12 @@ impl<'a> Lowering<'a> {
                 let value = self.finish(pending);
                 self.replace(*var, value);
             }
+            (Pattern::Call { var, call }, pending) => {
+                let value = self.finish(pending);
+                self.replace(*var, value);
+                let result = self.operand(call);
+                self.done(result);
+            }
             (Pattern::Item { base, index }, pending) => {
                 let value = self.finish(pending);
                 self.store_item(base, index, value);
@@ -2841,11 +2847,15 @@ impl<'a> Lowering<'a> {
                 self.call_line = expr.pos.line;
                 self.call(*function, args, expr.ty)
             }
-            ExprKind::New { class, init, args, positional } => {
+            ExprKind::New { class, init, args, positional, captures } => {
                 let values = self.exprs(args);
                 let class = self.int(*class as i64);
                 let object = self.runtime(&rt::OBJECT_NEW, vec![class]);
                 self.hold((object, expr.ty));
+                for (field, value) in captures {
+                    let given = self.expr(value);
+                    self.store_attribute(object, *field, (given, value.ty));
+                }
                 let class = exception_class(expr.ty);
                 if class.0.is_exception {
                     let given: Vec<Value> = values.iter().zip(args).map(|(value, arg)| (*value, arg.ty)).collect();

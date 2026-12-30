@@ -183,7 +183,7 @@ impl<'a> Analyzer<'a> {
     // ---- One operation for several types ----
 
     /// A hidden variable of the function that is being typed.
-    fn hidden(&mut self, instance: usize, name: String, ty: Type) -> VarRef {
+    pub(super) fn hidden(&mut self, instance: usize, name: String, ty: Type) -> VarRef {
         let locals = &mut self.instances[instance].locals;
         let at = locals.iter().position(|local| local.name == name).unwrap_or_else(|| {
             locals.push(Variable { name, ty, needs_flag: false, cell: false });
@@ -196,7 +196,7 @@ impl<'a> Analyzer<'a> {
 
     /// Keeps operands in variables, unless that would be pointless, so that
     /// several expressions can use them.
-    fn keep(&mut self, instance: usize, values: Vec<Expr>, pos: Pos) -> (Vec<(VarRef, Expr)>, Vec<Expr>) {
+    pub(super) fn keep(&mut self, instance: usize, values: Vec<Expr>, pos: Pos) -> (Vec<(VarRef, Expr)>, Vec<Expr>) {
         let is_cell = |e: &Expr| {
             let mut inner = e;
             while let ExprKind::Cast { value, .. } | ExprKind::Unwrap { value, .. } = &inner.kind {
@@ -601,7 +601,12 @@ impl<'a> Analyzer<'a> {
             let itself = Box::new(again(&object).expect("kept in a variable, or simple"));
             let none = Box::new(Expr { kind: ExprKind::None, ty: Type::None, pos });
             let is_there = boolean(ExprKind::Is { left: itself, right: none, negated: true });
-            let result = s.invoke(cx, object, "__eq__", Given::plain(vec![other]), 0, pos)?;
+            let unequal = |_: &mut Self, _: Expr, _: Vec<Expr>, _: Type| Ok(boolean(ExprKind::Bool(false)));
+            let result = if s.uses_not_implemented {
+                s.with_fallback(cx, object, "__eq__", vec![other], pos, unequal)?
+            } else {
+                s.invoke(cx, object, "__eq__", Given::plain(vec![other]), 0, pos)?
+            };
             let equal = boolean(ExprKind::Truthy(Box::new(result)));
             let equal = boolean(ExprKind::And(Box::new(is_there), Box::new(equal)));
             Ok(if differs { boolean(ExprKind::Not(Box::new(equal))) } else { equal })
