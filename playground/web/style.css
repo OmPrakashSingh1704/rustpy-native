@@ -32,6 +32,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 2
 .toggle { margin-left: auto; }
 #input { height: 64px; flex: none; padding: 8px 14px; border: 0; border-bottom: 1px solid var(--line); background: var(--ground); color: inherit; resize: vertical; }
 #output { flex: 1; overflow: auto; padding: 10px 14px; }
+#output:empty::before { content: attr(data-hint); color: var(--quiet); font-family: system-ui, sans-serif; }
 #output.old { opacity: .55; }
 #output .errors { color: var(--bad); }
 #output .typed { color: var(--quiet); }

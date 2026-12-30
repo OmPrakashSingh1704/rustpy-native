@@ -118,6 +118,7 @@ function newRunner() {
     if (!data.done) return;
     const time = data.time < 1 ? "less than 1 ms" : `${Math.round(data.time)} ms`;
     if (data.crash) print({ stream: 2, text: `The program crashed: ${data.crash}\n` });
+    output.dataset.hint = "The program printed nothing.";
     finish(data.code ? `Ended with exit code ${data.code} after ${time}` : `Ran in ${time}`);
   };
 }
@@ -136,7 +137,7 @@ function stop(text) {
 }
 
 function print({ stream, text }) {
-  if (!running) return;
+  if (!running || !text) return;
   text = text.slice(0, MOST - printed);
   printed += text.length;
   const part = document.createElement("span");
@@ -157,6 +158,7 @@ function run() {
   }
   runNext = false;
   output.classList.remove("old");
+  output.dataset.hint = "";
   output.replaceChildren();
   if (!result.program) {
     running = true;
@@ -293,10 +295,15 @@ function shared() {
     if (typeof code === "string") return [code, big];
   } catch { /* Not a link of ours. */ }
 }
-// A program from a link only runs when asked to.
-const linked = location.hash && shared();
-load(...(linked || [EXAMPLES[0].source, EXAMPLES[0].big]));
-if (!linked) run();
+load(...((location.hash && shared()) || [EXAMPLES[0].source, EXAMPLES[0].big]));
+run();
+// A link opened in the same tab only changes the address.
+window.onhashchange = () => {
+  const program = shared();
+  if (!program) return;
+  load(...program);
+  run();
+};
 
 $("speed-about").textContent = `Not measured in your browser: these are the best of ${SPEED.rounds} runs of each program on ${SPEED.system}, with CPython ${SPEED.python}. The times include starting the program.`;
 const longest = Math.max(...SPEED.results.map((r) => r.python));
