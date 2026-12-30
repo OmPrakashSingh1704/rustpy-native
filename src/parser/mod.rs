@@ -315,7 +315,9 @@ impl Parser<'_> {
             TokenKind::RightShiftEqual => Some(BinaryOp::Shr),
             _ => return Ok(StmtKind::Expr(target)),
         };
-        assignable(&target)?;
+        if op.is_some() || annotation.is_some() || !matches!(target.kind, ExprKind::Slice { .. }) {
+            assignable(&target)?;
+        }
         if matches!(target.kind, ExprKind::Tuple(_)) && (op.is_some() || annotation.is_some()) {
             return err(target.pos, "this kind of assignment needs a single target");
         }
@@ -323,6 +325,7 @@ impl Parser<'_> {
         let mut value = self.expression_list()?;
         if self.at(&TokenKind::Equal) && op.is_none() && annotation.is_none() {
             let pos = target.pos;
+            assignable(&target)?;
             let mut targets = vec![target];
             while self.eat(&TokenKind::Equal) {
                 assignable(&value)?;
@@ -1008,10 +1011,10 @@ impl Parser<'_> {
             let pos = self.pos();
             if self.eat(&TokenKind::DoubleStar) {
                 keywords.push(("**".into(), self.expression()?));
-                if self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RightParen) {
-                    return err(self.pos(), "'**' must be the last argument");
+                if !self.eat(&TokenKind::Comma) {
+                    break;
                 }
-                break;
+                continue;
             }
             let star = self.eat(&TokenKind::Star);
             let mut value = self.named_expression()?;
@@ -1132,8 +1135,8 @@ impl Parser<'_> {
         self.advance();
         let mut items = Vec::new();
         while !self.at(&TokenKind::RightBracket) {
-            items.push(self.named_expression()?);
-            if self.at(&TokenKind::For) && items.len() == 1 {
+            items.push(self.starred(|p| p.named_expression())?);
+            if self.at(&TokenKind::For) && items.len() == 1 && !matches!(items[0].kind, ExprKind::Starred(_)) {
                 let element = Box::new(items.remove(0));
                 let clauses = self.clauses()?;
                 no_yield(&element, &clauses)?;
@@ -1159,7 +1162,7 @@ impl Parser<'_> {
             return Ok(Expr { kind: ExprKind::SetOf(Box::new(list)), pos });
         }
         while self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RightBrace) {
-            items.push(self.named_expression()?);
+            items.push(self.starred(|p| p.named_expression())?);
         }
         self.expect(&TokenKind::RightBrace)?;
         Ok(Expr { kind: ExprKind::Set(items), pos })
@@ -1172,8 +1175,17 @@ impl Parser<'_> {
         let mut items = Vec::new();
         let mut first = None;
         while !self.at(&TokenKind::RightBrace) {
+            let start = self.pos();
+            if self.eat(&TokenKind::DoubleStar) {
+                let dict = Box::new(self.nested(|p| p.operators(0))?);
+                items.push((Expr { kind: ExprKind::Starred(dict), pos: start }, Expr { kind: ExprKind::None, pos: start }));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+                continue;
+            }
             if items.is_empty() {
-                let key = self.named_expression()?;
+                let key = self.starred(|p| p.named_expression())?;
                 if !self.at(&TokenKind::Colon) || matches!(key.kind, ExprKind::Named { .. }) {
                     return self.set_display(key, pos);
                 }
@@ -1265,7 +1277,7 @@ fn push_text(parts: &mut Vec<FStringPart>, text: &str) {
 /// Collects the targets of `del`, which can be in parentheses.
 fn deleted(target: Expr, out: &mut Vec<Expr>) -> Result<()> {
     match target.kind {
-        ExprKind::Name(_) | ExprKind::Index { .. } => out.push(target),
+        ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Slice { .. } => out.push(target),
         ExprKind::Tuple(targets) => return targets.into_iter().try_for_each(|target| deleted(target, out)),
         _ => return err(target.pos, "'del' only supports names and items, as in 'del x' and 'del d[key]'"),
     }

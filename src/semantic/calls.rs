@@ -205,7 +205,11 @@ impl<'a> Analyzer<'a> {
                     }
                     continue;
                 }
-                let mut first = self.expr(cx, value)?;
+                let is_range = self.is_builtin_call(value, "range");
+                let mut first = if is_range { self.sequence(cx, value)? } else { self.expr(cx, value)? };
+                if !matches!(first.ty, Type::Tuple(_) | Type::Row(_) | Type::List(_) | Type::Unknown | Type::Optional(_)) && !first.ty.is_mixed() && !first.ty.is_numeric() && first.ty != Type::None {
+                    first = self.sequence(cx, value)?;
+                }
                 if let Type::Row(_) = first.ty {
                     first = self.tuple_to_list(cx, first)?;
                 }
@@ -353,7 +357,7 @@ impl<'a> Analyzer<'a> {
         let name = if let ExprKind::Str(name) = &key.kind { name.clone() } else { String::new() };
         let mut item = new(ExprKind::Index { base, index: Box::new(key) }, from.ty.item());
         let Some(mut default) = default else { return Ok(Ok(item)) };
-        if item.ty.merge(default.ty).is_none() {
+        if item.ty.mix(default.ty).is_none() {
             return Ok(Err(default));
         }
         let ty = self.same_type(cx, &mut item, &mut default, pos)?;
@@ -414,11 +418,16 @@ impl<'a> Analyzer<'a> {
                 ParamKind::Plain | ParamKind::PositionalOnly => positional.next(),
                 ParamKind::KeywordOnly => None,
                 ParamKind::Rest => {
-                    if let Some(list) = &list {
-                        let message = format!("cannot unpack a list into '*{}', whose length must be known at compile time", param.name);
-                        return err(list.pos, message);
-                    }
                     let items: Vec<usize> = positional.by_ref().collect();
+                    if let Some(list) = &list {
+                        let new = |kind, ty| Expr { kind, ty, pos: list.pos };
+                        let base = Box::new(self.load_hidden(cx, &list.name, list.pos)?);
+                        let lower = Some(Box::new(new(ExprKind::Int((rule.most - before) as i64), Type::Int)));
+                        let rest = new(ExprKind::Slice { base, lower, upper: None, step: None }, list.ty);
+                        passed.push(Passed::Row { items, rest: Self::list_to_tuple(rest) });
+                        rule.most = usize::MAX;
+                        continue;
+                    }
                     passed.push(Passed::Tuple(items));
                     continue;
                 }
@@ -595,6 +604,17 @@ impl<'a> Analyzer<'a> {
                 Passed::Default(value) => value.ty,
                 Passed::Captured(_, ty) => *ty,
                 Passed::Tuple(items) => Type::tuple(items.iter().map(|i| args[*i].ty).collect()),
+                Passed::Row { items, rest } => {
+                    let mut all = rest.ty.item();
+                    for i in items {
+                        let ty = args[*i].ty;
+                        let Some(both) = all.mix(ty) else {
+                            return err(args[*i].pos, format!("'*args' cannot hold both {ty} and {all}"));
+                        };
+                        all = both;
+                    }
+                    all.row()
+                }
                 Passed::Dict { value, .. } => Type::dict(Type::Str, *value),
                 Passed::Check(_) => continue,
             });
@@ -622,6 +642,12 @@ impl<'a> Analyzer<'a> {
                     for (i, ty) in items.iter().zip(types) {
                         self.refine(cx, &mut args[*i], *ty);
                     }
+                }
+                Passed::Row { items, rest } => {
+                    for i in items {
+                        self.refine(cx, &mut args[*i], ty.item());
+                    }
+                    self.refine(cx, rest, ty);
                 }
                 Passed::Check(_) => {}
                 Passed::Dict { items, value, rest } => {

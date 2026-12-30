@@ -1162,6 +1162,16 @@ impl<'a> Analyzer<'a> {
                     // An object is unpacked like the list of what it yields.
                     typed = self.sequence(cx, value)?;
                 }
+                if let (ast::ExprKind::Tuple(targets), Type::Iterator(_) | Type::View(..)) = (&target.kind, typed.ty) {
+                    if targets.iter().any(|target| matches!(target.kind, ast::ExprKind::Starred(_))) {
+                        typed = self.collect(cx, typed)?;
+                    } else {
+                        // Takes one more, like Python, to see whether there are too many.
+                        let count = ast::Expr { kind: ast::ExprKind::Integer(targets.len() as i64 + 1), pos: value.pos };
+                        let args = [value.clone(), count];
+                        typed = self.call(cx, &format!("_first_ones{MODULE_MARK}_builtins"), &args, &[], value.pos)?;
+                    }
+                }
                 let mut value = typed;
                 if matches!(target.kind, ast::ExprKind::Tuple(_)) && value.ty.is_mixed() {
                     self.some(&mut value, "TypeError: cannot unpack non-iterable NoneType object");
@@ -2544,9 +2554,13 @@ impl<'a> Analyzer<'a> {
                 let value = self.expr(cx, operand)?;
                 return self.unary(cx, *op, value, pos);
             }
-            ast::ExprKind::Binary { left, op, right } => {
-                let left = self.expr(cx, left)?;
-                let right = self.expr(cx, right)?;
+            ast::ExprKind::Binary { left: first, op, right: second } => {
+                let left = self.expr(cx, first)?;
+                let right = self.expr(cx, second)?;
+                if let (Type::Dict(..), BinaryOp::BitOr, Type::Dict(..)) = (left.ty, op, right.ty) {
+                    let args = [(**first).clone(), (**second).clone()];
+                    return self.call(cx, &format!("_merge{MODULE_MARK}_builtins"), &args, &[], pos);
+                }
                 return self.binary(cx, left, *op, right, pos);
             }
             ast::ExprKind::List(items) => {

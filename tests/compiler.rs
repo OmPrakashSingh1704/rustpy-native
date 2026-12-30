@@ -167,6 +167,7 @@ programs!(
     set_objects,
     sets,
     several_bases,
+    slice_targets,
     strings,
     text,
     text_format,
@@ -179,6 +180,8 @@ programs!(
     tuples,
     tuples_long,
     tuples_of_text,
+    unpacked_arguments,
+    unpacked_values,
     unpacking,
 );
 
@@ -256,8 +259,6 @@ runtime_errors! {
         => "line 4: TypeError: f() missing 1 required keyword-only argument: 'b'";
     unpack_twice: "def f(a, b=1): return a\nd = {'a': 1}\nf(1, **d)"
         => "line 4: TypeError: f() got multiple values for argument 'a'";
-    unpack_wrong_type: "def f(a, b='s'): return a\nd = {'a': 1, 'b': 2}\nf(**d)"
-        => "line 4: TypeError: f() cannot take 'b' from '**' here, because its type differs from its default";
     attribute_of_none: "class A:\n  def __init__(self):\n    self.next = None\na = A()\na.next = A()\nprint(a.next.next.next)"
         => "line 7: AttributeError: 'NoneType' object has no attribute 'next'";
     method_of_none: "class A:\n  def f(self): return 1\nx = None\nif 1 > 2: x = A()\nx.f()"
@@ -493,11 +494,8 @@ fn argument_errors() {
     assert_eq!(call("f(b=2)"), "3:1 'f' needs a value for 'a'");
     assert_eq!(call("f(1, a=2)"), "3:8 'f' gets two values for 'a'");
     assert_eq!(call("f(1, d=2)"), "3:8 'f' has no parameter 'd'");
-    assert_eq!(call("x = [1]\ng(*x)"), "4:3 cannot unpack a list into '*r', whose length must be known at compile time");
-    assert_eq!(call("x = [1]\nf(*x, 2)"), "4:7 only arguments with names can follow a list that is unpacked");
     assert_eq!(call("f(*5)"), "3:3 '*' in a call needs a tuple or a list, not int");
     assert_eq!(call("f(**5)"), "3:5 '**' in a call needs a dict with strings as keys, not int");
-    assert_eq!(call("x = {'a': 1}\nf(**x, b=2)"), "4:8 '**' must be the last argument");
     assert_eq!(error("def f(a, /): return a\nf(a=1)\n"), "2:1 'f' needs a value for 'a'");
     assert_eq!(error("class A:\n  def __init__(self, n=1): self.n = n\nA(m=2)\n"), "3:5 'A.__init__' has no parameter 'm'");
 }
@@ -599,7 +597,6 @@ fn everyday_type_errors() {
     assert_eq!(error("'a'.nope()\n"), "1:4 method 'nope' of str with 0 argument(s) is not supported yet");
     assert_eq!(error("(x := 1) + (x := 'a')\n"), "1:10 unsupported operand types for +: int and str");
     assert_eq!(error("[i := 0 for i in range(3)]\n"), "1:2 ':=' cannot assign to 'i' here");
-    assert!(error("a = (1, 2)\nx = (*a, 1)\n").starts_with("2:6 '*' only works on the left of '='"));
     assert_eq!(error("print(*nope(1))\n"), "1:8 function 'nope' is not defined");
 }
 

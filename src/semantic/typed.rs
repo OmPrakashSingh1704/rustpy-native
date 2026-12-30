@@ -1056,6 +1056,8 @@ pub enum Passed {
     Captured(usize, Type),
     /// For `*args`.
     Tuple(Vec<usize>),
+    /// For `*args`, with the items of an unpacked list at the end.
+    Row { items: Vec<usize>, rest: Expr },
     /// For `**kwargs`.
     Dict {
         items: Vec<(String, usize)>,

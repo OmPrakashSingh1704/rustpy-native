@@ -1632,6 +1632,26 @@ impl<'a> Lowering<'a> {
                     self.hold((tuple, ty));
                     self.convert_held((tuple, ty), wanted, args.first().map_or(Pos::default(), |arg| arg.pos))
                 }
+                Passed::Row { items, rest } => {
+                    let reg = self.exprs(std::slice::from_ref(rest))[0];
+                    let end = self.convert_held((reg, rest.ty), wanted, rest.pos);
+                    if items.is_empty() {
+                        out.push(end);
+                        continue;
+                    }
+                    let item = wanted.item();
+                    let start: Vec<Value> = items.iter().map(|i| (self.convert_held((values[*i], args[*i].ty), item, args[*i].pos), item)).collect();
+                    start.iter().for_each(|item| self.unhold(item.0));
+                    let ty = Type::tuple(vec![item; start.len()]);
+                    let start = self.tuple(start);
+                    let kind = self.int(kind(item));
+                    let all = self.runtime_line(&rt::TUPLE_CONCAT, vec![start, end, kind], rest.pos);
+                    self.unhold(end);
+                    self.release((end, wanted));
+                    self.release((start, ty));
+                    self.hold((all, wanted));
+                    all
+                }
                 Passed::Check(check) => {
                     self.expr(check);
                     continue;

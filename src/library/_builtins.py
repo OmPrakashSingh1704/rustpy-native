@@ -52,3 +52,104 @@ def _power(base, exponent):
         if exponent < 0:
             return float(base) ** exponent
     return base ** exponent
+
+
+# {**first, **second} and first | second
+def _merge(first, second):
+    result = {}
+    result.update(first)
+    result.update(second)
+    return result
+
+
+# {**items}
+def _copy_dict(items):
+    result = {}
+    result.update(items)
+    return result
+
+
+# zip(*rows), as a list
+def _zip_rows(rows):
+    columns = [list(row) for row in rows]
+    result = []
+    if columns:
+        size = min([len(column) for column in columns])
+        for i in range(size):
+            result.append(tuple([column[i] for column in columns]))
+    return result
+
+
+# max(*values) and min(*values)
+def _largest(values):
+    values = list(values)
+    _check_several(values, "max")
+    return max(values)
+
+
+def _smallest(values):
+    values = list(values)
+    _check_several(values, "min")
+    return min(values)
+
+
+def _check_several(values, name):
+    if len(values) == 0:
+        raise TypeError(name + " expected at least 1 argument, got 0")
+    if len(values) == 1:
+        # Python would look for the largest item of the only value.
+        if isinstance(values[0], int):
+            raise TypeError("'int' object is not iterable")
+        raise NotImplementedError(name + "(*values) with only one value is not supported")
+
+
+def _slice_bounds(size, start, stop, step):
+    if step == 0:
+        raise ValueError("slice step cannot be zero")
+    low, high = (0, size) if step > 0 else (-1, size - 1)
+    if start is None:
+        first = low if step > 0 else high
+    else:
+        first = min(max(start + size if start < 0 else start, low), high)
+    if stop is None:
+        last = high if step > 0 else low
+    else:
+        last = min(max(stop + size if stop < 0 else stop, low), high)
+    return first, last
+
+
+# items[start:stop:step] = values
+def _set_slice(values, items, start, stop, step):
+    new = list(values)
+    first, last = _slice_bounds(len(items), start, stop, step)
+    if step == 1:
+        rest = items[max(first, last):]
+        while len(items) > first:
+            items.pop()
+        items.extend(new)
+        items.extend(rest)
+        return
+    places = list(range(first, last, step))
+    if len(places) != len(new):
+        raise ValueError(f"attempt to assign sequence of size {len(new)} to extended slice of size {len(places)}")
+    for place, value in zip(places, new):
+        items[place] = value
+
+
+# del items[start:stop:step]
+def _delete_slice(items, start, stop, step):
+    first, last = _slice_bounds(len(items), start, stop, step)
+    places = set(range(first, last, step))
+    kept = [items[i] for i in range(len(items)) if i not in places]
+    items.clear()
+    items.extend(kept)
+
+
+# a, b = values, for an iterator
+def _first_ones(values, count):
+    result = []
+    for value in values:
+        result.append(value)
+        if len(result) == count:
+            break
+    return result

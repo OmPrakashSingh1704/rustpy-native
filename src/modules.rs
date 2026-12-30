@@ -267,11 +267,7 @@ impl Loader<'_> {
                 self.find(module, Pos::default())?;
             }
         }
-        let is_replaced = |token: &TokenKind| match token {
-            TokenKind::Identifier(name) => name == "sum" || name == "range",
-            token => matches!(token, TokenKind::DoubleStar),
-        };
-        if self.units[unit].name != "_builtins" && tokens.iter().any(|token| is_replaced(&token.kind)) {
+        if self.units[unit].name != "_builtins" {
             self.find("_builtins", Pos::default())?;
         }
         let imports = self.load_imports(unit, &body)?;
@@ -789,6 +785,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
 
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         let pos = stmt.pos;
+        replace_slice_target(stmt);
         match &mut stmt.kind {
             StmtKind::Expr(e) => {
                 self.expr(e)?;
@@ -1044,7 +1041,70 @@ impl<'l, 'a> Resolver<'l, 'a> {
             ExprKind::Call { function: format!("{name}{MODULE_MARK}_builtins"), args, keywords: Vec::new() }
         };
         let is_plain = |args: &[Expr]| !args.iter().any(|arg| matches!(arg.kind, ExprKind::Starred(_)));
+        let is_list = |e: &Expr| matches!(e.kind, ExprKind::List(_) | ExprKind::Tuple(_));
+        if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } | ExprKind::CallValue { args, .. } = &mut expr.kind {
+            // `f(*[a, b])` is `f(a, b)`.
+            if args.iter().any(|arg| matches!(&arg.kind, ExprKind::Starred(list) if is_list(list))) {
+                *args = std::mem::take(args).into_iter().flat_map(|arg| match arg.kind {
+                    ExprKind::Starred(list) if is_list(&list) => match list.kind {
+                        ExprKind::List(items) | ExprKind::Tuple(items) => items,
+                        _ => unreachable!("checked before"),
+                    },
+                    kind => vec![Expr { kind, pos: arg.pos }],
+                }).collect();
+            }
+        }
+        // Where only one unpacked value is possible, what follows it joins it.
+        let joins = match &expr.kind {
+            ExprKind::Call { function, .. } => !["print", "zip", "max", "min"].iter().any(|name| is_builtin(function, name)),
+            ExprKind::MethodCall { method, .. } => method != "format",
+            _ => true,
+        };
+        if let (ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } | ExprKind::CallValue { args, .. }, true) = (&mut expr.kind, joins) {
+            let first = args.iter().position(|arg| matches!(arg.kind, ExprKind::Starred(_)));
+            if let Some(first) = first.filter(|first| first + 1 < args.len()) {
+                let pos = args[first].pos;
+                let all = Box::new(Expr { kind: ExprKind::Tuple(args.split_off(first)), pos });
+                args.push(Expr { kind: ExprKind::Starred(all), pos });
+            }
+        }
         match &mut expr.kind {
+            ExprKind::List(items) if !is_plain(items) => *expr = joined_list(std::mem::take(items), pos),
+            ExprKind::Set(items) if !is_plain(items) => {
+                expr.kind = ExprKind::SetOf(Box::new(joined_list(std::mem::take(items), pos)));
+            }
+            ExprKind::Tuple(items) if !is_plain(items) && !self.is_defined("tuple") => {
+                let all = |value| ExprKind::Call { function: "tuple".into(), args: vec![value], keywords: Vec::new() };
+                *expr = joined(std::mem::take(items), pos, ExprKind::Tuple, all);
+            }
+            ExprKind::Dict(items) if items.iter().any(|(key, _)| matches!(key.kind, ExprKind::Starred(_))) => {
+                let mut parts: Vec<Expr> = Vec::new();
+                let mut plain = false;
+                for (key, value) in std::mem::take(items) {
+                    if let ExprKind::Starred(dict) = key.kind {
+                        parts.push(*dict);
+                        plain = false;
+                        continue;
+                    }
+                    match parts.last_mut() {
+                        Some(Expr { kind: ExprKind::Dict(items), .. }) if plain => items.push((key, value)),
+                        _ => parts.push(Expr { kind: ExprKind::Dict(vec![(key, value)]), pos }),
+                    }
+                    plain = true;
+                }
+                let first = parts.remove(0);
+                expr.kind = match parts.is_empty() {
+                    true => call("_copy_dict", vec![first]),
+                    false => parts.into_iter().fold(first, |all, part| Expr { kind: call("_merge", vec![all, part]), pos }).kind,
+                };
+            }
+            ExprKind::Call { function, args, keywords } if keywords.is_empty() && matches!(&args[..], [Expr { kind: ExprKind::Starred(_), .. }]) => {
+                let replacements = [("zip", "_zip_rows"), ("max", "_largest"), ("min", "_smallest")];
+                if let Some((_, new)) = replacements.iter().find(|(name, _)| is_builtin(function, name)) {
+                    let Some(Expr { kind: ExprKind::Starred(values), .. }) = args.pop() else { unreachable!("checked before") };
+                    expr.kind = call(new, vec![*values]);
+                }
+            }
             ExprKind::Call { function, args, keywords } if is_builtin(function, "sum") && is_plain(args) => {
                 let start = match (&args[..], &mut keywords[..]) {
                     ([_, _], []) => args.pop(),
@@ -1231,4 +1291,59 @@ impl<'l, 'a> Resolver<'l, 'a> {
         }
         Ok(())
     }
+}
+
+/// A display with unpacked values, such as `[a, *b]`, as `[a] + [i for i in b]`.
+fn joined(items: Vec<Expr>, pos: Pos, new: fn(Vec<Expr>) -> ExprKind, all: impl Fn(Expr) -> ExprKind) -> Expr {
+    let mut parts: Vec<Expr> = Vec::new();
+    let mut plain = Vec::new();
+    for item in items {
+        if let ExprKind::Starred(value) = item.kind {
+            if let ExprKind::List(items) | ExprKind::Tuple(items) = value.kind {
+                plain.extend(items);
+                continue;
+            }
+            if !plain.is_empty() {
+                parts.push(Expr { kind: new(std::mem::take(&mut plain)), pos });
+            }
+            parts.push(Expr { kind: all(*value), pos: item.pos });
+        } else {
+            plain.push(item);
+        }
+    }
+    if !plain.is_empty() || parts.is_empty() {
+        parts.push(Expr { kind: new(plain), pos });
+    }
+    let join = |left, right| Expr { kind: ExprKind::Binary { left: Box::new(left), op: BinaryOp::Add, right: Box::new(right) }, pos };
+    parts.into_iter().reduce(join).expect("there is at least one")
+}
+
+fn joined_list(items: Vec<Expr>, pos: Pos) -> Expr {
+    joined(items, pos, ExprKind::List, |value| {
+        // No program can use this name.
+        let name = || Expr { kind: ExprKind::Name(format!("item{MODULE_MARK}")), pos: value.pos };
+        let (element, target) = (Box::new(name()), name());
+        ExprKind::Comprehension { element, value: None, clauses: vec![Clause { target, iterable: value, conditions: Vec::new() }] }
+    })
+}
+
+/// Replaces `x[a:b] = values` and `del x[a:b]` by calls of functions in
+/// `src/library/_builtins.py`.
+fn replace_slice_target(stmt: &mut Stmt) {
+    let pos = stmt.pos;
+    let (function, target, value) = match &mut stmt.kind {
+        StmtKind::Unpack { target, value } => ("_set_slice", target, Some(value)),
+        StmtKind::Delete(targets) if targets.len() == 1 => ("_delete_slice", &mut targets[0], None),
+        _ => return,
+    };
+    let ExprKind::Slice { base, lower, upper, step } = &mut target.kind else { return };
+    let none = || Expr { kind: ExprKind::None, pos };
+    let mut args = vec![std::mem::replace(&mut **base, none())];
+    if let Some(value) = value {
+        args.insert(0, std::mem::replace(value, none()));
+    }
+    args.extend([lower.take(), upper.take()].map(|bound| bound.map_or_else(none, |bound| *bound)));
+    args.push(step.take().map_or(Expr { kind: ExprKind::Integer(1), pos }, |step| *step));
+    let kind = ExprKind::Call { function: format!("{function}{MODULE_MARK}_builtins"), args, keywords: Vec::new() };
+    stmt.kind = StmtKind::Expr(Expr { kind, pos });
 }
