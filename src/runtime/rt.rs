@@ -1345,6 +1345,8 @@ const KIND_INT_OR_NONE: i64 = 16;
 const KIND_FLOAT_OR_NONE: i64 = 17;
 const KIND_BOOL_OR_NONE: i64 = 18;
 const KIND_SET: i64 = 19;
+/// The value is a [`PySet`] too.
+const KIND_FROZENSET: i64 = 24;
 /// A [`PyMixed`], which has a kind of its own. `resolve` never gives it.
 const KIND_MIXED: i64 = 23;
 
@@ -1374,7 +1376,7 @@ fn resolve(kind: i64, value: u64) -> (i64, u64) {
         KIND_LIST => (KIND_LIST, 0),
         KIND_DICT => (KIND_DICT, 0),
         KIND_TUPLE => (KIND_TUPLE, 0),
-        kind @ (KIND_ITEMS..=KIND_TASK | KIND_SET) => (kind, 0),
+        kind @ (KIND_ITEMS..=KIND_TASK | KIND_SET | KIND_FROZENSET) => (kind, 0),
         KIND_MIXED => return unsafe { unmix(value) },
         kind => return (kind, value),
     };
@@ -1444,7 +1446,7 @@ unsafe fn retain_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64>
     if kind & 255 == KIND_BIG {
         return values.into_iter().for_each(|value| py_big_retain(*value));
     }
-    if matches!(kind & 255, KIND_STR | KIND_BYTES | KIND_COMPLEX | KIND_LIST | KIND_DICT | KIND_TUPLE | KIND_ITEMS..=KIND_TASK | KIND_SET | KIND_MIXED) {
+    if matches!(kind & 255, KIND_STR | KIND_BYTES | KIND_COMPLEX | KIND_LIST | KIND_DICT | KIND_TUPLE | KIND_ITEMS..=KIND_TASK | KIND_SET | KIND_FROZENSET | KIND_MIXED) {
         for value in values.into_iter().filter(|value| **value != 0) {
             py_retain(*value as *mut PyStr);
         }
@@ -1463,7 +1465,7 @@ unsafe fn release_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64
         KIND_GENERATOR => values.for_each(|value| py_generator_release(*value as *mut PyGenerator)),
         KIND_TASK => values.for_each(|value| py_task_release(*value as *mut PyTask)),
         KIND_TUPLE => values.for_each(|value| py_tuple_release(*value as *mut PyTuple)),
-        KIND_SET => values.for_each(|value| py_set_release(*value as *mut PySet)),
+        KIND_SET | KIND_FROZENSET => values.for_each(|value| py_set_release(*value as *mut PySet)),
         KIND_MIXED => values.for_each(|value| py_mixed_release(*value as *mut PyMixed)),
         KIND_OBJECT => values.for_each(|value| py_object_release(*value as *mut PyObject)),
         _ => {}
@@ -1501,12 +1503,12 @@ unsafe fn kinds_equal(first: i64, a: u64, second: i64, b: u64) -> bool {
         (KIND_OBJECT, KIND_OBJECT) => objects_equal(a as *mut PyObject, b as *mut PyObject),
         // Both can be None.
         (KIND_OBJECT, KIND_NONE) | (KIND_NONE, KIND_OBJECT) => a == b,
+        (KIND_SET | KIND_FROZENSET, KIND_SET | KIND_FROZENSET) => compare_sets(a as *const PySet, b as *const PySet, EQUAL),
         _ if first != second => false,
         (KIND_STR | KIND_BYTES, _) => a == b || raw(a as *const PyStr) == raw(b as *const PyStr),
         (KIND_LIST, _) => lists_equal(a as *const PyList, b as *const PyList),
         (KIND_DICT, _) => dicts_equal(a as *const PyDict, b as *const PyDict),
         (KIND_TUPLE, _) => tuples_equal(a as *const PyTuple, b as *const PyTuple),
-        (KIND_SET, _) => compare_sets(a as *const PySet, b as *const PySet, EQUAL),
         _ => a == b,
     }
 }
@@ -1598,6 +1600,13 @@ unsafe fn value_repr(kind: i64, value: u64, out: &mut String) {
         KIND_DICT => dict_repr(value as *const PyDict, out),
         KIND_TUPLE => tuple_repr(value as *const PyTuple, out),
         KIND_SET => set_repr(value as *const PySet, out),
+        KIND_FROZENSET => {
+            out.push_str("frozenset(");
+            if set(value as *const PySet).len > 0 {
+                set_repr(value as *const PySet, out);
+            }
+            out.push(')');
+        }
         KIND_OBJECT => object_repr(value as *mut PyObject, out),
         KIND_ITEMS | KIND_KEYS | KIND_VALUES => view_repr(kind, value as *const PyDict, out),
         KIND_GENERATOR => {
@@ -1617,7 +1626,7 @@ unsafe fn value_truthy(kind: i64, value: u64, line: i64) -> bool {
         KIND_STR | KIND_BYTES => py_str_truthy(value as *const PyStr) != 0,
         KIND_LIST => !items(value as *const PyList).is_empty(),
         KIND_DICT | KIND_ITEMS | KIND_KEYS | KIND_VALUES => dict(value as *const PyDict).len != 0,
-        KIND_SET => set(value as *const PySet).len != 0,
+        KIND_SET | KIND_FROZENSET => set(value as *const PySet).len != 0,
         KIND_TUPLE => !tuple_items(value as *const PyTuple).is_empty(),
         KIND_OBJECT => object_truthy(value as *mut PyObject, line),
         _ => value != 0,
@@ -2342,6 +2351,91 @@ pub unsafe extern "C" fn py_tuple_to_list(tuple: *const PyTuple, kind: i64, line
     })
 }
 
+/// The kinds of `len` items that all have the same kind. Like those of other
+/// tuples, they are never freed, so longer ones are made only for lengths that
+/// have doubled.
+fn same_kinds(kind: i64, len: usize) -> *const u8 {
+    thread_local! {
+        static KINDS: std::cell::RefCell<Vec<&'static [u8]>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    KINDS.with_borrow_mut(|known| {
+        let kind = (kind & 255) as usize;
+        if known.len() <= kind {
+            known.resize(kind + 1, &[]);
+        }
+        if known[kind].len() < len {
+            known[kind] = vec![kind as u8; len.next_power_of_two().max(16)].leak();
+        }
+        known[kind].as_ptr()
+    })
+}
+
+/// A tuple of values that all have the same kind. It takes ownership of them.
+unsafe fn tuple_of(kind: i64, items: &[u64]) -> *mut PyTuple {
+    let tuple = new_tuple(same_kinds(kind, items.len()), items.len() as i64);
+    std::ptr::copy_nonoverlapping(items.as_ptr(), tuple.add(1) as *mut u64, items.len());
+    tuple
+}
+
+/// Finds something in the list of a tuple's items.
+#[no_mangle]
+pub unsafe extern "C" fn py_tuple_find(list: *const PyList, item: u64, line: i64) -> i64 {
+    guard(|| match position(list, item) {
+        Some(index) => index as i64,
+        None => fail(line, "ValueError: tuple.index(x): x not in tuple"),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_list_to_tuple(list: *const PyList) -> *mut PyTuple {
+    let values = items(list);
+    retain_values((*list).kind, values);
+    tuple_of((*list).kind, values)
+}
+
+/// Makes a tuple of parts of others. All its items get the same kind.
+unsafe fn join_tuples(parts: &[(*const PyTuple, std::ops::Range<usize>)], kind: i64, line: i64) -> *mut PyTuple {
+    guard(|| {
+        let len = parts.iter().map(|(_, range)| range.len()).sum();
+        let kinds = same_kinds(kind, len);
+        // Only this conversion can fail.
+        if kind & 255 == KIND_INT_OR_NONE {
+            let items = parts.iter().flat_map(|(tuple, range)| range.clone().map(|i| (tuple_kind(*tuple, i), tuple_items(*tuple)[i])));
+            items.for_each(|(from, item)| {
+                convert(from, item, kind, line);
+            });
+        }
+        let result = new_tuple(kinds, len as i64);
+        let mut to = result.add(1) as *mut u64;
+        for (tuple, range) in parts {
+            let items = tuple_items(*tuple);
+            for i in range.clone() {
+                let from = tuple_kind(*tuple, i);
+                retain_values(from, [&items[i]]);
+                to.write(convert(from, items[i], kind, line));
+                to = to.add(1);
+            }
+        }
+        result
+    })
+}
+
+/// A tuple with the same values, whose kind becomes `kind`.
+#[no_mangle]
+pub unsafe extern "C" fn py_tuple_convert(tuple: *const PyTuple, kind: i64, line: i64) -> *mut PyTuple {
+    join_tuples(&[(tuple, 0..tuple_items(tuple).len())], kind, line)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_tuple_slice(tuple: *const PyTuple, lower: i64, upper: i64, kind: i64, line: i64) -> *mut PyTuple {
+    join_tuples(&[(tuple, slice_bounds(lower, upper, tuple_items(tuple).len()))], kind, line)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_tuple_concat(a: *const PyTuple, b: *const PyTuple, kind: i64, line: i64) -> *mut PyTuple {
+    join_tuples(&[a, b].map(|tuple| (tuple, 0..tuple_items(tuple).len())), kind, line)
+}
+
 unsafe fn tuple_repr(tuple: *const PyTuple, out: &mut String) {
     let items = tuple_items(tuple);
     out.push('(');
@@ -2907,7 +3001,7 @@ unsafe fn visit_parts(kind: i64, value: u64, mut visit: impl FnMut(i64, u64)) {
                 visit(dict.value_kind(), entry.value);
             }
         }
-        KIND_SET => {
+        KIND_SET | KIND_FROZENSET => {
             let set = set(value as *const PySet);
             set.live().for_each(|place| visit(set.kind, place.key));
         }
@@ -2927,13 +3021,13 @@ unsafe fn visit_parts(kind: i64, value: u64, mut visit: impl FnMut(i64, u64)) {
 
 /// Whether a value can lead to a tracked object.
 unsafe fn may_lead_on(kind: i64, value: u64) -> bool {
-    let holds = |kind: i64| matches!(kind & 255, KIND_LIST | KIND_DICT | KIND_SET | KIND_TUPLE | KIND_OBJECT | KIND_MIXED);
+    let holds = |kind: i64| matches!(kind & 255, KIND_LIST | KIND_DICT | KIND_SET | KIND_FROZENSET | KIND_TUPLE | KIND_OBJECT | KIND_MIXED);
     if value == 0 {
         return false;
     }
     match kind & 255 {
         KIND_LIST => holds((*(value as *const PyList)).kind),
-        KIND_SET => holds((*(value as *const PySet)).kind),
+        KIND_SET | KIND_FROZENSET => holds((*(value as *const PySet)).kind),
         KIND_DICT => holds((*(value as *const PyDict)).kind) || holds((*(value as *const PyDict)).kind >> 8),
         KIND_TUPLE => {
             let tuple = value as *const PyTuple;
@@ -3030,6 +3124,8 @@ pub struct PyDict {
     kind: i64,
     /// Removed entries stay, with a hash of 0, until the table is rebuilt.
     entries: Vec<Entry>,
+    /// All entries before this one have been removed.
+    first: usize,
     /// Open addressing with linear probing: 0 for a free place, or else the
     /// index of an entry plus 1. The size is a power of two, or 0.
     table: Vec<u32>,
@@ -3080,6 +3176,7 @@ unsafe fn hash_key(kind: i64, key: u64) -> u64 {
             number => mix(1, complex_hash(number) as u64),
         },
         KIND_FLOAT if f64::from_bits(key).is_finite() => mix(1, hash_value(KIND_FLOAT, key) as u64),
+        KIND_FROZENSET => mix(1, frozenset_hash(key as *const PySet) as u64),
         KIND_OBJECT => mix(1, hash_object(key as *mut PyObject) as u64),
         _ => mix(1, key),
     };
@@ -3160,6 +3257,7 @@ unsafe fn hash_value(kind: i64, value: u64) -> i64 {
             hash = hash.wrapping_add((*tuple).len as u64 ^ 2_870_177_450_012_600_261 ^ 3_527_539);
             if hash == u64::MAX { 1_546_275_796 } else { hash as i64 }
         }
+        KIND_FROZENSET => frozenset_hash(value as *const PySet),
         KIND_OBJECT => hash_object(value as *mut PyObject),
         KIND_STR | KIND_BYTES => (hash_key(kind, value) << 1 >> 2) as i64,
         // None
@@ -3236,6 +3334,7 @@ impl PyDict {
             fatal("MemoryError: dict is too large");
         }
         self.entries.retain(|entry| entry.hash != 0);
+        self.first = 0;
         self.table.clear();
         self.table.resize(size, 0);
         for (index, entry) in self.entries.iter().enumerate() {
@@ -3256,14 +3355,35 @@ impl PyDict {
         &mut self.entries[index]
     }
 
+    /// The index of the last entry in use. There must be one.
+    fn last(&mut self) -> usize {
+        let end = self.entries.len() - 1;
+        let mut index = end;
+        while self.entries[index].hash == 0 {
+            index = self.entries[index].key as usize;
+        }
+        if index < end {
+            // The next search skips what this one has seen.
+            self.entries[end].key = index as u64;
+        }
+        index
+    }
+
     /// Removes an entry and returns its value, which the caller then owns.
     unsafe fn remove(&mut self, index: usize) -> u64 {
         let entry = self.entries[index];
-        self.entries[index].hash = 0;
+        // The key says where `last` goes on.
+        self.entries[index] = Entry { hash: 0, key: index.wrapping_sub(1) as u64, value: 0 };
         self.len -= 1;
         if self.len == 0 {
             self.entries.clear();
             self.table.clear();
+            self.first = 0;
+        } else if index == self.first {
+            // Each entry is passed once, however many are removed.
+            while self.entries[self.first].hash == 0 {
+                self.first += 1;
+            }
         }
         release_values(self.kind, &[entry.key]);
         entry.value
@@ -3280,15 +3400,15 @@ unsafe fn dict_mut<'a>(dict: *mut PyDict) -> &'a mut PyDict {
     &mut *dict
 }
 
-fn new_dict(kind: i64, len: usize, entries: Vec<Entry>, table: Vec<u32>) -> *mut PyDict {
+fn new_dict(kind: i64, len: usize, entries: Vec<Entry>, first: usize, table: Vec<u32>) -> *mut PyDict {
     #[cfg(rustpy_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Box::into_raw(Box::new(PyDict { refs: 1, len, kind, entries, table }))
+    Box::into_raw(Box::new(PyDict { refs: 1, len, kind, entries, first, table }))
 }
 
 #[no_mangle]
 pub extern "C" fn py_dict_new(kind: i64, capacity: i64) -> *mut PyDict {
-    let result = new_dict(kind, 0, Vec::new(), Vec::new());
+    let result = new_dict(kind, 0, Vec::new(), 0, Vec::new());
     if capacity > 0 {
         unsafe { (*result).rebuild(capacity as usize) };
     }
@@ -3365,7 +3485,7 @@ pub unsafe extern "C" fn py_dict_next(this: *const PyDict, from: i64, len: i64, 
     if this.len as i64 != len {
         return raise(line, "RuntimeError: dictionary changed size during iteration");
     }
-    let from = from as usize;
+    let from = (from as usize).max(this.first);
     let rest = this.entries.get(from..).unwrap_or(&[]);
     rest.iter().position(|entry| entry.hash != 0).map_or(-1, |skipped| (from + skipped) as i64)
 }
@@ -3416,6 +3536,23 @@ pub unsafe extern "C" fn py_dict_pop(this: *mut PyDict, key: u64, line: i64) -> 
         Some(index) => dict_mut(this).remove(index),
         None => guard(|| key_error((*this).kind, key, line)),
     })
+}
+
+/// Removes the last entry and returns it as a tuple, whose kinds are the
+/// characters of a literal.
+#[no_mangle]
+pub unsafe extern "C" fn py_dict_pop_item(this: *mut PyDict, kinds: *const PyStr, line: i64) -> *mut PyTuple {
+    let this = dict_mut(this);
+    if this.len == 0 {
+        return raise(line, "KeyError: 'popitem(): dictionary is empty'");
+    }
+    let index = this.last();
+    let entry = this.entries[index];
+    let tuple = new_tuple(bytes(kinds), 2);
+    std::ptr::copy_nonoverlapping([entry.key, entry.value].as_ptr(), tuple.add(1) as *mut u64, 2);
+    retain_values(this.kind, &[entry.key]);
+    this.remove(index);
+    tuple
 }
 
 #[no_mangle]
@@ -3484,7 +3621,7 @@ pub unsafe extern "C" fn py_dict_clear(this: *mut PyDict) {
     let this = dict_mut(this);
     let entries = std::mem::take(&mut this.entries);
     this.table.clear();
-    this.len = 0;
+    (this.len, this.first) = (0, 0);
     release_entries(this.kind, &entries);
 }
 
@@ -3577,7 +3714,7 @@ pub unsafe extern "C" fn py_dict_copy(this: *const PyDict) -> *mut PyDict {
     let this = dict(this);
     retain_values(this.kind, this.live().map(|entry| &entry.key));
     retain_values(this.value_kind(), this.live().map(|entry| &entry.value));
-    new_dict(this.kind, this.len, this.entries.clone(), this.table.clone())
+    new_dict(this.kind, this.len, this.entries.clone(), this.first, this.table.clone())
 }
 
 #[no_mangle]
@@ -3668,7 +3805,7 @@ unsafe fn set_hash(kind: i64, key: u64) -> u64 {
 /// Whether comparing keys of this kind may run methods of the program. They can
 /// fail, and even change the container that is being searched.
 fn keys_call(kind: i64) -> bool {
-    matches!(kind & 255, KIND_OBJECT | KIND_TUPLE | KIND_MIXED)
+    matches!(kind & 255, KIND_OBJECT | KIND_TUPLE | KIND_FROZENSET | KIND_MIXED)
 }
 
 /// Keys that stay alive for as long as this does.
@@ -4216,6 +4353,17 @@ unsafe fn compare_sets(a: *const PySet, b: *const PySet, code: i64) -> bool {
     }
 }
 
+/// The same as in CPython. It does not depend on the order of the items.
+unsafe fn frozenset_hash(this: *const PySet) -> i64 {
+    let this = set(this);
+    let shuffled = this.live().fold(0, |hash, place| {
+        hash ^ (place.hash ^ 89_869_747 ^ place.hash << 16).wrapping_mul(3_644_798_167)
+    });
+    let hash = shuffled ^ (this.len as u64 + 1).wrapping_mul(1_927_868_237);
+    let hash = (hash ^ hash >> 11 ^ hash >> 25).wrapping_mul(69_069).wrapping_add(907_133_923);
+    if hash == u64::MAX { 590_923_713 } else { hash as i64 }
+}
+
 unsafe fn set_repr(this: *const PySet, out: &mut String) {
     let this = set(this);
     if this.len == 0 {
@@ -4635,6 +4783,7 @@ unsafe fn type_name(kind: i64, value: u64) -> &'static str {
         KIND_DICT => "dict",
         KIND_TUPLE => "tuple",
         KIND_SET => "set",
+        KIND_FROZENSET => "frozenset",
         KIND_OBJECT => class_name(value as *const PyObject),
         KIND_ITEMS => "dict_items",
         KIND_KEYS => "dict_keys",

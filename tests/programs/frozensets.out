@@ -1,0 +1,16 @@
+frozenset({1, 2, 3}) 3 True False frozenset() frozenset({'a'}) False
+frozenset({1, 2, 3, 7}) frozenset({1}) frozenset({2, 3}) frozenset({8, 2, 3}) {1, 2, 3, 7} set frozenset
+True True True False True True
+-272375401224217160 133146708735736 4411996150312757951 4486445898448503724
+2 True False
+1 2
+frozenset({1, 2, 3, 4, 5, 6}) frozenset({2}) frozenset({3}) True [1, 2, 3]
+1 2 3 True False frozenset({1, 2, 3}) frozenset({1, 2, 3})
+[0, 1, 2, 10, 20] 1 6 20 [1] (1,) {1, 2, 3} frozenset({1, 2}) True
+1
+frozen frozenset({2})
+set {2}
+[1, frozenset({2}), {2, 3}] True True
+True
+frozenset({0, 1, 2}) frozenset({0, 1, 2}) False
+True 1 True

@@ -56,6 +56,15 @@ A mixed type has at most one list type, one dict type and so on: `[1]` and `["a"
 variable are both `list[int or str]`, from where they are made. So a type cannot contain
 itself, and a list that holds lists like itself without an end is an error.
 
+## Tuples
+
+The type of a tuple normally has the type of each item, `Type::Tuple`, so the items can
+differ and `t[0]` needs no check. Where the length is only known when the program runs, as in
+`tuple(some_list)`, `t[i:]` or a tuple that grows in a loop, the type is `Type::Row`, which has
+one type for all items. Both look the same in memory (`PyTuple`), so a tuple with a fixed
+length can be used as a `Row` once its items have the right types, and comparing, hashing and
+printing do not tell them apart.
+
 ## Large integers
 
 What cannot need more than 64 bits, such as a length or the variable of a loop over a

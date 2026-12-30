@@ -408,6 +408,13 @@ impl Parser<'_> {
             let name = match p.kind() {
                 TokenKind::Identifier(name) => p.mangled(name),
                 TokenKind::None => "None".into(),
+                // As in `tuple[int, ...]`.
+                TokenKind::Dot => {
+                    for _ in 0..3 {
+                        p.expect(&TokenKind::Dot)?;
+                    }
+                    return Ok(Annotation { name: "...".into(), args: Vec::new() });
+                }
                 _ => {
                     p.expression()?;
                     return Ok(Annotation { name: String::new(), args: Vec::new() });

@@ -21,7 +21,12 @@ fn run_with(source: &str, input: &str, check: bool) -> (String, String, i32) {
 fn run_files(sources: &mut Sources, input: &str, check: bool) -> (String, String, i32) {
     let dir = TempDir::new().unwrap();
     let program = dir.0.join("program").with_extension(std::env::consts::EXE_EXTENSION);
-    build_files(sources, &program, check).unwrap();
+    std::thread::scope(|scope| {
+        // As in `main.rs`: the compiler needs a larger stack than tests have.
+        let build = || build_files(sources, &program, check).unwrap();
+        let worker = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, build);
+        worker.unwrap().join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    });
     let mut child = Command::new(&program);
     child.current_dir(&dir.0);
     let mut child = child.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -73,7 +78,7 @@ macro_rules! programs {
         }
     )*};
 }
-programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, big_powers, big_everywhere, big_library, big_containers, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
+programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, big_powers, big_everywhere, big_library, big_containers, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers, tuple_lengths, tuple_conversions, tuple_uses, tuple_failures, tuple_items, frozensets, set_arguments, dict_ends, failing_methods);
 
 /// Each program prints "start" and must then fail with the given message.
 macro_rules! runtime_errors {
@@ -185,6 +190,7 @@ runtime_errors! {
         => "line 3: RuntimeError: dictionary changed size during iteration";
     unpack_too_few: "x = [1]\na, b = x" => "line 3: ValueError: not enough values to unpack (expected 2, got 1)";
     unpack_too_many: "x = [1, 2, 3]\na, b = x" => "line 3: ValueError: too many values to unpack (expected 2)";
+    unpacked_tuple_too_short: "def f(xs):\n  a, b = tuple(xs)\nf([1])" => "line 3: ValueError: not enough values to unpack (expected 2, got 1)";
     tuple_index_error: "x = (1, 2)\nfor i in range(3):\n  y = x[i]" => "line 4: IndexError: tuple index out of range";
     tuple_key_error: "d = {(1, 'a'): 2}\nd[2, 'a']" => "line 3: KeyError: (2, 'a')";
     bad_format: "x = 1.5\nf'{x:d}'" => "line 3: ValueError: Unknown format code 'd' for object of type 'float'";
@@ -474,10 +480,8 @@ fn tuple_type_errors() {
 fn everyday_type_errors() {
     assert_eq!(error("x = 1.5 << 1\n"), "1:9 unsupported operand types for <<: float and int");
     assert_eq!(error("a, *b, c = (1,)\n"), "1:1 cannot unpack 1 values into at least 2 targets");
-    assert_eq!(error("x = [1]\ntuple(x)\n"),
-        "2:1 tuple() of list[int] is not supported, because the number of items must be known");
-    assert_eq!(error("i = 1\nt = (1, 'a')\nt[i:]\n"),
-        "3:2 the bounds of a slice of a tuple must be numbers, because they decide about its type");
+    assert_eq!(error("frozenset([1]).add(2)\n"), "1:15 frozenset[int] has no method 'add'");
+    assert_eq!(error("x = [1]\ntuple(x)[0] = 2\n"), "2:1 tuples cannot be changed");
     assert_eq!(error("'a'.nope()\n"), "1:4 method 'nope' of str with 0 argument(s) is not supported yet");
     assert_eq!(error("(x := 1) + (x := 'a')\n"), "1:10 unsupported operand types for +: int and str");
     assert_eq!(error("[i := 0 for i in range(3)]\n"), "1:2 ':=' cannot assign to 'i' here");

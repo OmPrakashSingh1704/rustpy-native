@@ -107,7 +107,7 @@ pub unsafe extern "C" fn py_values_compare(first: i64, a: u64, second: i64, b: u
         if op < 2 {
             return (kinds_equal(first, a, second, b) == (op == 0)) as u8;
         }
-        if let ((KIND_SET, a), (KIND_SET, b)) = (resolve(first, a), resolve(second, b)) {
+        if let ((KIND_SET | KIND_FROZENSET, a), (KIND_SET | KIND_FROZENSET, b)) = (resolve(first, a), resolve(second, b)) {
             let code = [PROPER_SUBSET, SUBSET, PROPER_SUPERSET, SUPERSET][op as usize - 2];
             return compare_sets(a as *const PySet, b as *const PySet, code) as u8;
         }

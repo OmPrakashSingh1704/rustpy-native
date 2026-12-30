@@ -21,9 +21,11 @@ fn fits(from: Type, to: Type) -> bool {
     match (from, to) {
         (Type::Mixed(a), Type::Mixed(b)) => a.iter().all(|a| {
             let whole = b.iter().find(|b| a.is_like(**b));
-            !matches!(a, Type::Tuple(_)) || whole.map_or(true, |b| fits(*a, *b))
+            !a.is_tuple() || whole.map_or(true, |b| fits(*a, *b))
         }),
         (Type::Tuple(a), Type::Tuple(b)) => a.iter().zip(b).all(|(a, b)| fits(*a, *b)),
+        (Type::Tuple(items), Type::Row(whole)) => items.iter().all(|item| fits(*item, *whole)),
+        (Type::Row(a), Type::Row(b)) => *a == Type::Unknown || fits(*a, *b),
         (Type::Optional(a), Type::Optional(b)) => fits(*a, *b),
         (Type::None, Type::Optional(b)) => b.is_heap(),
         (Type::Int | Type::Bool, Type::Big) | (Type::Big, Type::Int) => false,
@@ -39,6 +41,11 @@ fn agree(from: Type, to: Type) -> bool {
     let same = |a: Type, b: Type| {
         let unknown = a == Type::Unknown || b == Type::Unknown;
         let mixed = a.is_mixed() == b.is_mixed() || a == Type::None;
+        // One type can stand for tuples with different lengths, so their items
+        // must look alike.
+        if let (Type::Tuple(_) | Type::Row(_), Type::Row(_)) = (a.some(), b.some()) {
+            return fits(a, b) && agree(a, b);
+        }
         unknown || mixed && (kind(a) == kind(b) || (a.is_heap() && b.is_heap()) || (a == Type::None && b.is_heap())) && agree(a, b)
     };
     match (from.some(), to.some()) {
@@ -46,9 +53,12 @@ fn agree(from: Type, to: Type) -> bool {
             let others = b.members();
             a.members().iter().all(|a| others.iter().all(|b| !a.is_like(*b) || agree(*a, *b)))
         }
-        (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) => same(*a, *b),
+        (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) | (Type::Frozen(a), Type::Frozen(b)) => same(*a, *b),
         (Type::Dict(k, v), Type::Dict(l, w)) => same(*k, *l) && same(*v, *w),
         (Type::Tuple(a), Type::Tuple(b)) => a.iter().zip(b).all(|(a, b)| agree(*a, *b)),
+        (Type::Tuple(items), Type::Row(whole)) => items.iter().all(|item| agree(*item, *whole)),
+        // The runtime converts the items, but not what is in them.
+        (Type::Row(a), Type::Row(b)) => agree(*a, *b) && (fits(*a, *b) || !a.some().is_tuple() && !a.is_mixed()),
         (a, b) => match (a.parts(), b.parts()) {
             // What nothing is known about is None.
             (Some(a), Some(b)) => a.into_iter().zip(b).all(|((a, optional), (b, _))| (optional && a == Type::None) || same(a, b)),
@@ -157,7 +167,7 @@ impl<'a> Lowering<'a> {
                 let inside = self.narrow(reg);
                 self.convert((inside, Type::Int), to)
             }
-            (Type::Optional(Type::Tuple(_)), Type::Optional(Type::Tuple(_))) | (Type::Optional(_), Type::Optional(Type::Big)) => {
+            (Type::Optional(Type::Tuple(_) | Type::Row(_)), Type::Optional(Type::Tuple(_) | Type::Row(_))) | (Type::Optional(_), Type::Optional(Type::Big)) => {
                 self.if_none(value, to, |s| s.none(to), |s, inside| s.convert(inside, to.some()))
             }
             (Type::Optional(_), to) => {
@@ -173,11 +183,17 @@ impl<'a> Lowering<'a> {
             }
             (Type::Bool, Type::Optional(_)) => self.define(|dst| Instruction::BoolToInt { dst, src: reg }),
             (Type::Tuple(types), _) => {
-                let Type::Tuple(wanted) = to.some() else { unreachable!("only tuples become tuples") };
+                let wanted = to.some().tuple_types(types.len());
                 let items = self.tuple_items(reg, types, 0..types.len());
-                let convert = |(item, to): (Value, &Type)| (self.convert(item, *to), *to);
+                let convert = |(item, to): (Value, Type)| (self.convert(item, to), to);
                 let items: Vec<Value> = items.into_iter().zip(wanted).map(convert).collect();
                 let result = self.tuple(items);
+                self.release(value);
+                result
+            }
+            (Type::Row(_), _) => {
+                let (kind, line) = (self.int(kind(to.some().item())), self.int(self.at.line as i64));
+                let result = self.runtime(&rt::TUPLE_CONVERT, vec![reg, kind, line]);
                 self.release(value);
                 result
             }
@@ -217,7 +233,7 @@ impl<'a> Lowering<'a> {
             return self.operand_unless(hooks, expr, later);
         }
         // The converted value is a new object.
-        let is_new = matches!(expr.ty.some(), Type::Tuple(_)) || expr.ty.is_mixed() || to.is_mixed() || (to.some() == Type::Big && expr.ty.some() != Type::Big);
+        let is_new = expr.ty.some().is_tuple() || expr.ty.is_mixed() || to.is_mixed() || (to.some() == Type::Big && expr.ty.some() != Type::Big);
         if !is_new {
             let operand = self.operand_unless(hooks, expr, later);
             self.at = expr.pos;

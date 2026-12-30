@@ -23,8 +23,13 @@ pub enum Type {
     Dict(&'static Type, &'static Type),
     /// The type of a set's items.
     Set(&'static Type),
+    /// The same for a `frozenset`.
+    Frozen(&'static Type),
     /// The types of a tuple's items.
     Tuple(&'static [Type]),
+    /// A tuple with any number of items, which all have the given type. In
+    /// memory it looks like any other tuple.
+    Row(&'static Type),
     /// An object of a class or one of its subclasses, or `None`.
     Class(Class),
     /// One of some functions, or `None`.
@@ -211,6 +216,9 @@ pub struct Field {
 /// Bounds types like that of `x` in `x = [x]`, which would grow for ever.
 pub const MAX_DEPTH: u32 = 8;
 
+/// Tuples with more lengths than this in one place have a [`Type::Row`].
+const MAX_LENGTHS: usize = 4;
+
 impl Type {
     pub fn is_numeric(self) -> bool {
         matches!(self, Type::Int | Type::Big | Type::Float | Type::Bool)
@@ -218,7 +226,7 @@ impl Type {
 
     /// Whether values are pointers to reference-counted objects.
     pub fn is_heap(self) -> bool {
-        matches!(self, Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_))
+        matches!(self, Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Tuple(_) | Type::Row(_))
             || matches!(self, Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Mixed(_))
             || self.is_nullable()
             || matches!(self, Type::Optional(inner) if inner.is_heap())
@@ -277,6 +285,38 @@ impl Type {
         Type::Set(self.leak())
     }
 
+    /// The type of a frozenset of `self`.
+    pub fn frozen(self) -> Type {
+        Type::Frozen(self.leak())
+    }
+
+    /// The type of a tuple with any number of items of type `self`.
+    pub fn row(self) -> Type {
+        Type::Row(self.leak())
+    }
+
+    /// Whether this is the type of sets or frozensets.
+    pub fn is_set(self) -> bool {
+        matches!(self, Type::Set(_) | Type::Frozen(_))
+    }
+
+    /// The same type of set with other items.
+    pub fn set_of(self, item: Type) -> Type {
+        if let Type::Frozen(_) = self { item.frozen() } else { item.set() }
+    }
+
+    pub fn is_tuple(self) -> bool {
+        matches!(self, Type::Tuple(_) | Type::Row(_))
+    }
+
+    /// The types of the first `count` items of a tuple.
+    pub fn tuple_types(self, count: usize) -> Vec<Type> {
+        match self {
+            Type::Tuple(items) => items.to_vec(),
+            ty => vec![ty.item(); count],
+        }
+    }
+
     pub fn dict(key: Type, value: Type) -> Type {
         Type::Dict(key.leak(), value.leak())
     }
@@ -328,6 +368,11 @@ impl Type {
         Some(match (self, other) {
             (Type::List(a), Type::List(b)) => join(*a, *b)?.list(),
             (Type::Set(a), Type::Set(b)) => join(*a, *b)?.set(),
+            (Type::Frozen(a), Type::Frozen(b)) => join(*a, *b)?.frozen(),
+            (Type::Row(a), Type::Row(b)) => join(*a, *b)?.row(),
+            (Type::Tuple(items), Type::Row(item)) | (Type::Row(item), Type::Tuple(items)) => {
+                items.iter().try_fold(*item, |all, item| join(all, *item))?.row()
+            }
             (Type::Dict(k, v), Type::Dict(l, w)) => Type::dict(join(*k, *l)?, join(*v, *w)?),
             (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
                 Type::tuple(a.iter().zip(b).map(|(a, b)| join(*a, *b)).collect::<Option<_>>()?)
@@ -357,6 +402,9 @@ impl Type {
 
     /// The common type of a tuple's items, if there is one.
     pub fn common_item(self) -> Option<Type> {
+        if let Type::Row(item) = self {
+            return Some(*item);
+        }
         let Type::Tuple(items) = self else { return None };
         items.iter().try_fold(Type::Unknown, |common, item| common.mix(*item))
     }
@@ -366,6 +414,7 @@ impl Type {
         match self {
             Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::View(..) => false,
             Type::Tuple(items) | Type::Mixed(items) => items.iter().all(|item| item.is_hashable()),
+            Type::Row(item) => item.is_hashable(),
             Type::Optional(inner) => inner.is_hashable(),
             Type::Class(class) => class.0.can_hash,
             _ => true,
@@ -381,9 +430,9 @@ impl Type {
     /// Whether values can be compared with `<`.
     pub fn is_ordered(self) -> bool {
         match self {
-            Type::None | Type::Complex | Type::Dict(..) | Type::Set(_) | Type::Function(_) => false,
+            Type::None | Type::Complex | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Function(_) => false,
             Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) => false,
-            Type::List(item) => item.is_ordered(),
+            Type::List(item) | Type::Row(item) => item.is_ordered(),
             // Items that are both None are equal, so the others can decide.
             Type::Tuple(items) => items.iter().all(|item| *item == Type::None || item.is_ordered()),
             // Fails when it meets None.
@@ -399,7 +448,7 @@ impl Type {
     pub fn has_hooks(self) -> bool {
         match self {
             Type::Class(class) => class.0.has_hooks,
-            Type::List(item) | Type::Set(item) => item.has_hooks(),
+            Type::List(item) | Type::Set(item) | Type::Frozen(item) | Type::Row(item) => item.has_hooks(),
             Type::Dict(key, value) => key.has_hooks() || value.has_hooks(),
             Type::Tuple(items) | Type::Mixed(items) => items.iter().any(|item| item.has_hooks()),
             Type::Optional(inner) => inner.has_hooks(),
@@ -411,7 +460,7 @@ impl Type {
     /// The type of `x[...]` if `x` has this type.
     pub fn item(self) -> Type {
         match self {
-            Type::List(item) | Type::Set(item) | Type::Dict(_, item) => *item,
+            Type::List(item) | Type::Set(item) | Type::Frozen(item) | Type::Row(item) | Type::Dict(_, item) => *item,
             Type::Str => Type::Str,
             Type::Bytes => Type::Int,
             Type::Iterator(steps) => steps.item,
@@ -421,13 +470,13 @@ impl Type {
 
     /// The key type of a dict, or the type of a set's items.
     pub fn key(self) -> Type {
-        if let Type::Dict(key, _) | Type::Set(key) = self { *key } else { Type::Unknown }
+        if let Type::Dict(key, _) | Type::Set(key) | Type::Frozen(key) = self { *key } else { Type::Unknown }
     }
 
     pub fn has_unknown(self) -> bool {
         match self {
             Type::Unknown => true,
-            Type::List(item) | Type::Set(item) => item.has_unknown(),
+            Type::List(item) | Type::Set(item) | Type::Frozen(item) | Type::Row(item) => item.has_unknown(),
             Type::Dict(key, value) => key.has_unknown() || value.has_unknown(),
             Type::Tuple(items) | Type::Mixed(items) => items.iter().any(|item| item.has_unknown()),
             Type::Optional(inner) => inner.has_unknown(),
@@ -438,7 +487,7 @@ impl Type {
     pub fn depth(self) -> u32 {
         match self {
             Type::Tuple(items) => 1 + items.iter().map(|item| item.depth()).max().unwrap_or(0),
-            Type::List(item) | Type::Set(item) | Type::Dict(_, item) => 1 + item.depth(),
+            Type::List(item) | Type::Set(item) | Type::Frozen(item) | Type::Row(item) | Type::Dict(_, item) => 1 + item.depth(),
             Type::Optional(inner) => inner.depth(),
             Type::Mixed(all) => all.iter().map(|ty| ty.depth()).max().unwrap_or(0),
             _ => self.parts().map_or(0, |parts| 1 + parts.iter().map(|(ty, _)| ty.depth()).max().unwrap_or(0)),
@@ -497,6 +546,15 @@ impl Type {
                 if has(|ty| matches!(ty, Type::Iterator(_))) && has(|ty| matches!(ty, Type::Coroutine(_))) {
                     return None;
                 }
+                // Where a tuple gets longer in a loop, there is no end to the
+                // number of types.
+                let is_fixed = |ty: &Type| matches!(ty, Type::Tuple(_));
+                if all.iter().filter(|ty| is_fixed(ty)).count() > MAX_LENGTHS {
+                    let (tuples, others): (Vec<Type>, Vec<Type>) = all.into_iter().partition(is_fixed);
+                    let row = tuples.into_iter().try_fold(Type::Unknown.row(), |row, ty| row.mix(ty))?;
+                    all = others;
+                    all.push(row);
+                }
                 Type::one_of(all)
             }
         };
@@ -531,7 +589,7 @@ impl Type {
     pub fn has_mixed(self) -> bool {
         match self {
             Type::Mixed(_) => true,
-            Type::List(item) | Type::Set(item) | Type::Optional(item) => item.has_mixed(),
+            Type::List(item) | Type::Set(item) | Type::Frozen(item) | Type::Row(item) | Type::Optional(item) => item.has_mixed(),
             Type::Dict(key, value) => key.has_mixed() || value.has_mixed(),
             Type::Tuple(items) => items.iter().any(|item| item.has_mixed()),
             _ => self.parts().is_some_and(|parts| parts.iter().any(|(ty, _)| ty.has_mixed())),
@@ -551,7 +609,9 @@ impl Type {
             Type::List(_) => (6, 0),
             Type::Dict(..) => (7, 0),
             Type::Set(_) => (8, 0),
+            Type::Frozen(_) => (8, 1),
             Type::Tuple(items) => (9, items.len()),
+            Type::Row(_) => (9, usize::MAX),
             Type::Class(class) => (10, class.0.id),
             Type::Function(_) => (11, 0),
             Type::Iterator(_) => (12, 0),
@@ -567,6 +627,7 @@ impl Type {
     pub fn is_like(self, other: Type) -> bool {
         match (self, other) {
             (Type::Class(_), Type::Class(_)) => self.merge(other).is_some(),
+            (Type::Row(_), other) | (other, Type::Row(_)) => other.is_tuple(),
             _ => self.form() == other.form(),
         }
     }
@@ -585,6 +646,10 @@ impl Type {
                 let ty = Type::tuple(items.collect());
                 return if matches!(whole, Type::Optional(_)) { ty.or_none() } else { ty };
             }
+            // The items can be converted one by one, and their number is known.
+            (Type::Tuple(items), Type::Row(whole)) => {
+                Type::tuple(items.iter().map(|ty| if *ty == Type::Unknown { *whole } else { ty.shaped(*whole) }).collect())
+            }
             _ => return whole,
         };
         if matches!(self, Type::Optional(_)) { shaped.or_none() } else { shaped }
@@ -600,7 +665,7 @@ impl Type {
         let is_number = |ty: &Type| ty.is_numeric() || *ty == Type::Complex;
         let unlike = |a: &Type, b: &Type| {
             let hooks = a.has_hooks() || b.has_hooks();
-            !hooks && !(is_number(a) && is_number(b)) && !a.is_like(*b)
+            !hooks && !(is_number(a) && is_number(b)) && !(a.is_set() && b.is_set()) && !a.is_like(*b)
         };
         let known = self != Type::Unknown && other != Type::Unknown;
         let others = other.members();
@@ -627,7 +692,7 @@ impl Type {
     pub fn is_compatible(self, other: Type) -> bool {
         match (self, other) {
             (Type::None | Type::Class(_), Type::None | Type::Class(_)) => self.merge(other).is_some(),
-            (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) => a.is_compatible(*b),
+            (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) | (Type::Frozen(a), Type::Frozen(b)) | (Type::Row(a), Type::Row(b)) => a.is_compatible(*b),
             (Type::Dict(k, v), Type::Dict(l, w)) => k.is_compatible(*l) && v.is_compatible(*w),
             (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.is_compatible(*b)),
             (Type::Optional(a), Type::Optional(b)) => a.is_compatible(*b),
@@ -645,7 +710,7 @@ impl Type {
                 some.0.iter().all(|info| all.0.iter().any(|known| known.id == info.id))
             }
             (Type::Function(_), Type::None) => true,
-            (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) => a.accepts(*b),
+            (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) | (Type::Frozen(a), Type::Frozen(b)) | (Type::Row(a), Type::Row(b)) => a.accepts(*b),
             (Type::Dict(k, v), Type::Dict(l, w)) => k.accepts(*l) && v.accepts(*w),
             (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.accepts(*b)),
             (Type::Optional(a), Type::Optional(b)) => a.accepts(*b),
@@ -663,6 +728,8 @@ impl Type {
             Type::Optional(inner) => format!("{} or None", inner.outline()),
             Type::List(_) => "list[...]".into(),
             Type::Set(_) => "set[...]".into(),
+            Type::Frozen(_) => "frozenset[...]".into(),
+            Type::Row(_) => "tuple[...]".into(),
             Type::Dict(..) => "dict[...]".into(),
             Type::Tuple(_) => "tuple[...]".into(),
             ty => ty.to_string(),
@@ -676,6 +743,8 @@ impl fmt::Display for Type {
             match self {
                 Type::List(item) => return write!(f, "list[{}]", item.outline()),
                 Type::Set(item) => return write!(f, "set[{}]", item.outline()),
+                Type::Frozen(item) => return write!(f, "frozenset[{}]", item.outline()),
+                Type::Row(item) => return write!(f, "tuple[{}, ...]", item.outline()),
                 Type::Dict(key, value) => return write!(f, "dict[{key}, {}]", value.outline()),
                 Type::Tuple(items) => {
                     let items: Vec<String> = items.iter().map(|item| item.outline()).collect();
@@ -687,6 +756,8 @@ impl fmt::Display for Type {
         f.write_str(match self {
             Type::List(item) => return write!(f, "list[{item}]"),
             Type::Set(item) => return write!(f, "set[{item}]"),
+            Type::Frozen(item) => return write!(f, "frozenset[{item}]"),
+            Type::Row(item) => return write!(f, "tuple[{item}, ...]"),
             Type::Dict(key, value) => return write!(f, "dict[{key}, {value}]"),
             Type::Tuple(items) => {
                 let items: Vec<String> = items.iter().map(Type::to_string).collect();
@@ -1161,6 +1232,8 @@ pub enum Method {
     /// (key, default)
     DictGet,
     DictPop,
+    /// The last key and its value as a tuple.
+    DictPopItem,
     /// (key, default)
     DictPopOr,
     /// (key, default)
@@ -1268,6 +1341,12 @@ pub enum Method {
     /// (index)
     TupleIndex,
     TupleToList,
+    /// A [`Type::Row`] of a list's items.
+    ListToTuple,
+    /// (other tuple) `a + b` where the result is a [`Type::Row`]
+    TupleConcat,
+    /// (value) `tuple.index`, for a list of its items
+    TupleFind,
 }
 
 impl Method {
@@ -1277,7 +1356,7 @@ impl Method {
         matches!(
             self,
             ListSort | ListSortBy | ListReverse | ListInsert | ListRemove | ListExtend | ListClear | ListDelete
-                | DictPop | DictPopOr | DictSetDefault | DictUpdate | DictClear
+                | DictPop | DictPopItem | DictPopOr | DictSetDefault | DictUpdate | DictClear
         )
     }
 }

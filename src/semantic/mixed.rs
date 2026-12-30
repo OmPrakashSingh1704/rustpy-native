@@ -61,7 +61,7 @@ pub(super) fn join_types(a: &HashSet<String>, b: &HashSet<String>, joined: &mut 
 }
 
 /// Another expression with the same value, if that takes no work.
-fn again(value: &Expr) -> Option<Expr> {
+pub(super) fn again(value: &Expr) -> Option<Expr> {
     let kind = match &value.kind {
         ExprKind::Int(n) => ExprKind::Int(*n),
         ExprKind::Float(n) => ExprKind::Float(*n),
@@ -118,7 +118,8 @@ fn members_of(ty: Type) -> Option<&'static str> {
         Type::Dict(..) => " clear copy fromkeys get items keys pop popitem setdefault update values ",
         Type::Set(_) => " add clear copy difference difference_update discard intersection intersection_update isdisjoint \
             issubset issuperset pop remove symmetric_difference symmetric_difference_update union update ",
-        Type::Tuple(_) => " count index ",
+        Type::Frozen(_) => " copy difference intersection isdisjoint issubset issuperset symmetric_difference union ",
+        Type::Tuple(_) | Type::Row(_) => " count index ",
         Type::None => " ",
         _ => return None,
     })
@@ -423,10 +424,8 @@ impl<'a> Analyzer<'a> {
 
     /// The error for `left op right`.
     pub(super) fn operator_failure(op: BinaryOp, types: &[Type]) -> Option<String> {
-        let is_int = |ty: Type| matches!(ty, Type::Int | Type::Big | Type::Bool);
         match (types[0], op, types[1]) {
             // Python can do these, but the compiler cannot.
-            (Type::Tuple(_), BinaryOp::Mul, other) | (other, BinaryOp::Mul, Type::Tuple(_)) if is_int(other) => return None,
             (Type::Dict(..), BinaryOp::BitOr, Type::Dict(..)) => return None,
             _ => {}
         }
@@ -507,16 +506,18 @@ impl<'a> Analyzer<'a> {
         let name = ty.python_name();
         let integer = by.members().iter().any(|ty| matches!(ty, Type::Int | Type::Big | Type::Bool));
         match ty {
-            Type::List(_) | Type::Tuple(_) if !integer => {
+            Type::List(_) | Type::Tuple(_) | Type::Row(_) if !integer => {
                 Some(format!("TypeError: {name} indices must be integers or slices, not {}", by.python_name()))
             }
+            // The number is too large for this one.
+            Type::Tuple(_) => Some("IndexError: tuple index out of range".into()),
             Type::Str if !integer => Some(format!("TypeError: string indices must be integers, not '{}'", by.python_name())),
             Type::Dict(key, _) if key.is_unlike(by) => Some(match &index.kind {
                 ast::ExprKind::Integer(n) => format!("KeyError: {n}"),
                 ast::ExprKind::Str(text) => format!("KeyError: '{text}'"),
                 _ => "KeyError: this key".into(),
             }),
-            Type::List(_) | Type::Tuple(_) | Type::Dict(..) | Type::Str | Type::Bytes => None,
+            Type::List(_) | Type::Row(_) | Type::Dict(..) | Type::Str | Type::Bytes => None,
             Type::Class(class) if self.has_method(class, "__getitem__") => None,
             _ => Some(format!("TypeError: '{name}' object is not subscriptable")),
         }
@@ -532,7 +533,7 @@ impl<'a> Analyzer<'a> {
         let is_getter = |ty: &Type| matches!(ty, Type::Class(class) if self.has_method(*class, "__getitem__"));
         let getters: Vec<Type> = base.ty.members().into_iter().filter(is_getter).collect();
         let failure = |types: &[Type], _: &CompileError| match types[0] {
-            Type::List(_) | Type::Tuple(_) | Type::Str | Type::Bytes => None,
+            Type::List(_) | Type::Tuple(_) | Type::Row(_) | Type::Str | Type::Bytes => None,
             ty if getters.contains(&ty) => None,
             Type::Dict(..) => Some(format!("KeyError: slice({})", shown.join(", "))),
             ty => Some(format!("TypeError: '{}' object is not subscriptable", ty.python_name())),
@@ -611,7 +612,7 @@ impl<'a> Analyzer<'a> {
     /// Types `item in container`.
     pub(super) fn mixed_contains(&mut self, cx: &Context, item: Expr, container: Expr, negated: bool, pos: Pos) -> Result<Expr> {
         let failure = |types: &[Type], _: &CompileError| match (types[0], types[1]) {
-            (_, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_) | Type::Class(_) | Type::Iterator(_)) => None,
+            (_, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Tuple(_) | Type::Row(_) | Type::Class(_) | Type::Iterator(_)) => None,
             (item, Type::Str) => {
                 Some(format!("TypeError: 'in <string>' requires string as left operand, not {}", item.python_name()))
             }
@@ -620,7 +621,7 @@ impl<'a> Analyzer<'a> {
         };
         let split = self.split(cx.instance, vec![item, container], pos, &failure, &mut |s, mut values| {
             let container = values.pop().expect("there are two");
-            let container = if let Type::Tuple(_) = container.ty { s.tuple_to_list(container)? } else { container };
+            let container = if container.ty.is_tuple() { s.tuple_to_list(container)? } else { container };
             s.contains(cx, values.remove(0), container, negated, pos)
         })?;
         self.unsplit(cx, split)
@@ -661,6 +662,30 @@ impl<'a> Analyzer<'a> {
         self.unsplit(cx, split)
     }
 
+    /// Uses one value several times: `build` gets expressions for it and the
+    /// others, all of which are evaluated once, before what it returns.
+    pub(super) fn shared(
+        &mut self,
+        cx: &Context,
+        values: Vec<Expr>,
+        pos: Pos,
+        build: impl FnOnce(&mut Self, Expr, Vec<Expr>) -> Result<Vec<Expr>>,
+    ) -> Result<Expr> {
+        let (mut operands, mut parts) = self.keep(cx.instance, values, pos);
+        let first = parts.remove(0);
+        let mut steps = build(self, first, parts)?;
+        let last = steps.pop().expect("there is at least one");
+        for (var, value) in &mut operands {
+            let ty = self.variable(cx, *var).ty;
+            self.refine(cx, value, ty);
+        }
+        operands.extend(steps.into_iter().enumerate().map(|(i, step)| {
+            let name = format!("step{i}@{}:{}", pos.line, pos.col);
+            (self.hidden(cx.instance, name, step.ty), step)
+        }));
+        Ok(Self::with_operands(operands, last))
+    }
+
     /// The items of a value as a list. Of a dict, these are the keys.
     pub(super) fn mixed_items(&mut self, cx: &Context, value: Expr) -> Result<Expr> {
         let pos = value.pos;
@@ -672,9 +697,9 @@ impl<'a> Analyzer<'a> {
             let value = values.remove(0);
             let (method, ty) = match value.ty {
                 Type::List(_) => return Ok(value),
-                Type::Tuple(_) => return s.tuple_to_list(value),
+                Type::Tuple(_) | Type::Row(_) => return s.tuple_to_list(value),
                 Type::Dict(key, _) => (Method::DictKeys, key.list()),
-                Type::Set(item) => (Method::SetItems, item.list()),
+                Type::Set(item) | Type::Frozen(item) => (Method::SetItems, item.list()),
                 Type::Str => (Method::StrChars, Type::Str.list()),
                 Type::Bytes => (Method::BytesItems, Type::Int.list()),
                 Type::Class(_) | Type::Iterator(_) | Type::View(..) => {

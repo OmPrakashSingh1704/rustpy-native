@@ -103,15 +103,16 @@ number that needs more than 63 bits switches to a larger form by itself.
   `+`, `*`, `+=`, `==`, and the methods `append`, `clear`, `copy`, `count`, `extend`, `index`,
   `insert`, `pop`, `remove`, `reverse`, `sort`
 - dicts, in insertion order: indexing, `del`, `in`, `==`, and the methods `clear`,
-  `copy`, `get`, `items`, `keys`, `pop`, `setdefault`, `update`, `values`
+  `copy`, `get`, `items`, `keys`, `pop`, `popitem`, `setdefault`, `update`, `values`
 - sets: `add`, `remove`, `discard`, `pop`, `update` and the other methods, `| & - ^`,
-  `<=`, `in`, comprehensions; sets of numbers are printed in the same order as in Python
+  `<=`, `in`, comprehensions; sets of numbers are printed in the same order as in Python;
+  `frozenset`, also in sets and as dict keys
 - `None` in place of any value: `d.get(key)`, `[1, None, 3]`, functions that sometimes
   return nothing
 - strings: indexing, slices, `in`, `+`, `*`, `%`, and most methods, such as `split`,
   `join`, `replace`, `find`, `strip`, `title`, `isdigit`, `splitlines` and `zfill`
-- tuples: indexing, slices, `+`, comparing, unpacking (`a, b = b, a`, also nested and
-  in loops), and as dict keys
+- tuples: indexing, slices, `+`, `*`, `count`, `index`, comparing, unpacking (`a, b = b, a`,
+  also nested and in loops), as dict keys, and of any length: `tuple(some_list)`
 - `x = y = 5`, `first, *rest = x`, `del x`, `:=`
 - f-strings with formats (`f"{x:>8.2f}"`), `!r`, `!s` and `=`; `format`, `repr`
 - list, dict and set comprehensions
