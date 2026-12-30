@@ -85,7 +85,14 @@ Library modules are Python files in `src/library`, embedded in the compiler. Wha
 cannot do themselves they get from functions of the runtime in `src/runtime/library.rs`:
 a call of `__math_sin(x)` there runs `py_math_sin`. To add one, list it in `NATIVES` in
 `src/runtime/mod.rs`. Errors inside a library module are reported at the line of the
-program that called it.
+program that called it. A function `_chain_from_iterable` in one is what programs call
+`chain.from_iterable`.
+
+An attribute has one type for all objects of a class, so a deque of numbers and one of tuples
+would get in each other's way. Therefore each place in a program that names one of the classes
+in `collections` gets its own copy of the class. If objects of two copies meet, for example in
+one variable, the program is loaded and typed again with one copy for both places. See
+`src/copies.rs`.
 
 `src/library/_builtins.py` has functions for uses of builtins and operators that are easier
 to write in Python: `sum(items, start)`, `x in range(...)` and `a ** -b`. `replace_builtin`

@@ -207,7 +207,7 @@ impl<'a> Analyzer<'a> {
                 }
                 let mut first = self.expr(cx, value)?;
                 if let Type::Row(_) = first.ty {
-                    first = self.tuple_to_list(first)?;
+                    first = self.tuple_to_list(cx, first)?;
                 }
                 let types = match first.ty {
                     Type::Tuple(types) => types,
@@ -280,7 +280,8 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 let pos = value.pos;
-                let mut options = self.expr(cx, value)?;
+                let options = self.expr(cx, value)?;
+                let mut options = self.dict_in(cx, options)?;
                 match options.ty {
                     Type::Unknown => return Ok(None),
                     Type::Dict(key, _) if key.suits(Type::Str) => {}

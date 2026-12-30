@@ -1,0 +1,12 @@
+2 A 3
+deque(['a', 'b', 'c']) abc
+deque([1, 4]) True True False False
+True False True True
+deque([1]) deque(['a', 'b']) [6]
+2.5 2 True 4.0
+[deque(['x']), deque([])] deque 0
+{'a': deque([2, 3], maxlen=2)}
+deque([1, 2, 3]) deque([deque([1]), deque([2])])
+deque([1, 2, 3]) deque([0, 1, 2]) deque(['a', 'b']) deque(['k']) [(0, 'a'), (1, 'b')]
+True True False
+can only concatenate deque (not "list") to deque

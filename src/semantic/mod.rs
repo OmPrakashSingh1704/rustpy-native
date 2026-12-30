@@ -1608,6 +1608,9 @@ impl<'a> Analyzer<'a> {
                 }
                 return self.call_with(cx, callee, args, keywords, pos);
             }
+            let in_library = self.classes[class.0.id].pos.in_library();
+            let converted = if in_library { self.library_arguments(&class.0.name, args) } else { None };
+            let args = converted.as_deref().unwrap_or(args);
             let Some(given) = self.given(cx, args, keywords)? else {
                 return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
             };
@@ -1718,7 +1721,8 @@ impl<'a> Analyzer<'a> {
                 (Method::DictPopItem, vec![], Type::tuple(vec![object.ty.key(), object.ty.item()]))
             }
             (Type::Dict(..), "update", [other]) => {
-                let mut other = self.expr(cx, other)?;
+                let other = self.expr(cx, other)?;
+                let mut other = self.dict_in(cx, other)?;
                 self.extend(cx, &mut object, &mut other, pos)?;
                 (Method::DictUpdate, vec![other], Type::None)
             }
@@ -1968,7 +1972,7 @@ impl<'a> Analyzer<'a> {
             return self.object_iterable(cx, object, pos);
         }
         if object.ty.is_tuple() {
-            object = self.tuple_to_list(object)?;
+            object = self.tuple_to_list(cx, object)?;
         }
         if object.ty == Type::Bytes {
             object = Self::method_call(Method::BytesItems, object, Vec::new(), Type::Int.list());
@@ -2014,7 +2018,7 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn tuple_to_list(&self, tuple: Expr) -> Result<Expr> {
+    fn tuple_to_list(&mut self, cx: &Context, mut tuple: Expr) -> Result<Expr> {
         let pos = tuple.pos;
         if self.settled && tuple.ty == Type::tuple(Vec::new()) {
             // Nothing says what the items would be, and there are none.
@@ -2023,6 +2027,10 @@ impl<'a> Analyzer<'a> {
         let Some(item) = tuple.ty.common_item() else {
             return err(pos, format!("the items of {} have different types; unpack it instead", tuple.ty));
         };
+        if let Type::Tuple(types) = tuple.ty {
+            // Lists in it with different types get the same one.
+            self.refine(cx, &mut tuple, Type::tuple(vec![item; types.len()]));
+        }
         let kind = ExprKind::Method { method: Method::TupleToList, object: Box::new(tuple), args: Vec::new() };
         Ok(Expr { kind, ty: item.list(), pos })
     }
@@ -2036,7 +2044,7 @@ impl<'a> Analyzer<'a> {
     /// `tuple.index(value)` or `tuple.count(value)`
     fn tuple_search(&mut self, cx: &mut Context, tuple: Expr, value: &ast::Expr, index: bool, pos: Pos) -> Result<Expr> {
         let mut value = self.expr(cx, value)?;
-        let mut list = self.tuple_to_list(tuple)?;
+        let mut list = self.tuple_to_list(cx, tuple)?;
         self.item_value(cx, &mut list, &mut value)?;
         let method = if index { Method::TupleFind } else { Method::ListCount };
         Ok(Expr { pos, ..Self::method_call(method, list, vec![value], Type::Int) })
@@ -2123,6 +2131,23 @@ impl<'a> Analyzer<'a> {
             && !self.functions.contains_key(name)
     }
 
+    /// Library functions and methods take anything iterable, but `range` is not a
+    /// value here. Iterators and containers only need its items one by one,
+    /// other modules get a list. `None` if there is nothing to change.
+    pub(super) fn library_arguments(&self, name: &str, args: &[ast::Expr]) -> Option<Vec<ast::Expr>> {
+        if !args.iter().any(|arg| self.is_builtin_call(arg, "range")) {
+            return None;
+        }
+        let function = if ["itertools", "collections"].iter().any(|module| name.contains(&format!("{MODULE_MARK}{module}"))) { "iter" } else { "list" };
+        let convert = |arg: &ast::Expr| {
+            if !self.is_builtin_call(arg, "range") {
+                return arg.clone();
+            }
+            ast::Expr { kind: ast::ExprKind::Call { function: function.into(), args: vec![arg.clone()], keywords: Vec::new() }, pos: arg.pos }
+        };
+        Some(args.iter().map(convert).collect())
+    }
+
     /// Types an argument that may be anything iterable, as a list.
     fn sequence(&mut self, cx: &mut Context, expr: &ast::Expr) -> Result<Expr> {
         let pos = expr.pos;
@@ -2185,7 +2210,7 @@ impl<'a> Analyzer<'a> {
         }
         let ty = match object.ty {
             Type::List(_) | Type::Unknown => return Ok(object),
-            Type::Tuple(_) | Type::Row(_) => return self.tuple_to_list(object),
+            Type::Tuple(_) | Type::Row(_) => return self.tuple_to_list(cx, object),
             Type::Dict(key, _) if method == Method::DictKeys => key.list(),
             Type::Dict(_, value) => value.list(),
             Type::Set(item) | Type::Frozen(item) => {
@@ -2278,10 +2303,19 @@ impl<'a> Analyzer<'a> {
         self.expr(cx, &ast::Expr { kind: ast::ExprKind::Tuple(items), pos })
     }
 
+    /// The dict in an object of a class such as `Counter`. Other values stay as
+    /// they are.
+    pub(super) fn dict_in(&mut self, cx: &mut Context, value: Expr) -> Result<Expr> {
+        let pos = value.pos;
+        if value.ty.is_dict_object() { self.attribute_of(cx, value, "_data", pos) } else { Ok(value) }
+    }
+
     /// `dict(...)` of a dict, or of something that yields pairs.
     fn dict_from(&mut self, cx: &mut Context, arg: &ast::Expr, pos: Pos) -> Result<Expr> {
-        if let ast::ExprKind::Name(_) = arg.kind {
-            let mut object = Box::new(self.expr(cx, arg)?);
+        let is_dict = |ty: Type| matches!(ty.some(), Type::Dict(..)) || ty.is_dict_object();
+        if matches!(arg.kind, ast::ExprKind::Name(_)) || self.type_of(cx, arg).is_ok_and(is_dict) {
+            let object = self.expr(cx, arg)?;
+            let mut object = Box::new(self.dict_in(cx, object)?);
             self.some(&mut object, "TypeError: 'NoneType' object is not iterable");
             if let ty @ Type::Dict(..) = object.ty {
                 return Ok(Expr { kind: ExprKind::Method { method: Method::DictCopy, object, args: Vec::new() }, ty, pos });
@@ -2610,6 +2644,7 @@ impl<'a> Analyzer<'a> {
             }
             ast::ExprKind::Is { left, right, negated } => {
                 let (left, right) = (Box::new(self.expr(cx, left)?), Box::new(self.expr(cx, right)?));
+                self.meet(left.ty, right.ty);
                 let has_identity = |ty: Type| {
                     ty.is_nullable()
                         || ty.some() == Type::None
@@ -2631,7 +2666,7 @@ impl<'a> Analyzer<'a> {
                 let message = "TypeError: argument of type 'NoneType' is not iterable";
                 self.some(&mut container, message);
                 let is_tuple = container.ty.is_tuple();
-                let container = if is_tuple { self.tuple_to_list(container)? } else { container };
+                let container = if is_tuple { self.tuple_to_list(cx, container)? } else { container };
                 let mut container = Box::new(container);
                 self.soften(&mut container);
                 if matches!(container.ty, Type::Class(class) if !self.has_method(class, "__contains__")) {
@@ -2644,6 +2679,7 @@ impl<'a> Analyzer<'a> {
                     Type::Iterator(_) => return err(pos, "'in' is not supported for iterators; use any(x == y for y in ...), or a list"),
                     _ => {}
                 }
+                self.meet(item.ty, container.ty.item());
                 return self.contains(cx, *item, *container, *negated, pos);
             }
             ast::ExprKind::Compare { first, rest } => {
@@ -2653,6 +2689,7 @@ impl<'a> Analyzer<'a> {
                 let mut certain = None;
                 for (op, right) in rest {
                     let mut right = self.expr(cx, right)?;
+                    self.meet(left, right.ty);
                     // The first two operands are always evaluated.
                     certain.get_or_insert_with(|| cx.flow.clone());
                     let equality = matches!(op, ast::CompareOp::Eq | ast::CompareOp::Ne);
@@ -2906,7 +2943,7 @@ impl<'a> Analyzer<'a> {
             if step.is_none() {
                 return Ok(Expr { kind: ExprKind::Slice { base, lower, upper, step }, ty: item.row(), pos });
             }
-            let base = Box::new(self.tuple_to_list(*base)?);
+            let base = Box::new(self.tuple_to_list(cx, *base)?);
             let ty = base.ty;
             return Ok(Self::list_to_tuple(Expr { kind: ExprKind::Slice { base, lower, upper, step }, ty, pos }));
         }
@@ -3016,9 +3053,9 @@ impl<'a> Analyzer<'a> {
             return Ok(Some(Expr { pos, ..Self::method_call(Method::TupleConcat, left, vec![right], ty) }));
         }
         if right.ty.is_tuple() {
-            right = self.tuple_to_list(right)?;
+            right = self.tuple_to_list(cx, right)?;
         } else {
-            operands = vec![self.tuple_to_list(operands.remove(0))?];
+            operands = vec![self.tuple_to_list(cx, operands.remove(0))?];
         }
         let result = self.binary(cx, operands.remove(0), op, right, pos)?;
         Ok(Some(Expr { pos, ..Self::list_to_tuple(result) }))
@@ -3186,21 +3223,10 @@ impl<'a> Analyzer<'a> {
             let typed = args.iter().map(|a| self.expr(cx, a)).collect::<Result<Vec<_>>>()?;
             return self.native(cx, native, typed, pos);
         }
-        let lazy = ["range", "enumerate", "zip", "map", "filter", "reversed"];
-        let is_lazy = |arg: &ast::Expr| lazy.iter().any(|name| self.is_builtin_call(arg, name));
-        if self.functions[name].pos.in_library() && args.iter().any(is_lazy) {
-            // Library functions take anything iterable, so pass [i for i in arg].
-            let list = |arg: &ast::Expr| {
-                if !is_lazy(arg) {
-                    return arg.clone();
-                }
-                let item = || ast::Expr { kind: ast::ExprKind::Name("i".into()), pos: arg.pos };
-                let clause = ast::Clause { target: item(), iterable: arg.clone(), conditions: Vec::new() };
-                let kind = ast::ExprKind::Comprehension { element: Box::new(item()), value: None, clauses: vec![clause] };
-                ast::Expr { kind, pos: arg.pos }
-            };
-            let args: Vec<ast::Expr> = args.iter().map(list).collect();
-            return self.call(cx, name, &args, keywords, pos);
+        if self.functions[name].pos.in_library() {
+            if let Some(args) = self.library_arguments(name, args) {
+                return self.call(cx, name, &args, keywords, pos);
+            }
         }
         let unknown = |args| Ok(Expr { kind: ExprKind::Call { function: 0, args, passed: Vec::new() }, ty: Type::Unknown, pos });
         let Some(mut given) = self.given(cx, args, keywords)? else { return unknown(Vec::new()) };
@@ -3386,6 +3412,16 @@ impl<'a> Analyzer<'a> {
             let mut value = typed.pop().unwrap();
             self.some(&mut value, "TypeError: unsupported format string passed to NoneType.__format__");
             return self.format_value(cx, value, spec);
+        }
+        let zero = match name {
+            "int" => Some((ExprKind::Int(0), Type::Int)),
+            "float" => Some((ExprKind::Float(0.0), Type::Float)),
+            "bool" => Some((ExprKind::Bool(false), Type::Bool)),
+            "str" => Some((ExprKind::Str(String::new()), Type::Str)),
+            _ => None,
+        };
+        if let (Some((kind, ty)), true) = (zero, keywords.is_empty() && args.is_empty()) {
+            return Ok(Expr { kind, ty, pos });
         }
         if !keywords.is_empty() || args.len() != 1 {
             return err(pos, format!("{name}() takes exactly one argument here"));

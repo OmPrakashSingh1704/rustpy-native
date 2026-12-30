@@ -1,0 +1,54 @@
+2024-02-29 datetime.date(2024, 2, 29) 3 4 738945 2024-03-01 2023-12-31
+307 datetime.IsoCalendarDate(year=2024, week=9, weekday=4) 9 2023-02-01 29/02/2024 Thursday 060
+2024-12-31 23:59:58.123456 datetime.datetime(2024, 12, 31, 23, 59, 58, 123456) 2025-01-01 00:00:00.123456 2024-12-31T23:59:58.123456 2024-12-31 23:59:58.123456 2024 23
+365 days, 23:59:58.123456 31622398.123456 True True
+2024-12-31 23:59:58.123456 24 Dec December Tue 11 PM 52 53 2 01 2025 2 % Tue Dec 31 23:59:58 2024 12/31/24 23:59:58 23:59 2024-02-29 2024-12-31 23:59:58.123456
+datetime.datetime(2024, 1, 2, 3, 4, 5)
+datetime.datetime(1999, 3, 5, 23, 7)
+datetime.datetime(2024, 3, 5, 0, 0)
+datetime.datetime(2023, 12, 25, 1, 2, 3, 500000, tzinfo=datetime.timezone(datetime.timedelta(seconds=19800)))
+datetime.datetime(2024, 3, 1, 0, 0)
+datetime.datetime(2026, 1, 5, 0, 0)
+datetime.datetime(1900, 1, 1, 0, 0)
+datetime.datetime(1900, 1, 1, 1, 2)
+time data '2024' does not match format '%Y-%m'
+time data '2024-13-01' does not match format '%Y-%m-%d'
+day is out of range for month
+unconverted data remains: x
+'Q' is a bad directive in format '%Q'
+1 day, 9:00:00.001000 datetime.timedelta(days=1, seconds=32400, microseconds=1000) -2 days, 14:59:59.999000 datetime.timedelta(days=-2, seconds=53999, microseconds=999000) 2 days, 18:00:00.002000 11:00:00.000333 4:42:51.428714 33.00000027777778 33 0:00:00.001000 3:18:00.000100 1 day, 9:00:00.001000 1 32400 1000
+0:00:00 datetime.timedelta(0) 7 days, 0:00:00 0:00:00.300000 -1 day, 0:00:00 [datetime.timedelta(days=1), datetime.timedelta(days=2)] (3, datetime.timedelta(seconds=10800)) False
+2024-05-06 07:08:00+00:00 datetime.datetime(2024, 5, 6, 7, 8, tzinfo=datetime.timezone.utc) 2024-05-06 12:38:00+05:30 datetime.datetime(2024, 5, 6, 12, 38, tzinfo=datetime.timezone(datetime.timedelta(seconds=19800))) BRT True 1714979280.0 UTC+05:30 UTC datetime.timezone(datetime.timedelta(days=-1, seconds=75600), 'BRT') 0:00:00 UTC
++0000 UTC|  | 2024-05-06 07:08:00 +0530 +05:30 UTC+05:30
+can't subtract offset-naive and offset-aware datetimes
+can't compare offset-naive and offset-aware datetimes
+False 01:02:00 datetime.time(1, 2, 3, 4) True 01:02:00 2024-02-29 04:05:00 04:05:06.700000
+datetime.datetime(2024, 1, 2, 0, 0)
+datetime.datetime(2024, 1, 2, 3, 4)
+datetime.datetime(2024, 1, 2, 3, 4, 5, 123000)
+datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+datetime.datetime(2024, 1, 31, 0, 0)
+datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(seconds=19800)))
+datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+Invalid isoformat string: '2024-1-2'
+Invalid isoformat string: '2024-01-02T'
+Invalid isoformat string: 'nope'
+hour must be in 0..23
+day is out of range for month
+2024-01-02 2021-07-29 2021-01-03 0001-01-01 9999-12-31 9999-12-31 23:59:59.999999 999999999 days, 23:59:59.999999
+ValueError day is out of range for month
+ValueError year 0 is out of range
+ValueError month must be in 1..12
+OverflowError date value out of range
+ValueError day is out of range for month
+True True
+2023-11-14 22:13:20.123456+00:00 2023-11-14 22:13:20+00:00 1969-12-31 23:59:58.500000+00:00
+'<' not supported between instances of 'datetime.datetime' and 'datetime.date'
+unsupported operand type(s) for -: 'datetime.date' and 'datetime.datetime'
+integer division or modulo by zero
+integer modulo by zero
+unsupported operand type(s) for +: 'datetime.date' and 'int'
+True True True
+b 2 True False 2020-01-01 Tue Dec 31 23:59:58 2024
+['2024-02-29', '2024-03-01', '2024-03-02'] [datetime.date(2024, 2, 29), datetime.date(2024, 3, 1), datetime.date(2024, 3, 2)] 2024-03-02 True
+2024 9 4

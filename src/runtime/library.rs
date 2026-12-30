@@ -437,6 +437,12 @@ pub extern "C" fn py_time_counter(line: i64) -> f64 {
     py_time_counter_ns(line) as f64 / 1e9
 }
 
+/// By how many seconds local time is ahead of UTC, at a time in seconds since 1970.
+#[no_mangle]
+pub extern "C" fn py_time_zone_offset(seconds: i64, line: i64) -> i64 {
+    system::zone_offset(seconds).unwrap_or_else(|| raise(line, "OSError: [Errno 22] Invalid argument"))
+}
+
 #[no_mangle]
 pub extern "C" fn py_time_sleep(seconds: f64, line: i64) {
     if seconds.is_nan() {

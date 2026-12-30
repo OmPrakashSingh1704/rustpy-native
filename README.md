@@ -142,7 +142,8 @@ number that needs more than 63 bits switches to a larger form by itself.
   `__invert__`, and `+ - * / // % ** @ & | ^ << >>` with their reflected and
   in-place forms
 - modules: `import` of your own files and packages, and parts of `math`, `cmath`, `random`,
-  `sys`, `time`, `os` and `os.path`
+  `sys`, `time`, `os` and `os.path`; `deque`, `Counter`, `defaultdict` and `OrderedDict` from
+  `collections`; most of `itertools`; `datetime` with fixed time zones
 - text and binary files: `open`, `with`, `for line in f`, `read`, `readline`, `write`, `seek` and others
 - `print` (with `sep`, `end`, `file`, `flush`), `int`, `float`, `str`, `bool`, `abs`, `len`, `list`,
   `sorted`, `sum`, `min`, `max`, `any`, `all`, `round`, `divmod`, `pow`, `ord`, `chr`,

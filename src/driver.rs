@@ -1,5 +1,6 @@
 //! Runs the compiler's stages and links the result into an executable.
 
+use crate::copies::Copies;
 use crate::error::{CompileError, Result};
 use crate::modules::{self, Sources};
 use crate::{codegen, ir, runtime, semantic};
@@ -18,8 +19,14 @@ pub fn compile_to_ir(source: &str) -> Result<(ir::instruction::Module, Vec<Strin
 
 /// Like [`compile_to_ir`], for a program that can import files of its own.
 pub fn compile_files(sources: &mut Sources) -> Result<(ir::instruction::Module, Vec<String>)> {
-    let module = modules::load(sources)?;
-    let analysis = semantic::analyze(&module)?;
+    let mut copies = Copies::default();
+    let analysis = loop {
+        let module = modules::load(sources, &copies)?;
+        let analysis = semantic::analyze(&module);
+        if !copies.join() {
+            break analysis?;
+        }
+    };
     let warnings = analysis.warnings.into_iter().map(|(pos, text)| format!("line {}: {text}", pos.line)).collect();
     Ok((ir::lower(&analysis.program, &sources.imported())?, warnings))
 }

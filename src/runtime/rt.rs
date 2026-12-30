@@ -5659,7 +5659,8 @@ pub unsafe extern "C" fn py_generator_delegate(outer: *mut PyGenerator, inner: *
 
 unsafe fn generator_type_name(this: *const PyGenerator) -> &'static str {
     let description = text((*this).description);
-    description.split(' ').next().unwrap_or(description)
+    let name = description.split(' ').next().unwrap_or(description);
+    name.rsplit('.').next().unwrap_or(name)
 }
 
 #[no_mangle]

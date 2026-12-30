@@ -31,6 +31,40 @@ mod system {
         std::time::UNIX_EPOCH.elapsed().unwrap_or_default()
     }
 
+    /// By how many seconds local time is ahead of UTC at a time.
+    pub fn zone_offset(seconds: i64) -> Option<i64> {
+        // `struct tm`: seconds, minutes, hours, day, month, years since 1900 and
+        // more, which differs between systems.
+        let mut parts = [0i64; 16];
+        let parts = parts.as_mut_ptr() as *mut i32;
+        #[cfg(windows)]
+        let found = {
+            extern "C" {
+                fn _localtime64_s(parts: *mut i32, seconds: *const i64) -> i32;
+            }
+            unsafe { _localtime64_s(parts, &seconds) == 0 }
+        };
+        #[cfg(not(windows))]
+        let found = {
+            extern "C" {
+                fn tzset();
+                fn localtime_r(seconds: *const i64, parts: *mut i32) -> *mut i32;
+            }
+            unsafe {
+                tzset();
+                !localtime_r(&seconds, parts).is_null()
+            }
+        };
+        if !found {
+            return None;
+        }
+        let part = |index: usize| unsafe { *parts.add(index) as i64 };
+        // The day of the year is at index 7.
+        let year = part(5) + 1899;
+        let days = year * 365 + year / 4 - year / 100 + year / 400 + part(7) - 719162;
+        Some(((days * 24 + part(2)) * 60 + part(1)) * 60 + part(0) - seconds)
+    }
+
     pub fn arguments() -> Vec<String> {
         std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect()
     }
@@ -49,6 +83,8 @@ mod system {
         fn page_sleep(milliseconds: f64);
         /// Milliseconds since 1970.
         fn page_time() -> f64;
+        /// By how many seconds local time is ahead of UTC at a time.
+        fn page_zone(seconds: f64) -> f64;
         /// Whether someone waits for each line of the output.
         fn page_live() -> bool;
     }
@@ -129,6 +165,11 @@ mod system {
 
     pub fn since_1970() -> Duration {
         Duration::from_secs_f64(unsafe { page_time() } / 1e3)
+    }
+
+    pub fn zone_offset(seconds: i64) -> Option<i64> {
+        let offset = unsafe { page_zone(seconds as f64) };
+        offset.is_finite().then_some(offset as i64)
     }
 
     pub fn arguments() -> Vec<String> {

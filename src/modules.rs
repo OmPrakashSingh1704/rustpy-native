@@ -9,6 +9,7 @@
 //! Library modules are small Python files too, see `src/library`. They call
 //! functions of the runtime, whose names start with two underscores.
 
+use crate::copies::{is_copied, original, Copies};
 use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, MODULE_MARK};
 use crate::lexer::{self, token::TokenKind};
 use crate::parser::{self, ast::*};
@@ -21,7 +22,10 @@ const LIBRARY: &[(&str, &str)] = &[
     ("_io", include_str!("library/_io.py")),
     ("_maketrans", include_str!("library/_maketrans.py")),
     ("cmath", include_str!("library/cmath.py")),
+    ("collections", include_str!("library/collections.py")),
+    ("datetime", include_str!("library/datetime.py")),
     ("io", include_str!("library/io.py")),
+    ("itertools", include_str!("library/itertools.py")),
     ("math", include_str!("library/math.py")),
     ("os", include_str!("library/os.py")),
     ("os.path", include_str!("library/os_path.py")),
@@ -31,10 +35,14 @@ const LIBRARY: &[(&str, &str)] = &[
 ];
 
 /// Python finds these before files next to the program.
-const BUILT_IN: &[&str] = &["_builtins", "_io", "_maketrans", "cmath", "math", "sys", "time"];
+const BUILT_IN: &[&str] = &["_builtins", "_io", "_maketrans", "cmath", "itertools", "math", "sys", "time"];
 
 /// Modules that only say something to other tools. Their names stay as they are.
 const TYPING: &[&str] = &["typing", "__future__"];
+
+/// Classes that take the items of a dict as named arguments, and how many other
+/// arguments there can be before them.
+const DICT_CLASSES: &[(&str, usize)] = &[("Counter¦collections", 0), ("OrderedDict¦collections", 0), ("defaultdict¦collections", 1)];
 
 /// Its functions are builtins of the compiler, so there is no file for it.
 const ASYNCIO: &str = "asyncio";
@@ -127,17 +135,33 @@ struct Loader<'a> {
     builtins: HashSet<String>,
     /// Modules imported in a function or block, which must have run before.
     inner: Vec<(usize, Pos)>,
+    /// Classes that every place gets a copy of, with the number of the module,
+    /// and the copies that are needed.
+    originals: HashMap<String, (usize, Stmt)>,
+    copies: &'a Copies,
+    wanted: Vec<String>,
 }
 
 /// Parses a program and everything it imports, and joins it all.
-pub fn load(sources: &mut Sources) -> Result<Module> {
+pub fn load(sources: &mut Sources, copies: &Copies) -> Result<Module> {
+    sources.files.truncate(1);
     let text = sources.files[0].text.clone();
-    let mut loader = Loader { sources, units: Vec::new(), library: Vec::new(), builtins: HashSet::new(), inner: Vec::new() };
+    let mut loader = Loader {
+        sources,
+        units: Vec::new(),
+        library: Vec::new(),
+        builtins: HashSet::new(),
+        inner: Vec::new(),
+        originals: HashMap::new(),
+        copies,
+        wanted: Vec::new(),
+    };
     let main = loader.parse(String::new(), 0, &text, false, false)?;
     // The main file is last, when it is known which builtins others use.
     for unit in (main + 1..loader.units.len()).chain([main]) {
         loader.resolve(unit)?;
     }
+    loader.make_copies()?;
     let mut body = Vec::new();
     for unit in std::mem::take(&mut loader.library) {
         loader.place(unit, &mut body);
@@ -472,8 +496,15 @@ impl Loader<'_> {
     fn resolve(&mut self, unit: usize) -> Result<()> {
         let body = std::mem::take(&mut self.units[unit].body);
         let mut pieces = Vec::new();
-        let mut resolver = Resolver { loader: self, unit, scopes: Vec::new(), assigned: Vec::new() };
+        let mut resolver = Resolver::new(self, unit, None);
         for mut stmt in body {
+            if let StmtKind::ClassDef(def) = &stmt.kind {
+                let name = resolver.loader.mangled(unit, &def.name);
+                if is_copied(&name) {
+                    resolver.loader.originals.insert(name, (unit, stmt));
+                    continue;
+                }
+            }
             if matches!(stmt.kind, StmtKind::Import(_) | StmtKind::ImportFrom { .. }) {
                 let runs = resolver.loader.run_by(unit, &stmt)?;
                 pieces.extend(runs.into_iter().map(Piece::Run));
@@ -484,6 +515,27 @@ impl Loader<'_> {
             pieces.push(Piece::Stmt(stmt));
         }
         self.units[unit].resolved = pieces;
+        Ok(())
+    }
+
+    /// Adds the copies of classes to their modules. A copy can need others.
+    fn make_copies(&mut self) -> Result<()> {
+        let mut done = HashSet::new();
+        let mut made = Vec::new();
+        while let Some(copy) = self.wanted.pop() {
+            if !done.insert(copy.clone()) {
+                continue;
+            }
+            let (unit, mut stmt) = self.originals[original(&copy).expect("a copy")].clone();
+            let StmtKind::ClassDef(def) = &mut stmt.kind else { unreachable!("only classes are copied") };
+            def.name = copy.clone();
+            Resolver::new(self, unit, Some(copy)).class(def, None)?;
+            made.push((unit, stmt));
+        }
+        // The copy of a base class is found after the class that needs it.
+        for (unit, stmt) in made.into_iter().rev() {
+            self.units[unit].resolved.push(Piece::Stmt(stmt));
+        }
         Ok(())
     }
 
@@ -538,9 +590,31 @@ struct Resolver<'l, 'a> {
     scopes: Vec<HashMap<String, Local>>,
     /// For each function around, the variables of modules that it assigns.
     assigned: Vec<Vec<String>>,
+    /// The copy of a class that this is in.
+    copy: Option<String>,
+    /// Whether a name only asks for a class, as in `isinstance(x, deque)`. That
+    /// means all copies.
+    asks: bool,
 }
 
-impl Resolver<'_, '_> {
+impl<'l, 'a> Resolver<'l, 'a> {
+    fn new(loader: &'l mut Loader<'a>, unit: usize, copy: Option<String>) -> Resolver<'l, 'a> {
+        Resolver { loader, unit, scopes: Vec::new(), assigned: Vec::new(), copy, asks: false }
+    }
+
+    /// Replaces the name of a class by the one of the copy for this place.
+    fn choose_copy(&mut self, name: &mut String, pos: Pos) {
+        if self.asks || !is_copied(name) {
+            return;
+        }
+        // A class that creates objects of itself means the same copy.
+        *name = match &self.copy {
+            Some(copy) if original(copy) == Some(name) => copy.clone(),
+            copy => self.loader.copies.name(name, pos, copy.as_deref()),
+        };
+        self.loader.wanted.push(name.clone());
+    }
+
     /// `None` for variables of functions and for builtins, which stay as they are.
     fn lookup(&mut self, name: &str) -> Option<Binding> {
         for scope in self.scopes.iter().rev() {
@@ -568,7 +642,10 @@ impl Resolver<'_, '_> {
 
     fn name(&mut self, name: &mut String, pos: Pos) -> Result<()> {
         match self.lookup(name) {
-            Some(Binding::Name(new)) => *name = new,
+            Some(Binding::Name(new)) => {
+                *name = new;
+                self.choose_copy(name, pos);
+            }
             Some(_) => return err(pos, format!("'{name}' is a module, which can only be used as in '{name}.something'")),
             None => {}
         }
@@ -588,14 +665,39 @@ impl Resolver<'_, '_> {
         Ok(binding.filter(|binding| !matches!(binding, Binding::Name(_))))
     }
 
+    /// The function that `chain.from_iterable` and the like stand for. A library
+    /// module calls it `_chain_from_iterable`.
+    fn library_attribute(&mut self, object: &Expr, name: &str) -> Result<Option<String>> {
+        let binding = match &object.kind {
+            ExprKind::Name(name) => self.lookup(name),
+            ExprKind::Attribute { object: module, name } => match self.module(module)? {
+                Some(Binding::Module(unit)) => Some(self.loader.member(unit, name, object.pos)?),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(Binding::Name(full)) = binding else { return Ok(None) };
+        let Some((function, module)) = full.split_once(MODULE_MARK) else { return Ok(None) };
+        let known = |unit: &Unit| unit.library && unit.name.replace('.', "/") == module;
+        let Some(unit) = self.loader.units.iter().position(known) else { return Ok(None) };
+        let name = format!("_{function}_{name}");
+        Ok(self.loader.is_global(unit, &name).then(|| self.loader.mangled(unit, &name)))
+    }
+
     /// The full name of `object.name` if the object is a module.
     fn member(&mut self, object: &Expr, name: &str, pos: Pos) -> Result<Option<String>> {
+        if let Some(function) = self.library_attribute(object, name)? {
+            return Ok(Some(function));
+        }
         match self.module(object)? {
             None | Some(Binding::Name(_)) => Ok(None),
             Some(Binding::Typing) => Ok(Some(name.into())),
             Some(Binding::Module(unit)) if name == "__name__" => Ok(Some(format!("'{}", self.loader.units[unit].name))),
             Some(Binding::Module(unit)) => match self.loader.member(unit, name, pos)? {
-                Binding::Name(name) => Ok(Some(name)),
+                Binding::Name(mut name) => {
+                    self.choose_copy(&mut name, pos);
+                    Ok(Some(name))
+                }
                 _ => err(pos, format!("'{name}' is a module, which can only be used as in '{name}.something'")),
             },
         }
@@ -624,9 +726,11 @@ impl Resolver<'_, '_> {
     fn annotation(&mut self, annotation: &mut Annotation) {
         let name = &mut annotation.name;
         // Annotations can contain anything, so mistakes do not matter.
-        if !name.is_empty() && self.dotted(name, Pos::default()).is_err() {
+        let asks = std::mem::replace(&mut self.asks, true);
+        if !name.is_empty() && self.dotted(name, Pos::default()).is_err() || is_copied(name) {
             name.clear();
         }
+        self.asks = asks;
         annotation.args.iter_mut().for_each(|arg| self.annotation(arg));
     }
 
@@ -1007,6 +1111,22 @@ impl Resolver<'_, '_> {
             },
             ExprKind::Call { function, args, keywords } => {
                 self.name(function, pos)?;
+                if let ("isinstance" | "issubclass", [value, class]) = (function.as_str(), &mut args[..]) {
+                    self.expr(value)?;
+                    self.asks = true;
+                    let done = self.expr(class);
+                    self.asks = false;
+                    return done;
+                }
+                if DICT_CLASSES.iter().any(|(class, before)| original(function) == Some(class) && args.len() <= *before) && !keywords.is_empty() {
+                    // Counter(a=1) is Counter({"a": 1}).
+                    let items = std::mem::take(keywords).into_iter();
+                    let text = |name| Expr { kind: ExprKind::Str(name), pos };
+                    if function.starts_with("defaultdict") && args.is_empty() {
+                        args.push(Expr { kind: ExprKind::None, pos });
+                    }
+                    args.push(Expr { kind: ExprKind::Dict(items.map(|(name, value)| (text(name), value)).collect()), pos });
+                }
                 self.exprs(args)?;
                 let mode = args.get(1).or(keywords.iter().find(|(name, _)| name == "mode").map(|(_, mode)| mode));
                 match mode {

@@ -1,5 +1,6 @@
 //! The typed tree: names are resolved and every expression has a static type.
 
+use crate::copies;
 use crate::runtime::Native;
 use crate::error::Pos;
 use crate::parser::ast::{BinaryOp, CompareOp};
@@ -505,6 +506,13 @@ impl Type {
             (Type::None, ty) | (ty, Type::None) if ty.is_nullable() => ty,
             (Type::Function(a), Type::Function(b)) => Type::Function(a.union(b)),
             (Type::Class(a), Type::Class(b)) => {
+                for (a, b) in a.ancestors().flat_map(|a| b.ancestors().map(move |b| (a, b))) {
+                    if copies::are_copies(&a.0.name, &b.0.name) {
+                        // The program is typed again, so this does not matter.
+                        copies::meet(&a.0.name, &b.0.name);
+                        return Some(Type::Class(if a.0.id < b.0.id { a } else { b }));
+                    }
+                }
                 // The last one is the most special one.
                 Type::Class(a.ancestors().filter(|class| b.is_a(*class)).max_by_key(|class| class.0.id)?)
             }
@@ -515,6 +523,18 @@ impl Type {
             (a, b) => a.join_parts(b, Type::merge)?,
         };
         (merged.depth() <= MAX_DEPTH).then_some(merged)
+    }
+
+    /// Whether this is an object of a library class that is a dict in Python.
+    pub fn is_dict_object(self) -> bool {
+        let Type::Class(class) = self else { return false };
+        class.ancestors().any(|class| copies::original(&class.0.name) == Some(copies::DICT))
+    }
+
+    /// Notes that values of the two types are compared. Copies of a class must
+    /// be the same one for that, see [`copies`].
+    pub fn meet(self, other: Type) {
+        let _ = self.mix(other);
     }
 
     // ---- Values of several types ----
