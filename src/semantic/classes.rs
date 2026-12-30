@@ -794,6 +794,24 @@ impl Initializer<'_, '_> {
     }
 }
 
+/// Whether values of a type are instances of the builtin type with this name.
+/// `None` if there is no such type.
+fn is_builtin(ty: Type, name: &str) -> Option<bool> {
+    Some(match name {
+        "int" => matches!(ty, Type::Int | Type::Big | Type::Bool),
+        "float" => ty == Type::Float,
+        "complex" => ty == Type::Complex,
+        "bool" => ty == Type::Bool,
+        "str" => ty == Type::Str,
+        "bytes" => ty == Type::Bytes,
+        "list" => matches!(ty, Type::List(_)),
+        "dict" => matches!(ty, Type::Dict(..)),
+        "set" => matches!(ty, Type::Set(_)),
+        "tuple" => matches!(ty, Type::Tuple(_)),
+        _ => return None,
+    })
+}
+
 impl<'a> Analyzer<'a> {
     // ---- Finding classes and what is in them ----
 
@@ -867,7 +885,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// The class and its subclasses.
-    fn family(&self, class: Class) -> Vec<Class> {
+    pub(super) fn family(&self, class: Class) -> Vec<Class> {
         self.classes.iter().map(|c| c.info).filter(|c| c.is_a(class)).collect()
     }
 
@@ -1128,6 +1146,9 @@ impl<'a> Analyzer<'a> {
 
     pub(super) fn attribute_of(&mut self, cx: &mut Context, mut object: Expr, name: &str, pos: Pos) -> Result<Expr> {
         self.some_object(&mut object, name);
+        if object.ty.is_mixed() {
+            return self.mixed_attribute(cx, object, name, pos);
+        }
         let class = match object.ty {
             Type::Class(class) => class,
             Type::Function(_) if name == "__name__" => {
@@ -1185,7 +1206,7 @@ impl<'a> Analyzer<'a> {
             }
             for (variable, classes) in variables {
                 let value = self.load(cx, &variable, pos)?;
-                let Some(merged) = ty.merge(value.ty) else {
+                let Some(merged) = ty.mix(value.ty) else {
                     return err(pos, format!("the attribute '{name}' is {ty}, but '{variable}' is {}", value.ty));
                 };
                 ty = merged;
@@ -1220,9 +1241,8 @@ impl<'a> Analyzer<'a> {
 
     pub(super) fn assign_field(&mut self, id: usize, name: &str, ty: Type, pos: Pos) -> Result<()> {
         let field = &mut self.fields[id];
-        let Some(merged) = field.ty.merge(ty) else {
-            let hint = if (field.ty, ty) == (Type::Int, Type::Float) { "; start it as a float, such as 0.0" } else { "" };
-            return err(pos, format!("cannot assign {ty} to the attribute '{name}', which is {}{hint}", field.ty));
+        let Some(merged) = field.ty.mix(ty) else {
+            return err(pos, format!("cannot assign {ty} to the attribute '{name}', which is {}", field.ty));
         };
         self.changed |= merged != field.ty;
         field.ty = merged;
@@ -1426,7 +1446,7 @@ impl<'a> Analyzer<'a> {
             }
             returns = true;
             let ret = self.instances[function].ret;
-            let Some(merged) = ty.merge(ret) else {
+            let Some(merged) = ty.mix(ret) else {
                 return err(pos, format!("the methods '{name}' of different classes return {ty} and {ret}"));
             };
             ty = merged;
@@ -1446,6 +1466,7 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 let ty = if let Type::Optional(_) = instance.ret { ty } else { ty.some() };
+                let ty = instance.ret.shaped(ty);
                 if instance.ret != Type::None {
                     self.changed |= instance.ret != ty;
                     instance.ret = ty;
@@ -1849,6 +1870,7 @@ impl<'a> Analyzer<'a> {
         let object = Box::new(self.expr(cx, object)?);
         let wanted = if let ast::ExprKind::Tuple(items) = &wanted.kind { &items[..] } else { std::slice::from_ref(wanted) };
         let (mut classes, mut otherwise) = (BTreeSet::new(), false);
+        let mut names = Vec::new();
         for item in wanted {
             if let Some(class) = self.class_ref(cx, item) {
                 classes.extend(self.family(class).into_iter().map(|class| class.0.id));
@@ -1864,19 +1886,18 @@ impl<'a> Analyzer<'a> {
             if !self.strict && self.classes.iter().any(|class| class.def.name == *name) {
                 continue;
             }
-            otherwise |= match (name.as_str(), object.ty.some()) {
-                ("int", ty) => matches!(ty, Type::Int | Type::Big | Type::Bool),
-                ("float", ty) => ty == Type::Float,
-                ("complex", ty) => ty == Type::Complex,
-                ("bool", ty) => ty == Type::Bool,
-                ("str", ty) => ty == Type::Str,
-                ("bytes", ty) => ty == Type::Bytes,
-                ("list", ty) => matches!(ty, Type::List(_)),
-                ("dict", ty) => matches!(ty, Type::Dict(..)),
-                ("set", ty) => matches!(ty, Type::Set(_)),
-                ("tuple", ty) => matches!(ty, Type::Tuple(_)),
-                _ => return err(item.pos, format!("'{name}' is not a class")),
+            let Some(result) = is_builtin(object.ty.some(), name) else {
+                return err(item.pos, format!("'{name}' is not a class"));
             };
+            otherwise |= result;
+            names.push(name);
+        }
+        if object.ty.is_mixed() {
+            let is = |ty| {
+                let any_object = otherwise && names.is_empty();
+                any_object || names.iter().any(|name| is_builtin(ty, name) == Some(true))
+            };
+            return self.mixed_is_instance(cx, *object, classes.into_iter().collect(), is, pos);
         }
         let kind = ExprKind::IsInstance { object, classes: classes.into_iter().collect(), otherwise };
         Ok(Expr { kind, ty: Type::Bool, pos })
@@ -1965,7 +1986,7 @@ impl<'a> Analyzer<'a> {
 }
 
 /// The name of the method for an operator, without the underscores.
-fn operator_name(op: BinaryOp) -> &'static str {
+pub(super) fn operator_name(op: BinaryOp) -> &'static str {
     match op {
         BinaryOp::Add => "add",
         BinaryOp::Sub => "sub",

@@ -31,6 +31,10 @@ pub enum Type {
     Function(Functions),
     /// A number, text or container, or `None`.
     Optional(&'static Type),
+    /// One of several types, which each value knows itself. They are in a fixed
+    /// order, and values of any two of them can be told apart, see
+    /// [`Type::is_like`]. None is not one of them.
+    Mixed(&'static [Type]),
     /// A generator, or what `iter`, `enumerate` and the like return.
     Iterator(&'static Steps),
     /// What calling an `async` function returns, with the type of its result.
@@ -215,7 +219,7 @@ impl Type {
     /// Whether values are pointers to reference-counted objects.
     pub fn is_heap(self) -> bool {
         matches!(self, Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_))
-            || matches!(self, Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..))
+            || matches!(self, Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Mixed(_))
             || self.is_nullable()
             || matches!(self, Type::Optional(inner) if inner.is_heap())
     }
@@ -319,16 +323,22 @@ impl Type {
         })
     }
 
-    /// Merges the parts of two types of the same form.
-    fn merge_parts(self, other: Type) -> Option<Type> {
+    /// Joins the parts of two types of the same form.
+    fn join_parts(self, other: Type, join: fn(Type, Type) -> Option<Type>) -> Option<Type> {
         Some(match (self, other) {
-            (Type::Iterator(a), Type::Iterator(b)) => {
-                Type::iterator(a.item.merge(b.item)?, a.sent.merge(b.sent)?, a.result.merge(b.result)?)
+            (Type::List(a), Type::List(b)) => join(*a, *b)?.list(),
+            (Type::Set(a), Type::Set(b)) => join(*a, *b)?.set(),
+            (Type::Dict(k, v), Type::Dict(l, w)) => Type::dict(join(*k, *l)?, join(*v, *w)?),
+            (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
+                Type::tuple(a.iter().zip(b).map(|(a, b)| join(*a, *b)).collect::<Option<_>>()?)
             }
-            (Type::Coroutine(a), Type::Coroutine(b)) => Type::coroutine(a.merge(*b)?),
-            (Type::Task(a), Type::Task(b)) => Type::task(a.merge(*b)?),
+            (Type::Iterator(a), Type::Iterator(b)) => {
+                Type::iterator(join(a.item, b.item)?, join(a.sent, b.sent)?, join(a.result, b.result)?)
+            }
+            (Type::Coroutine(a), Type::Coroutine(b)) => Type::coroutine(join(*a, *b)?),
+            (Type::Task(a), Type::Task(b)) => Type::task(join(*a, *b)?),
             (Type::View(view, k, v), Type::View(other, l, w)) if view == other => {
-                Type::View(view, k.merge(*l)?.leak(), v.merge(*w)?.leak())
+                Type::View(view, join(*k, *l)?.leak(), join(*v, *w)?.leak())
             }
             _ => return None,
         })
@@ -348,14 +358,14 @@ impl Type {
     /// The common type of a tuple's items, if there is one.
     pub fn common_item(self) -> Option<Type> {
         let Type::Tuple(items) = self else { return None };
-        items.iter().try_fold(Type::Unknown, |common, item| common.merge(*item))
+        items.iter().try_fold(Type::Unknown, |common, item| common.mix(*item))
     }
 
     /// Whether values can be dict keys: what they are equal to must never change.
     pub fn is_hashable(self) -> bool {
         match self {
             Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::View(..) => false,
-            Type::Tuple(items) => items.iter().all(|item| item.is_hashable()),
+            Type::Tuple(items) | Type::Mixed(items) => items.iter().all(|item| item.is_hashable()),
             Type::Optional(inner) => inner.is_hashable(),
             Type::Class(class) => class.0.can_hash,
             _ => true,
@@ -378,6 +388,8 @@ impl Type {
             Type::Tuple(items) => items.iter().all(|item| *item == Type::None || item.is_ordered()),
             // Fails when it meets None.
             Type::Optional(inner) => inner.is_ordered(),
+            // So does this if two values do not go together.
+            Type::Mixed(all) => all.iter().any(|ty| ty.is_ordered()),
             Type::Class(class) => class.0.is_ordered,
             _ => true,
         }
@@ -389,7 +401,7 @@ impl Type {
             Type::Class(class) => class.0.has_hooks,
             Type::List(item) | Type::Set(item) => item.has_hooks(),
             Type::Dict(key, value) => key.has_hooks() || value.has_hooks(),
-            Type::Tuple(items) => items.iter().any(|item| item.has_hooks()),
+            Type::Tuple(items) | Type::Mixed(items) => items.iter().any(|item| item.has_hooks()),
             Type::Optional(inner) => inner.has_hooks(),
             Type::View(_, key, value) => key.has_hooks() || value.has_hooks(),
             _ => false,
@@ -417,7 +429,7 @@ impl Type {
             Type::Unknown => true,
             Type::List(item) | Type::Set(item) => item.has_unknown(),
             Type::Dict(key, value) => key.has_unknown() || value.has_unknown(),
-            Type::Tuple(items) => items.iter().any(|item| item.has_unknown()),
+            Type::Tuple(items) | Type::Mixed(items) => items.iter().any(|item| item.has_unknown()),
             Type::Optional(inner) => inner.has_unknown(),
             _ => self.parts().is_some_and(|parts| parts.iter().any(|(ty, optional)| !optional && ty.has_unknown())),
         }
@@ -428,19 +440,18 @@ impl Type {
             Type::Tuple(items) => 1 + items.iter().map(|item| item.depth()).max().unwrap_or(0),
             Type::List(item) | Type::Set(item) | Type::Dict(_, item) => 1 + item.depth(),
             Type::Optional(inner) => inner.depth(),
+            Type::Mixed(all) => all.iter().map(|ty| ty.depth()).max().unwrap_or(0),
             _ => self.parts().map_or(0, |parts| 1 + parts.iter().map(|(ty, _)| ty.depth()).max().unwrap_or(0)),
         }
     }
 
     /// Combines what is known about one type from two places. `None` if they
-    /// contradict each other.
+    /// contradict each other, unless values are known to have several types.
     pub fn merge(self, other: Type) -> Option<Type> {
         let merged = match (self, other) {
             (a, b) if a == b => a,
             (Type::Unknown, known) | (known, Type::Unknown) => known,
             (Type::Int, Type::Big) | (Type::Big, Type::Int) => Type::Big,
-            (Type::List(a), Type::List(b)) => a.merge(*b)?.list(),
-            (Type::Set(a), Type::Set(b)) => a.merge(*b)?.set(),
             // These types include None.
             (Type::None, ty) | (ty, Type::None) if ty.is_nullable() => ty,
             (Type::Function(a), Type::Function(b)) => Type::Function(a.union(b)),
@@ -448,16 +459,153 @@ impl Type {
                 // The last one is the most special one.
                 Type::Class(a.ancestors().filter(|class| b.is_a(*class)).max_by_key(|class| class.0.id)?)
             }
-            (Type::Dict(k, v), Type::Dict(l, w)) => Type::dict(k.merge(*l)?, v.merge(*w)?),
-            (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
-                Type::tuple(a.iter().zip(b).map(|(a, b)| a.merge(*b)).collect::<Option<_>>()?)
-            }
             (Type::None, ty) | (ty, Type::None) => ty.or_none(),
             (Type::Optional(a), Type::Optional(b)) => a.merge(*b)?.or_none(),
             (Type::Optional(a), b) | (b, Type::Optional(a)) => a.merge(b)?.or_none(),
-            (a, b) => a.merge_parts(b)?,
+            (Type::Mixed(_), _) | (_, Type::Mixed(_)) => self.mix(other)?,
+            (a, b) => a.join_parts(b, Type::merge)?,
         };
         (merged.depth() <= MAX_DEPTH).then_some(merged)
+    }
+
+    // ---- Values of several types ----
+
+    /// The type of what can have one type or the other. Where `merge` finds no
+    /// common type, values have to say which type they have. `None` if the type
+    /// would be nested too deeply, or if values could not be told apart.
+    pub fn mix(self, other: Type) -> Option<Type> {
+        let mixed = match (self, other) {
+            (a, b) if a == b => a,
+            (Type::Unknown, known) | (known, Type::Unknown) => known,
+            (Type::None, ty) | (ty, Type::None) => ty.or_none(),
+            (Type::Optional(a), b) | (b, Type::Optional(a)) => a.mix(b.some())?.or_none(),
+            (a, b) if a.is_like(b) && !matches!(a, Type::Mixed(_)) => match a.join_parts(b, Type::mix) {
+                Some(ty) => ty,
+                None => a.merge(b)?,
+            },
+            _ => {
+                let mut all = self.members();
+                for ty in other.members() {
+                    let mut ty = ty;
+                    // Two classes can both have something in common with a third.
+                    while let Some(at) = all.iter().position(|known| known.is_like(ty)) {
+                        ty = all.remove(at).mix(ty)?;
+                    }
+                    all.push(ty);
+                }
+                let has = |test: fn(&Type) -> bool| all.iter().any(test);
+                if has(|ty| matches!(ty, Type::Iterator(_))) && has(|ty| matches!(ty, Type::Coroutine(_))) {
+                    return None;
+                }
+                Type::one_of(all)
+            }
+        };
+        (mixed.depth() <= MAX_DEPTH).then_some(mixed)
+    }
+
+    /// The type of values that have one of these types.
+    pub fn one_of(mut all: Vec<Type>) -> Type {
+        if all.len() == 1 {
+            return all[0];
+        }
+        all.sort_by_key(|ty| ty.form());
+        let can_be_none = all.iter().any(|ty| ty.is_nullable());
+        let mixed = Type::Mixed(all.leak());
+        if can_be_none { mixed.or_none() } else { mixed }
+    }
+
+    /// The types that a value other than None can have.
+    pub fn members(self) -> Vec<Type> {
+        match self.some() {
+            Type::Mixed(all) => all.to_vec(),
+            Type::None | Type::Unknown => Vec::new(),
+            ty => vec![ty],
+        }
+    }
+
+    pub fn is_mixed(self) -> bool {
+        matches!(self.some(), Type::Mixed(_))
+    }
+
+    /// Whether the type of a value itself, or that of something in it, is mixed.
+    pub fn has_mixed(self) -> bool {
+        match self {
+            Type::Mixed(_) => true,
+            Type::List(item) | Type::Set(item) | Type::Optional(item) => item.has_mixed(),
+            Type::Dict(key, value) => key.has_mixed() || value.has_mixed(),
+            Type::Tuple(items) => items.iter().any(|item| item.has_mixed()),
+            _ => self.parts().is_some_and(|parts| parts.iter().any(|(ty, _)| ty.has_mixed())),
+        }
+    }
+
+    /// What tells types apart when the program runs, as far as it does not
+    /// depend on classes.
+    pub fn form(self) -> (u8, usize) {
+        match self {
+            Type::Int | Type::Big => (0, 0),
+            Type::Bool => (1, 0),
+            Type::Float => (2, 0),
+            Type::Complex => (3, 0),
+            Type::Str => (4, 0),
+            Type::Bytes => (5, 0),
+            Type::List(_) => (6, 0),
+            Type::Dict(..) => (7, 0),
+            Type::Set(_) => (8, 0),
+            Type::Tuple(items) => (9, items.len()),
+            Type::Class(class) => (10, class.0.id),
+            Type::Function(_) => (11, 0),
+            Type::Iterator(_) => (12, 0),
+            Type::Coroutine(_) => (13, 0),
+            Type::Task(_) => (14, 0),
+            Type::View(view, ..) => (15, view as usize),
+            Type::None | Type::Unknown | Type::Optional(_) | Type::Mixed(_) => (16, 0),
+        }
+    }
+
+    /// Whether values of the types cannot be told apart, so that a mixed type
+    /// has at most one of them.
+    pub fn is_like(self, other: Type) -> bool {
+        match (self, other) {
+            (Type::Class(_), Type::Class(_)) => self.merge(other).is_some(),
+            _ => self.form() == other.form(),
+        }
+    }
+
+    /// What a type that includes this one says about the contents of values. A
+    /// value itself keeps its type, as it can be converted.
+    pub fn shaped(self, whole: Type) -> Type {
+        let shaped = match (self.some(), whole.some()) {
+            (Type::Mixed(all), whole) => {
+                let shape = |ty: &Type| if whole.is_mixed() || ty.is_like(whole) { ty.shaped(whole) } else { *ty };
+                Type::one_of(all.iter().map(shape).collect())
+            }
+            (ty, Type::Mixed(all)) => all.iter().find(|other| ty.is_like(**other)).map_or(ty, |other| ty.shaped(*other)),
+            (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() && whole.has_mixed() => {
+                let items = a.iter().zip(b).map(|(a, b)| if *a == Type::Unknown { *b } else { a.shaped(*b) });
+                let ty = Type::tuple(items.collect());
+                return if matches!(whole, Type::Optional(_)) { ty.or_none() } else { ty };
+            }
+            _ => return whole,
+        };
+        if matches!(self, Type::Optional(_)) { shaped.or_none() } else { shaped }
+    }
+
+    /// Whether this has the type wanted, or could still turn out to have it.
+    pub fn suits(self, wanted: Type) -> bool {
+        self.merge(wanted).is_some() && self.has_mixed() == wanted.has_mixed()
+    }
+
+    /// Whether no value of one type can be equal to one of the other.
+    pub fn is_unlike(self, other: Type) -> bool {
+        let is_number = |ty: &Type| ty.is_numeric() || *ty == Type::Complex;
+        let unlike = |a: &Type, b: &Type| {
+            let hooks = a.has_hooks() || b.has_hooks();
+            !hooks && !(is_number(a) && is_number(b)) && !a.is_like(*b)
+        };
+        let known = self != Type::Unknown && other != Type::Unknown;
+        let others = other.members();
+        known && !(self.can_be_none() && other.can_be_none())
+            && self.members().iter().all(|a| others.iter().all(|b| unlike(a, b)))
     }
 }
 
@@ -483,6 +631,7 @@ impl Type {
             (Type::Dict(k, v), Type::Dict(l, w)) => k.is_compatible(*l) && v.is_compatible(*w),
             (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.is_compatible(*b)),
             (Type::Optional(a), Type::Optional(b)) => a.is_compatible(*b),
+            (Type::Mixed(a), Type::Mixed(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.is_compatible(*b)),
             _ => self == other || self.same_form(other, Type::is_compatible),
         }
     }
@@ -500,13 +649,41 @@ impl Type {
             (Type::Dict(k, v), Type::Dict(l, w)) => k.accepts(*l) && v.accepts(*w),
             (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.accepts(*b)),
             (Type::Optional(a), Type::Optional(b)) => a.accepts(*b),
+            (Type::Mixed(a), Type::Mixed(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.accepts(*b)),
             _ => self.is_compatible(other) || self.same_form(other, Type::accepts),
+        }
+    }
+}
+
+impl Type {
+    /// Its name without the contents of what is in it.
+    fn outline(self) -> String {
+        match self {
+            Type::Mixed(all) => all.iter().map(|ty| ty.outline()).collect::<Vec<_>>().join(" or "),
+            Type::Optional(inner) => format!("{} or None", inner.outline()),
+            Type::List(_) => "list[...]".into(),
+            Type::Set(_) => "set[...]".into(),
+            Type::Dict(..) => "dict[...]".into(),
+            Type::Tuple(_) => "tuple[...]".into(),
+            ty => ty.to_string(),
         }
     }
 }
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.depth() > 4 {
+            match self {
+                Type::List(item) => return write!(f, "list[{}]", item.outline()),
+                Type::Set(item) => return write!(f, "set[{}]", item.outline()),
+                Type::Dict(key, value) => return write!(f, "dict[{key}, {}]", value.outline()),
+                Type::Tuple(items) => {
+                    let items: Vec<String> = items.iter().map(|item| item.outline()).collect();
+                    return write!(f, "tuple[{}]", items.join(", "));
+                }
+                _ => {}
+            }
+        }
         f.write_str(match self {
             Type::List(item) => return write!(f, "list[{item}]"),
             Type::Set(item) => return write!(f, "set[{item}]"),
@@ -516,6 +693,10 @@ impl fmt::Display for Type {
                 return write!(f, "tuple[{}]", items.join(", "));
             }
             Type::Optional(inner) => return write!(f, "{inner} or None"),
+            Type::Mixed(all) => {
+                let all: Vec<String> = all.iter().map(Type::to_string).collect();
+                return f.write_str(&all.join(" or "));
+            }
             Type::Class(class) => class.0.name.trim_start_matches('@'),
             Type::Function(_) => "function",
             Type::Iterator(steps) => return write!(f, "iterator[{}]", steps.item),
@@ -844,6 +1025,14 @@ pub enum ExprKind {
     /// The value of an `Optional` type, as the type without `None`. If it is None
     /// after all, that is an error with this text.
     Unwrap { value: Box<Expr>, message: String },
+    /// A value of a mixed type, as one or some of its types. If it is none of
+    /// them, that is an error with this text, in which `{}` stands for the name
+    /// of the type. Without a text, the type is certain.
+    Cast { value: Box<Expr>, message: Option<String> },
+    /// Whether a value of a mixed type has one of these types.
+    IsType { value: Box<Expr>, types: Vec<Type> },
+    /// Fails with this text.
+    Fail(String),
     /// A value that is evaluated already. Only the lowering makes these.
     Evaluated(u32),
     /// Fails if a list or dict cannot be unpacked into the parameters of a
@@ -962,6 +1151,7 @@ pub enum Method {
     ListSorted,
     ListSumInt,
     ListSumFloat,
+    ListSumMixed,
     /// (whether to find the maximum)
     ListExtreme,
     /// (keys, whether to find the maximum)

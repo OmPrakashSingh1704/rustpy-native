@@ -39,9 +39,9 @@ fn fact(name: &str) -> String {
 /// assign.
 pub(super) fn without_facts(flow: &mut Flow, names: &HashSet<String>) {
     if let Some(known) = flow {
-        known.retain(|entry| match entry.strip_suffix('?') {
+        known.retain(|entry| match entry.split_once('?') {
             // Some variables have other names inside, such as `name@value`.
-            Some(name) => !names.contains(name.split('@').next().unwrap_or(name)),
+            Some((name, _)) => !names.contains(name.split('@').next().unwrap_or(name)),
             None => true,
         });
     }
@@ -49,13 +49,20 @@ pub(super) fn without_facts(flow: &mut Flow, names: &HashSet<String>) {
 
 pub(super) fn learn(flow: &mut Flow, facts: Vec<String>) {
     if let Some(known) = flow {
-        known.extend(facts);
+        for fact in facts {
+            if let Some((name, _)) = fact.split_once("?+") {
+                // This is more exact than what was known.
+                known.retain(|entry| entry.strip_prefix(name).map_or(true, |rest| !rest.starts_with("?+")));
+            }
+            known.insert(fact);
+        }
     }
 }
 
 impl<'a> Analyzer<'a> {
     /// Remembers whether a variable that is assigned now can be None.
     pub(super) fn note(&self, cx: &mut Context, name: &str, ty: Type) {
+        self.note_types(cx, name, ty);
         let fact = fact(cx.scoped(name));
         if let Some(known) = &mut cx.flow {
             if matches!(ty, Type::Optional(_) | Type::None | Type::Unknown) {
@@ -98,6 +105,7 @@ impl<'a> Analyzer<'a> {
             ExprKind::Not(e) => self.facts(cx, e, !outcome),
             ExprKind::Truthy(e) if outcome => of(e),
             ExprKind::IsInstance { object, .. } if outcome => of(object),
+            ExprKind::IsType { value, types } => self.type_facts(cx, value, types, outcome),
             ExprKind::Is { left, right, negated } => compared(left, right, outcome != *negated),
             ExprKind::Compare { first, rest } => match &rest[..] {
                 [(ast::CompareOp::Eq, right)] => compared(first, right, outcome),
@@ -134,7 +142,7 @@ impl<'a> Analyzer<'a> {
         let simple = |e: &Expr| {
             matches!(e.kind, ExprKind::Load { .. } | ExprKind::Item | ExprKind::Int(_) | ExprKind::BigInt(_) | ExprKind::Float(_) | ExprKind::Str(_))
         };
-        if simple(left) && simple(right) {
+        if simple(left) && simple(right) && !left.ty.is_mixed() && !right.ty.is_mixed() {
             let (a, b) = (left.ty.python_name(), right.ty.python_name());
             self.some(left, operand_error(op, true, "NoneType", &b));
             self.some(right, operand_error(op, true, &a, "NoneType"));

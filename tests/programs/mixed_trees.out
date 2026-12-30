@@ -1,0 +1,16 @@
+[1, 'b']
+{'a': 1, 'b': 'two', 'c': None}
+1 a
+[]
+x
+0 0
+[3] two 1 None
+1 1
+bad bad
+None None
+V(3) V(3.5) V(7) V('ab')
+V(8) [V(1), 5, V(2)] True True False True
+6
+8.0
+10.0
+[12, 3, '+', 4, '*'] 60

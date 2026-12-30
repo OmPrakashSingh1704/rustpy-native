@@ -22,6 +22,7 @@
 
 mod bigint;
 mod generators;
+mod mixed;
 pub mod instruction;
 mod optional;
 mod suspend;
@@ -53,7 +54,7 @@ fn machine_type(ty: Type) -> Ty {
         Type::Bool => Ty::Bool,
         Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) => Ty::Ptr,
         Type::Tuple(_) | Type::Class(_) | Type::Function(_) => Ty::Ptr,
-        Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) => Ty::Ptr,
+        Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Mixed(_) => Ty::Ptr,
         // An Unknown variable is one that is never read.
         Type::Int | Type::None | Type::Unknown => Ty::I64,
         // There are three values.
@@ -91,6 +92,7 @@ fn kind(ty: Type) -> i64 {
         Type::View(View::Values, ..) => 12,
         Type::Iterator(_) | Type::Coroutine(_) => 13,
         Type::Task(_) => 14,
+        Type::Mixed(_) => 23,
     }
 }
 
@@ -136,6 +138,7 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::ListExtremeBy => (&rt::LIST_EXTREME_BY, true),
         Method::ListSumInt => (&rt::LIST_SUM_INT, true),
         Method::ListSumFloat => (&rt::LIST_SUM_FLOAT, true),
+        Method::ListSumMixed => (&rt::LIST_SUM_MIXED, true),
         Method::ListExtreme => (&rt::LIST_EXTREME, true),
         Method::DictGet => (&rt::DICT_GET, false),
         Method::DictPop => (&rt::DICT_POP, true),
@@ -335,7 +338,7 @@ fn avoids_attribute(expr: &Expr, name: &str) -> bool {
     match &expr.kind {
         ExprKind::Int(_) | ExprKind::BigInt(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Load { .. } => true,
         ExprKind::Attribute { object, name: other, .. } => other != name && avoids_attribute(object, name),
-        ExprKind::Require { object: e, .. } | ExprKind::Builtin { arg: e, .. } | ExprKind::Unwrap { value: e, .. } => {
+        ExprKind::Require { object: e, .. } | ExprKind::Builtin { arg: e, .. } | ExprKind::Unwrap { value: e, .. } | ExprKind::Cast { value: e, .. } => {
             avoids_attribute(e, name)
         }
         ExprKind::Item => true,
@@ -364,8 +367,8 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
         ExprKind::Load { var: loaded, .. } | ExprKind::Cell(loaded) => reads && *loaded == var,
         ExprKind::Neg(e) | ExprKind::Not(e) | ExprKind::Truthy(e) => reaches(e, var, reads),
         ExprKind::Builtin { arg, .. } => reaches(arg, var, reads),
-        ExprKind::Item | ExprKind::Evaluated(_) => false,
-        ExprKind::Unwrap { value, .. } => reaches(value, var, reads),
+        ExprKind::Item | ExprKind::Evaluated(_) | ExprKind::Fail(_) => false,
+        ExprKind::Unwrap { value, .. } | ExprKind::Cast { value, .. } | ExprKind::IsType { value, .. } => reaches(value, var, reads),
         ExprKind::List(items) | ExprKind::Tuple(items) | ExprKind::Concat(items) | ExprKind::Extreme { args: items, .. }
         | ExprKind::Native { args: items, .. } => {
             any(items)
@@ -475,7 +478,7 @@ fn circular(program: &typed::Program) -> Vec<bool> {
                 collect(*key, program, out);
                 collect(*value, program, out);
             }
-            Type::Tuple(items) => items.iter().for_each(|item| collect(*item, program, out)),
+            Type::Tuple(items) | Type::Mixed(items) => items.iter().for_each(|item| collect(*item, program, out)),
             _ => {}
         }
     }
@@ -956,6 +959,7 @@ impl<'a> Lowering<'a> {
             Type::View(..) => self.runtime_void(&rt::DICT_RELEASE, vec![value]),
             Type::Iterator(_) | Type::Coroutine(_) => self.runtime_void(&rt::GENERATOR_RELEASE, vec![value]),
             Type::Task(_) => self.runtime_void(&rt::TASK_RELEASE, vec![value]),
+            Type::Mixed(_) => self.runtime_void(&rt::MIXED_RELEASE, vec![value]),
             _ => {}
         }
     }
@@ -1030,6 +1034,17 @@ impl<'a> Lowering<'a> {
                 // It can be read together with class variables of another type.
                 let field_type = self.program.fields[field.id].ty;
                 let item = self.load_attribute(object.value.0, *field, field_type);
+                if field_type.some() != expr.ty.some() && (field_type.is_mixed() || expr.ty.is_mixed()) {
+                    // The converted value is a new object.
+                    self.retain((item, field_type));
+                    self.done(object);
+                    let item = self.convert((item, field_type), expr.ty);
+                    let owned = expr.ty.is_heap();
+                    if owned {
+                        self.hold((item, expr.ty));
+                    }
+                    return Operand { value: (item, expr.ty), owned };
+                }
                 let item = self.convert_simple((item, field_type), expr.ty);
                 let owned = expr.ty.is_heap() && (object.owned || !stable);
                 if owned {
@@ -1053,6 +1068,10 @@ impl<'a> Lowering<'a> {
                 let operand = self.operand_unless(!stable, value, &[]);
                 let inside = self.not_none(operand.value, message, expr.pos);
                 (inside.0, operand.owned)
+            }
+            ExprKind::Cast { value, message } => {
+                let operand = self.operand_unless(!stable, value, &[]);
+                return self.cast(operand, expr.ty, message, expr.pos);
             }
             ExprKind::TupleItem { base, index } => {
                 let tuple = self.operand_before(base, later);
@@ -1801,7 +1820,7 @@ impl<'a> Lowering<'a> {
                 items = self.tuple_items(object, types, 0..types.len());
                 let last = items.split_off(end);
                 let rest = items.split_off(before);
-                let item = rest.iter().try_fold(Type::Unknown, |common, (_, ty)| common.merge(*ty));
+                let item = rest.iter().try_fold(Type::Unknown, |common, (_, ty)| common.mix(*ty));
                 let item = item.expect("the analyzer checks that the types agree");
                 let rest = rest.into_iter().map(|value| (self.convert(value, item), item)).collect();
                 items.push((self.list(rest, item), item.list()));
@@ -2352,6 +2371,10 @@ impl<'a> Lowering<'a> {
             }
             Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) => self.bool(true),
             Type::Complex => self.runtime(&rt::COMPLEX_TRUTHY, vec![value]),
+            Type::Mixed(_) => {
+                let line = self.int(self.line as i64);
+                self.runtime(&rt::MIXED_TRUTHY, vec![value, line])
+            }
             Type::Big => {
                 // This is how zero looks.
                 let rhs = self.int(1);
@@ -2407,6 +2430,7 @@ impl<'a> Lowering<'a> {
             | ExprKind::TupleItem { .. }
             | ExprKind::Attribute { .. }
             | ExprKind::Require { .. }
+            | ExprKind::Cast { .. }
             | ExprKind::Unwrap { .. } => {
                 let item = self.operand(expr);
                 if !item.owned {
@@ -2516,6 +2540,17 @@ impl<'a> Lowering<'a> {
             | ExprKind::Close(_)
             | ExprKind::Async { .. } => self.step(expr),
             ExprKind::Same(value) => self.expr(value),
+            ExprKind::IsType { value, types } => {
+                let operand = self.operand(value);
+                let result = self.is_type(operand.value, types);
+                self.done(operand);
+                result
+            }
+            ExprKind::Fail(message) => {
+                let certain = self.bool(true);
+                self.fail_if(certain, message, expr.pos);
+                self.none(expr.ty)
+            }
             ExprKind::Method { method, object, args } => self.method(expr, *method, object, args),
             ExprKind::Extreme { args, max } => {
                 self.line = expr.pos.line;
@@ -2611,6 +2646,7 @@ impl<'a> Lowering<'a> {
                     Type::List(item) => *item,
                     _ => item.ty,
                 };
+                let wanted = if wanted.is_mixed() { wanted.or_none() } else { wanted };
                 let may_differ = wanted != Type::Unknown && !matches!(wanted, Type::Optional(_)) && !wanted.is_nullable();
                 if may_differ && (item.ty == Type::None || matches!(item.ty, Type::Optional(_))) {
                     let result = self.contains_unless_none(item, container, wanted, hooks);
@@ -2995,7 +3031,7 @@ impl<'a> Lowering<'a> {
             self.print(inside);
             return self.enter(end);
         }
-        if let Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Bytes | Type::Big | Type::Complex = ty {
+        if let Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Bytes | Type::Big | Type::Complex | Type::Mixed(_) = ty {
             let text = self.builtin(Builtin::Str, (value, ty), Pos::default());
             self.runtime_void(&rt::PRINT_STR, vec![text]);
             return self.release((text, Type::Str));
@@ -3061,6 +3097,12 @@ impl<'a> Lowering<'a> {
                 let item = self.define(|dst| Instruction::ToItem { dst, src: value.0 });
                 self.runtime(&rt::HASH, vec![kind, item])
             }
+            (Builtin::Str, Type::Mixed(_)) => self.runtime(&rt::MIXED_TO_STR, vec![value.0]),
+            (Builtin::Repr, Type::Mixed(_)) => {
+                let kind = self.int(kind(value.1));
+                self.runtime(&rt::VALUE_REPR, vec![value.0, kind])
+            }
+            (Builtin::TypeName, Type::Mixed(_)) => self.runtime(&rt::MIXED_TYPE_NAME, vec![value.0]),
             (Builtin::TypeName, Type::Class(_)) => self.runtime(&rt::OBJECT_TYPE_NAME, vec![value.0]),
             (Builtin::TypeName, Type::Iterator(_)) => self.runtime(&rt::GENERATOR_TYPE_NAME, vec![value.0]),
             (Builtin::Len, Type::View(..)) => self.list_len(value.0),
@@ -3125,6 +3167,10 @@ impl<'a> Lowering<'a> {
         if expr.ty.is_heap() {
             let is_list = !matches!(expr.ty, Type::Str | Type::Bytes);
             if is_list && op == BinaryOp::Add {
+                self.at = pos;
+                // Reports lists that look different.
+                self.needs_conversion(left.ty, expr.ty);
+                self.needs_conversion(right.ty, expr.ty);
                 let lhs = self.operand_before(left, &[right]);
                 let rhs = self.operand(right);
                 let result = self.runtime(&rt::LIST_CONCAT, vec![lhs.value.0, rhs.value.0]);
@@ -3236,7 +3282,13 @@ impl<'a> Lowering<'a> {
     }
 
     fn compare(&mut self, left: Value, op: CompareOp, right: Value) -> Reg {
+        let known = |ty: Type| !matches!(ty, Type::None | Type::Unknown | Type::Optional(_));
+        let equality = matches!(op, CompareOp::Eq | CompareOp::Ne);
+        if equality && known(left.1) && known(right.1) && left.1.is_unlike(right.1) && !left.1.is_mixed() && !right.1.is_mixed() {
+            return self.bool(op == CompareOp::Ne);
+        }
         match (left.1, right.1) {
+            (a, b) if a.is_mixed() || b.is_mixed() => self.compare_kinds(left, op, right),
             (Type::Optional(_), _) | (_, Type::Optional(_)) => self.compare_with_none(left, op, right),
             (Type::None, other) | (other, Type::None) => {
                 let same = if other == Type::None || other.is_nullable() {

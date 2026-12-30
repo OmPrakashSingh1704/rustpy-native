@@ -1345,6 +1345,8 @@ const KIND_INT_OR_NONE: i64 = 16;
 const KIND_FLOAT_OR_NONE: i64 = 17;
 const KIND_BOOL_OR_NONE: i64 = 18;
 const KIND_SET: i64 = 19;
+/// A [`PyMixed`], which has a kind of its own. `resolve` never gives it.
+const KIND_MIXED: i64 = 23;
 
 /// None among ints, floats and bools. The compiler makes sure that the int is
 /// never a number. The float is a NaN that no operation results in.
@@ -1373,6 +1375,7 @@ fn resolve(kind: i64, value: u64) -> (i64, u64) {
         KIND_DICT => (KIND_DICT, 0),
         KIND_TUPLE => (KIND_TUPLE, 0),
         kind @ (KIND_ITEMS..=KIND_TASK | KIND_SET) => (kind, 0),
+        KIND_MIXED => return unsafe { unmix(value) },
         kind => return (kind, value),
     };
     if value == none { (KIND_NONE, 0) } else { (kind, value) }
@@ -1382,6 +1385,14 @@ fn resolve(kind: i64, value: u64) -> (i64, u64) {
 fn convert(from: i64, value: u64, to: i64, line: i64) -> u64 {
     if from & 255 == to & 255 {
         return value;
+    }
+    if to & 255 == KIND_MIXED {
+        return match resolve(from, value) {
+            (KIND_NONE, _) => 0,
+            // It could be a big integer that is small.
+            _ if from & 255 == KIND_BIG => py_mixed_new(KIND_BIG, value) as u64,
+            (kind, value) => py_mixed_new(kind, value) as u64,
+        };
     }
     match (resolve(from, value), to & 255) {
         ((KIND_NONE, _), KIND_INT_OR_NONE) => NONE_INT,
@@ -1433,7 +1444,7 @@ unsafe fn retain_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64>
     if kind & 255 == KIND_BIG {
         return values.into_iter().for_each(|value| py_big_retain(*value));
     }
-    if matches!(kind & 255, KIND_STR | KIND_BYTES | KIND_COMPLEX | KIND_LIST | KIND_DICT | KIND_TUPLE | KIND_ITEMS..=KIND_TASK | KIND_SET) {
+    if matches!(kind & 255, KIND_STR | KIND_BYTES | KIND_COMPLEX | KIND_LIST | KIND_DICT | KIND_TUPLE | KIND_ITEMS..=KIND_TASK | KIND_SET | KIND_MIXED) {
         for value in values.into_iter().filter(|value| **value != 0) {
             py_retain(*value as *mut PyStr);
         }
@@ -1453,12 +1464,17 @@ unsafe fn release_values<'a>(kind: i64, values: impl IntoIterator<Item = &'a u64
         KIND_TASK => values.for_each(|value| py_task_release(*value as *mut PyTask)),
         KIND_TUPLE => values.for_each(|value| py_tuple_release(*value as *mut PyTuple)),
         KIND_SET => values.for_each(|value| py_set_release(*value as *mut PySet)),
+        KIND_MIXED => values.for_each(|value| py_mixed_release(*value as *mut PyMixed)),
         KIND_OBJECT => values.for_each(|value| py_object_release(*value as *mut PyObject)),
         _ => {}
     }
 }
 
+#[inline]
 unsafe fn values_equal(kind: i64, a: u64, b: u64) -> bool {
+    if kind & 255 == KIND_STR && a != 0 && b != 0 {
+        return a == b || raw(a as *const PyStr) == raw(b as *const PyStr);
+    }
     kinds_equal(kind, a, kind, b)
 }
 
@@ -1551,7 +1567,7 @@ unsafe fn compare_items(a: &[u64], b: &[u64], kinds: impl Fn(usize) -> (i64, i64
     for (i, (x, y)) in a.iter().zip(b).enumerate() {
         let (first, second) = kinds(i);
         // None has no order, but it is equal to itself.
-        let has_order = first == second && (first == KIND_INT || !matches!(resolve(first, *x), (KIND_NONE | KIND_DICT, _)));
+        let has_order = first == second && first != KIND_MIXED && (first == KIND_INT || !matches!(resolve(first, *x), (KIND_NONE | KIND_DICT, _)));
         if !has_order && kinds_equal(first, *x, second, *y) {
             continue;
         }
@@ -2904,13 +2920,14 @@ unsafe fn visit_parts(kind: i64, value: u64, mut visit: impl FnMut(i64, u64)) {
             let fields = &class_data((*object).class).fields;
             fields.iter().enumerate().for_each(|(i, kind)| visit(*kind, *attributes(object).add(i)));
         }
+        KIND_MIXED if value != 0 => visit((*(value as *const PyMixed)).kind as i64, (*(value as *const PyMixed)).value),
         _ => {}
     }
 }
 
 /// Whether a value can lead to a tracked object.
 unsafe fn may_lead_on(kind: i64, value: u64) -> bool {
-    let holds = |kind: i64| matches!(kind & 255, KIND_LIST | KIND_DICT | KIND_SET | KIND_TUPLE | KIND_OBJECT);
+    let holds = |kind: i64| matches!(kind & 255, KIND_LIST | KIND_DICT | KIND_SET | KIND_TUPLE | KIND_OBJECT | KIND_MIXED);
     if value == 0 {
         return false;
     }
@@ -2922,6 +2939,7 @@ unsafe fn may_lead_on(kind: i64, value: u64) -> bool {
             let tuple = value as *const PyTuple;
             (0..(*tuple).len).any(|i| holds(tuple_kind(tuple, i)))
         }
+        KIND_MIXED => holds((*(value as *const PyMixed)).kind as i64),
         // The compiler makes sure that no circle leads through others.
         KIND_OBJECT => class_data((*(value as *const PyObject)).class).is_tracked,
         _ => false,
@@ -3164,6 +3182,12 @@ impl PyDict {
     }
 
     unsafe fn find(this: *const PyDict, hash: u64, key: u64) -> Option<usize> {
+        Self::find_kind::<true>(this, hash, (*this).kind, key)
+    }
+
+    /// Like [`Self::find`], for a key of a kind that keys in the dict may not
+    /// have, unless `SAME` says that they do.
+    unsafe fn find_kind<const SAME: bool>(this: *const PyDict, hash: u64, kind: i64, key: u64) -> Option<usize> {
         let mask = dict(this).table.len().checked_sub(1)?;
         let mut place = hash as usize & mask;
         loop {
@@ -3171,13 +3195,22 @@ impl PyDict {
             let now = dict(this);
             let index = (now.table[place] as usize).checked_sub(1)?;
             let entry = now.entries[index];
-            if entry.hash == hash {
-                let equal = values_equal(now.kind, entry.key, key);
+            if SAME && now.kind & 255 == KIND_INT {
+                // This runs no code of the program.
+                if entry.hash == hash && entry.key == key {
+                    return Some(index);
+                }
+            } else if entry.hash == hash {
+                let equal = if SAME {
+                    values_equal(now.kind, entry.key, key)
+                } else {
+                    kinds_equal(now.kind & 255, entry.key, kind & 255, key)
+                };
                 let now = dict(this);
                 let same = now.table.len() == mask + 1
                     && now.entries.get(index).is_some_and(|now| (now.hash, now.key) == (hash, entry.key));
                 if !same {
-                    return Self::find(this, hash, key);
+                    return Self::find_kind::<SAME>(this, hash, kind, key);
                 }
                 if equal {
                     return Some(index);
@@ -3359,7 +3392,7 @@ pub unsafe extern "C" fn py_dict_equal(a: *const PyDict, b: *const PyDict) -> u8
 
 unsafe fn dicts_equal(a: *const PyDict, b: *const PyDict) -> bool {
     let (a, b) = (dict(a), dict(b));
-    let same = |entry: &Entry| match PyDict::find(b, entry.hash, entry.key) {
+    let same = |entry: &Entry| match PyDict::find_kind::<false>(b, entry.hash, a.kind, entry.key) {
         Some(index) => kinds_equal(a.value_kind(), entry.value, b.value_kind(), b.entries[index].value),
         None => false,
     };
@@ -3635,7 +3668,7 @@ unsafe fn set_hash(kind: i64, key: u64) -> u64 {
 /// Whether comparing keys of this kind may run methods of the program. They can
 /// fail, and even change the container that is being searched.
 fn keys_call(kind: i64) -> bool {
-    matches!(kind & 255, KIND_OBJECT | KIND_TUPLE)
+    matches!(kind & 255, KIND_OBJECT | KIND_TUPLE | KIND_MIXED)
 }
 
 /// Keys that stay alive for as long as this does.
@@ -3706,6 +3739,11 @@ impl PySet {
     }
 
     unsafe fn spot(this: *const PySet, hash: u64, key: u64) -> Spot {
+        Self::spot_kind::<true>(this, hash, (*this).kind, key)
+    }
+
+    /// Like [`Self::spot`], as [`PyDict::find_kind`] is like `find`.
+    unsafe fn spot_kind<const SAME: bool>(this: *const PySet, hash: u64, from: i64, key: u64) -> Spot {
         loop {
             let (size, kind) = ((*this).table.len(), (*this).kind);
             let mut removed = None;
@@ -3720,10 +3758,10 @@ impl PySet {
                 if place.hash != hash {
                     return None;
                 }
-                if kind == KIND_INT {
+                if kind == KIND_INT && (SAME || from == KIND_INT) {
                     return (place.key == key).then_some(Spot::Found(at));
                 }
-                let equal = values_equal(kind, place.key, key);
+                let equal = if SAME { values_equal(kind, place.key, key) } else { kinds_equal(kind, place.key, from, key) };
                 if keys_call(kind) {
                     let now = (&(*this).table).get(at).filter(|_| (*this).table.len() == size);
                     if now.is_none_or(|now| (now.hash, now.key) != (hash, place.key)) {
@@ -3740,6 +3778,11 @@ impl PySet {
 
     unsafe fn find(this: *const PySet, hash: u64, key: u64) -> Option<usize> {
         if let Spot::Found(at) = Self::spot(this, hash, key) { Some(at) } else { None }
+    }
+
+    /// Whether a value that is in another set is in this one too.
+    unsafe fn has(this: *const PySet, other: *const PySet, place: &Place) -> bool {
+        matches!(Self::spot_kind::<false>(this, place.hash, (*other).kind, place.key), Spot::Found(_))
     }
 
     /// Adds a key, unless it is there. The set then becomes an owner of it.
@@ -4161,7 +4204,7 @@ unsafe fn compare_sets(a: *const PySet, b: *const PySet, code: i64) -> bool {
         return compare_sets(a, b.0, code & !WITH_LIST);
     }
     let (a_len, b_len) = (set(a).len, set(b).len);
-    let within = |a, b| each_item(a, 0, |place| PySet::find(b, place.hash, place.key).is_some());
+    let within = |a, b| each_item(a, 0, |place| PySet::has(b, a, &place));
     match code {
         SUBSET => a_len <= b_len && within(a, b),
         PROPER_SUBSET => a_len < b_len && within(a, b),
@@ -4169,7 +4212,7 @@ unsafe fn compare_sets(a: *const PySet, b: *const PySet, code: i64) -> bool {
         PROPER_SUPERSET => b_len < a_len && within(b, a),
         EQUAL => a_len == b_len && within(a, b),
         // Whether they have nothing in common.
-        _ => each_item(a, 0, |place| PySet::find(b, place.hash, place.key).is_none()),
+        _ => each_item(a, 0, |place| !PySet::has(b, a, &place)),
     }
 }
 
@@ -4612,7 +4655,10 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
         let (mut at, mut used) = (0, 0);
         // Only a dict has values with names, and then it is the only value.
         let mapping = match values {
-            [value] if tuple_kind(tuple, 0) == KIND_DICT && *value != 0 => Some(dict(*value as *const PyDict)),
+            [value] => match resolve(tuple_kind(tuple, 0), *value) {
+                (KIND_DICT, value) => Some(dict(value as *const PyDict)),
+                _ => None,
+            },
             _ => None,
         };
         let mut next = || {

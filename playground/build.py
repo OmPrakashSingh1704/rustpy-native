@@ -39,7 +39,7 @@ for path in [root / "examples" / f"{name}.py" for name in ORDER] + [root / "benc
     result = run("cargo", "run", "--release", "--quiet", "--", "run", str(path), capture_output=True)
     expected[name.replace("_", " ")] = result.stdout.decode("utf-8").replace("\r\n", "\n")
     examples.append({"name": name.replace("_", " "), "source": path.read_text("utf-8")})
-wrong = 'total = 0\nfor n in [1, 2, 3]:\n    total += n\n\n# A variable keeps one type. This is found before the program runs:\ntotal = "six"\nprint(total)\n'
+wrong = 'total = 0\nfor n in [1, 2, 3]:\n    total += n\n\n# This is found before the program runs:\nprint(total + "six")\n'
 examples.append({"name": "a type error", "source": wrong})
 
 shutil.copytree(here / "web", site, dirs_exist_ok=True)

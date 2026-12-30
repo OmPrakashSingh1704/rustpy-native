@@ -133,7 +133,7 @@ impl<'a> Analyzer<'a> {
             _ => {}
         }
         let mut list = if is_range { value } else { self.sequence(cx, source)? };
-        if list.ty.merge(Type::Int.list()).is_none() {
+        if !list.ty.suits(Type::Int.list()) {
             return err(list.pos, format!("bytes() needs integers, not {}", list.ty));
         }
         self.refine(cx, &mut list, Type::Int.list());

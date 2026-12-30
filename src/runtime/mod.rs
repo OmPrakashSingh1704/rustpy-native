@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("mixed.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("system.rs"));
 
 #[derive(Debug, PartialEq)]
 pub struct RuntimeFn {
@@ -36,6 +36,17 @@ macro_rules! runtime {
 // A trailing I64 is a source line number unless noted otherwise. Functions that
 // can fail, or call methods of the program, are marked with `or error`.
 runtime! {
+    // Mixed values. The first argument is the kind of the second one, which this
+    // takes over.
+    MIXED_NEW = "py_mixed_new"(I64, I64) -> Ptr;
+    MIXED_RELEASE = "py_mixed_release"(Ptr);
+    MIXED_TO_STR = "py_mixed_to_str"(Ptr) -> Ptr or error;
+    MIXED_TYPE_NAME = "py_mixed_type_name"(Ptr) -> Ptr;
+    MIXED_TRUTHY = "py_mixed_truthy"(Ptr, I64) -> Bool or error;
+    MIXED_FAIL = "py_mixed_fail"(Ptr, Ptr, I64);
+    LIST_SUM_MIXED = "py_list_sum_mixed"(Ptr, Bool, I64) -> Ptr or error;
+    // Two values with their kinds, and the operator.
+    VALUES_COMPARE = "py_values_compare"(I64, I64, I64, I64, I64, I64) -> Bool or error;
     PRINT_INT = "py_print_int"(I64);
     PRINT_FLOAT = "py_print_float"(F64);
     PRINT_BOOL = "py_print_bool"(Bool);

@@ -186,7 +186,7 @@ impl<'a> Analyzer<'a> {
         for (i, capture) in captures.iter().enumerate() {
             let outer = self.captured_variable(parent, capture);
             let (a, b) = (self.instances[parent].locals[outer].ty, self.instances[instance].locals[first + i].ty);
-            let Some(ty) = a.merge(b) else {
+            let Some(ty) = a.mix(b) else {
                 return err(pos, format!("the variable '{}' is {a} outside this function, but {b} in it", label(&capture.name)));
             };
             self.changed |= ty != a || ty != b;
@@ -474,6 +474,11 @@ impl<'a> Analyzer<'a> {
     /// Types a call of the value of an expression.
     pub(super) fn call_value(&mut self, cx: &Context, mut callee: Expr, given: Given, pos: Pos) -> Result<Expr> {
         self.soften(&mut callee);
+        let can_call = |ty| match ty {
+            Type::Class(class) => self.has_method(class, "__call__"),
+            ty => matches!(ty, Type::Function(_)),
+        };
+        self.only(&mut callee, can_call, "TypeError: '{}' object is not callable");
         if let Type::Class(_) = callee.ty {
             return self.invoke(cx, callee, "__call__", given, 0, pos);
         }
@@ -566,7 +571,7 @@ impl<'a> Analyzer<'a> {
             }
             returns = true;
             let ret = self.instances[target.function].ret;
-            let Some(merged) = ty.merge(ret) else {
+            let Some(merged) = ty.mix(ret) else {
                 return err(pos, format!("the functions that this can call return {ty} and {ret}"));
             };
             ty = merged;
@@ -586,6 +591,7 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 let ty = if let Type::Optional(_) = instance.ret { ty } else { ty.some() };
+                let ty = instance.ret.shaped(ty);
                 if instance.ret != Type::None {
                     self.changed |= instance.ret != ty;
                     instance.ret = ty;

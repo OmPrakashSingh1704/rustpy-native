@@ -91,7 +91,12 @@ pub(super) fn default_name(function: &str, param: &ast::Param) -> String {
 
 /// Whether an expression only reads a variable that certainly has a value.
 pub(super) fn is_loaded(expr: &Expr) -> bool {
-    matches!(expr.kind, ExprKind::Load { checked: false, .. })
+    match &expr.kind {
+        ExprKind::Load { checked, .. } => !checked,
+        // These only repeat what is known about a variable.
+        ExprKind::Unwrap { value, .. } | ExprKind::Cast { value, .. } => is_loaded(value),
+        _ => false,
+    }
 }
 
 /// The result of a condition that only depends on types, such as `x is None`
@@ -127,6 +132,11 @@ pub(super) fn known(condition: &Expr) -> Option<bool> {
                 _ => Some(*otherwise),
             }
         }
+        ExprKind::IsType { value, types } if is_loaded(value) => match value.ty {
+            Type::Unknown => None,
+            _ if types.is_empty() => Some(false),
+            ty => (!ty.can_be_none() && types.len() == ty.members().len()).then_some(true),
+        },
         ExprKind::Compare { first, rest } => {
             let [(op, right)] = &rest[..] else { return None };
             if let (ExprKind::Builtin { builtin: Builtin::Len, arg }, ExprKind::Int(n)) = (&first.kind, &right.kind) {
@@ -268,7 +278,7 @@ impl<'a> Analyzer<'a> {
                 let mut options = self.expr(cx, value)?;
                 match options.ty {
                     Type::Unknown => return Ok(None),
-                    Type::Dict(key, _) if key.merge(Type::Str).is_some() => {}
+                    Type::Dict(key, _) if key.suits(Type::Str) => {}
                     ty => return err(pos, format!("'**' in a call needs a dict with strings as keys, not {ty}")),
                 }
                 self.refine(cx, &mut options, Type::dict(Type::Str, Type::Unknown));
@@ -540,7 +550,7 @@ impl<'a> Analyzer<'a> {
         let mut ty = rest.as_ref().map_or(Type::Unknown, |(rest, _)| rest.ty.item());
         for (name, i) in &named {
             let value = &given.values[*i];
-            ty = match ty.merge(value.ty) {
+            ty = match ty.mix(value.ty) {
                 Some(ty) => ty,
                 None => {
                     let message = format!("extra arguments with names must have the same type; '{name}' is {}, not {ty}", value.ty);

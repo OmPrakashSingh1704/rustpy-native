@@ -1,0 +1,17 @@
+a A1 2
+b BA1 a
+c 7 2 TEXT
+none
+int 4
+s
+end 3
+2
+large
+2
+2
+texttext
+15.5
+11.0 6.0
+[1, 'a', None] a 3 True False
+1
+2 aa {1: 2, 'a': 'aa'}

@@ -1,0 +1,31 @@
+1
+got x
+a
+got 5
+2.5
+None
+[1, 2, 'a', 'b', 3.5, None]
+['0', 1, '2', 3, '4']
+low 2
+['low', 2, 3]
+zero str
+one ValueError
+[2, 'many'] list
+fin
+1
+two
+[3]
+[1, 'x']
+inner
+'int' object is not callable
+1 empty
+['small', 2] ['a', 1]
+[(1, None), ('a', 2.5)] ['b', 1] 4.5
+3 a [0.5, 1, True]
+'>' not supported between instances of 'str' and 'int'
+a 'a' 1 'a' 1.50
+1,None,x a-1 1
+True {1: 1} 2 {1: 'b'}
+12 1.5 1 1 2.6
+1 True True True
+1000000000000000000000000000000 4 True

@@ -33,7 +33,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Types the call of a runtime function by a library module.
-    pub(super) fn native(&mut self, name: &str, mut args: Vec<Expr>, pos: Pos) -> Result<Expr> {
+    pub(super) fn native(&mut self, cx: &Context, name: &str, mut args: Vec<Expr>, pos: Pos) -> Result<Expr> {
         let big = args.iter().any(|arg| arg.ty == Type::Big);
         // Some functions have a variant for big integers.
         let special = format!("{name}_big");
@@ -43,6 +43,11 @@ impl<'a> Analyzer<'a> {
         for (arg, kind) in args.iter_mut().zip(native.params) {
             self.soften(arg);
             let wanted = kind.to_type();
+            match wanted {
+                Type::Float => self.only_float(cx, arg, "TypeError: must be real number, not {}")?,
+                Type::Int => self.only_int(cx, arg, "TypeError: '{}' object cannot be interpreted as an integer")?,
+                wanted => self.only(arg, |ty| ty.suits(wanted), format!("TypeError: expected {wanted}, not {{}}")),
+            }
             if wanted == Type::Int {
                 self.whole(arg);
             }
@@ -101,7 +106,7 @@ impl<'a> Analyzer<'a> {
         };
         let Some(file) = option("file").filter(|value| !is_none(value)) else {
             let text = self.expr(cx, &text)?;
-            return self.native("file_print", vec![text, flush], pos);
+            return self.native(cx, "file_print", vec![text, flush], pos);
         };
         let typed = self.expr(cx, file)?;
         match typed.ty {
@@ -195,7 +200,7 @@ impl<'a> Analyzer<'a> {
             ("join", [Some(parts)]) => {
                 let mut parts = self.sequence(cx, parts)?;
                 self.some(&mut parts, "TypeError: can only join an iterable");
-                if parts.ty.merge(of.list()).is_none() {
+                if !parts.ty.suits(of.list()) {
                     return err(parts.pos, format!("join() needs {}, not {}", if of == Type::Str { "strings" } else { "bytes" }, parts.ty));
                 }
                 self.refine(cx, &mut parts, of.list());

@@ -73,7 +73,7 @@ macro_rules! programs {
         }
     )*};
 }
-programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
+programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
 
 #[test]
 fn big_ints_option() {
@@ -292,9 +292,7 @@ fn error(source: &str) -> String {
 #[test]
 fn generator_errors() {
     assert_eq!(error("async def f():\n  yield 1\n"), "1:1 'yield' in an async function is not supported yet");
-    assert_eq!(error("def f():\n  yield 1\n  yield 'a'\nlist(f())\n"), "3:3 this generator yields str here but int elsewhere");
     assert_eq!(error("next([1])\n"), "1:6 next() needs an iterator, not list[int]; use iter() to get one");
-    assert_eq!(error("g = iter([1])\nnext(g, 'a')\n"), "2:9 the default must have the type of the items, which is int, not str");
     assert!(error("print(1 in iter([1]))\n").contains("'in' is not supported for iterators"));
     assert_eq!(error("def f(): yield 1\nprint(len(f()))\n"), "2:7 len() does not support iterator[int] here");
     assert_eq!(error("asyncio.run(5)\n"), "1:1 name 'asyncio' is not defined");
@@ -316,8 +314,6 @@ fn function_value_errors() {
         "1:1 no variable 'q' for 'nonlocal' in the functions around this one"
     );
     assert_eq!(error("class A:\n  @len\n  def f(self): pass\n"), "2:4 len() does not support function here");
-    let different = "f = lambda a: a\nif len('a') > 3: f = lambda a: str(a)\nf(1)\n";
-    assert_eq!(error(different), "3:1 the functions that this can call return int and str");
 }
 
 /// Functions that wrap each other need only so many specializations.
@@ -333,9 +329,6 @@ fn endless_wrapping() {
 fn class_errors() {
     let class = "class A:\n  def __init__(self, n): self.n = n\n  def f(self): return 1\n";
     let error_in = |line: &str| error(&format!("{class}{line}\n"));
-    assert_eq!(error_in("a = A(1); a.n = 'x'"), "4:11 cannot assign str to the attribute 'n', which is int");
-    assert_eq!(error_in("a = A(1); a.n += 0.5"),
-        "4:11 cannot assign float to the attribute 'n', which is int; start it as a float, such as 0.0");
     assert_eq!(error_in("A(1).z"), "4:5 'A' has no attribute 'z'; a method such as __init__ must assign it");
     assert_eq!(error_in("A(1).z()"), "4:5 'A' has no method 'z'");
     assert_eq!(error_in("A()"), "4:1 'A.__init__' takes 1 argument(s), got 0");
@@ -385,8 +378,6 @@ fn exception_errors() {
     assert_eq!(error("raise ValueError(text='x')\n"), "1:7 'ValueError' takes no arguments with names");
     assert_eq!(error("x = ['a']\nraise ValueError(*x)\n"),
         "2:7 cannot unpack a list into the arguments of an exception; unpack a tuple, or write them out");
-    assert_eq!(error("def f(n):\n  try:\n    return 1 // n\n  except ZeroDivisionError:\n    return 'a'\nf(1)\n"),
-        "5:5 'f' returns str here but int elsewhere");
 }
 
 #[test]
@@ -407,7 +398,6 @@ fn argument_errors() {
     assert_eq!(call("f(b=2)"), "3:1 'f' needs a value for 'a'");
     assert_eq!(call("f(1, a=2)"), "3:8 'f' gets two values for 'a'");
     assert_eq!(call("f(1, d=2)"), "3:8 'f' has no parameter 'd'");
-    assert_eq!(call("g(a=1, b='x')"), "3:10 extra arguments with names must have the same type; 'b' is str, not int");
     assert_eq!(call("x = [1]\ng(*x)"), "4:3 cannot unpack a list into '*r', whose length must be known at compile time");
     assert_eq!(call("x = [1]\nf(*x, 2)"), "4:7 only arguments with names can follow a list that is unpacked");
     assert_eq!(call("f(*5)"), "3:3 '*' in a call needs a tuple or a list, not int");
@@ -419,28 +409,62 @@ fn argument_errors() {
 
 #[test]
 fn type_errors() {
-    assert_eq!(error("x = 0\nx = 1.5\n"),
-        "2:1 cannot assign float to 'x', which is int; start it as a float, such as 0.0");
     assert_eq!(error("print(1 + 'a')\n"), "1:9 unsupported operand types for +: int and str");
     assert_eq!(error("print(1 < 'a')\n"), "1:11 cannot compare int with str");
     assert_eq!(error("print(y)\n"), "1:7 name 'y' is not defined");
     assert_eq!(error("f(1)\n"), "1:1 function 'f' is not defined");
     assert_eq!(error("f()\ndef f():\n  pass\n"), "1:1 'f' is called before it is defined");
     assert_eq!(error("def f(a):\n  pass\nf()\n"), "3:1 'f' takes 1 argument(s), got 0");
-    assert_eq!(error("def f(a):\n  if a:\n    return 1\nx = 'a'\nx = f(1)\n"), "5:1 cannot assign int or None to 'x', which is str");
     assert_eq!(error("x = None\nprint(x + 1)\n"), "2:9 unsupported operand types for +: None and int");
     assert_eq!(error("def f():\n  return f()\nf()\n"),
         "2:10 cannot infer what 'f' returns; does it always call itself?");
     assert_eq!(error("def f():\n  x = x + 1\nf()\n"), "2:7 cannot infer the type of 'x'");
 }
 
+/// A variable, a result and the items of a container can have several types.
+#[test]
+fn types_can_be_mixed() {
+    let shows = |source: &str, shown: &str| {
+        assert_eq!(run(source, true), (format!("{shown}\n"), String::new(), 0), "{source}");
+    };
+    shows("x = 0\nx = 1.5\nprint(x)\n", "1.5");
+    shows("x = 'a'\nfor i in range(2): x = i\nprint(x + 1)\n", "2");
+    shows("def f(a):\n  if a:\n    return 1\nx = 'a'\nx = f(1)\nprint(x)\n", "1");
+    shows("def f(n):\n  try:\n    return 1 // n\n  except ZeroDivisionError:\n    return 'a'\nprint(f(1), f(0))\n", "1 a");
+    shows("x = []\ny = x\ny.append(1)\nx.append('a')\nprint(y)\n", "[1, 'a']");
+    shows("d = {1: 'a', 'b': 2}\nd['c'] = None\nprint(d, d.get(5, 2.5))\n", "{1: 'a', 'b': 2, 'c': None} 2.5");
+    shows("class A:\n  def __init__(self, n): self.n = n\na = A(1); a.n += 0.5; print(a.n); a.n = 'x'; print(a.n)\n", "1.5\nx");
+    shows("a, *b = 1, 2, 'x'\nprint(a, b)\n", "1 [2, 'x']");
+    shows("t = (1, 'a')\ni = 1\nfor x in t: print(x, t[i])\n", "1 a\na a");
+    shows("def g(*r, **k): return k\nprint(g(a=1, b='x'))\n", "{'a': 1, 'b': 'x'}");
+    shows("f = lambda a: a\nif len('abcd') > 3: f = lambda a: str(a) + '!'\nprint(f(1))\n", "1!");
+    shows("x = 'a b'.split()\nx.append(1)\nprint(x)\n", "['a', 'b', 1]");
+}
+
+/// What a value of several types cannot do shows when the program runs.
+#[test]
+fn mixed_types_fail_like_in_python() {
+    let fails = |line: &str, message: &str| {
+        let (_, stderr, code) = run(&format!("x = [1, 'a', None, [2]]\ni = len(x) - 3\n{line}\n"), true);
+        assert_eq!((stderr.as_str(), code), (format!("line 3: {message}").as_str(), 1), "{line}");
+    };
+    fails("x[i] + 1", "TypeError: can only concatenate str (not \"int\") to str");
+    fails("x[i - 1] + x[i]", "TypeError: unsupported operand type(s) for +: 'int' and 'str'");
+    fails("x[i + 1] + 1", "TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'");
+    fails("x[i - 1].upper()", "AttributeError: 'int' object has no attribute 'upper'");
+    fails("len(x[i - 1])", "TypeError: object of type 'int' has no len()");
+    fails("x[i][0] = 'b'", "TypeError: 'str' object does not support item assignment");
+    fails("for y in x[i - 1]: pass", "TypeError: 'int' object is not iterable");
+    fails("x[i] < x[0]", "TypeError: '<' not supported between instances of 'str' and 'int'");
+    // What no type can do is still found by the compiler.
+    assert!(error("x = [1, 'a']\nx[0].nope()\n").contains("nope"));
+    assert!(error("x = [1, 'a']\nx[0] @ 2\n").contains("unsupported operand types for @"));
+    // The type of this list would contain itself.
+    assert!(error("def f(n): return [f(n - 1)] if n else 0\nf(3)\n").contains("of its own type"));
+}
+
 #[test]
 fn list_type_errors() {
-    assert_eq!(error("x = [1, 'a']\n"), "1:9 all items of a list must have the same type, found int and str");
-    assert_eq!(error("x = [1]\nx.append('a')\n"), "2:10 cannot put str into a list[int]");
-    assert_eq!(error("x = []\nx.append(1)\ny = x\ny.append('a')\n"), "4:10 cannot put str into a list[int]");
-    assert_eq!(error("x = []\ny = x\ny.append(1)\nx.append('a')\n"),
-        "2:1 cannot assign list[str] to 'y', which is list[int]");
     assert_eq!(error("x = []\nx.append(x)\n").split(' ').next(), Some("2:10"));
     assert_eq!(error("x = [1]\nx['a'] = 1\n"), "2:3 indices must be int, not str");
     assert_eq!(error("def f(x):\n  x.append(1)\nx = []\nf(x)\n"),
@@ -450,13 +474,9 @@ fn list_type_errors() {
 
 #[test]
 fn dict_type_errors() {
-    assert_eq!(error("d = {1: 'a', 'b': 'c'}\n"), "1:14 the keys of this dict are int, not str");
-    assert_eq!(error("d = {1: 'a', 2: 3}\n"), "1:17 all values of a dict must have the same type, found str and int");
-    assert_eq!(error("d = {}\nd['a'] = 1\nd['b'] = 'c'\n"), "3:10 cannot put str into a dict[str, int]");
     assert_eq!(error("d = {[1]: 2}\n"), "1:6 list[int] cannot be a dict key, because it can change");
     assert_eq!(error("d = {'a': 1}\nfor k, v in d:\n  pass\n"),
         "2:5 cannot unpack str");
-    assert_eq!(error("d = {'a': 1}\nx = d.get('a', 'b')\n"), "2:16 cannot put str into a dict[str, int]");
     assert_eq!(error("x = 'abc'\nx[0] = 'b'\n"), "2:1 strings cannot be changed");
     assert_eq!(error("x = [i for i in range(3)]\nprint(i)\n"), "2:7 name 'i' is not defined");
 }
@@ -466,8 +486,6 @@ fn tuple_type_errors() {
     assert_eq!(error("a, b = 1, 2, 3\n"), "1:1 cannot unpack 3 values into 2 targets");
     assert_eq!(error("t = (1, 2)\nt[0] = 3\n"), "2:1 tuples cannot be changed");
     assert_eq!(error("t = (1, 2)\nt[2]\n"), "2:3 a tuple of 2 items has no item 2");
-    assert!(error("t = (1, 'a')\ni = 0\nt[i]\n").contains("must be a number, because the item types differ"));
-    assert!(error("for x in (1, 'a'):\n  pass\n").contains("found int and str"));
     assert_eq!(error("d = {(1, [2]): 3}\n"), "1:7 tuple[int, list[int]] cannot be a dict key, because it can change");
     assert_eq!(error("x = f'{[1]:>5}'\n"), "1:8 list[int] does not support formats; convert it with str() first");
     // Would need an endless number of specializations.
@@ -478,16 +496,14 @@ fn tuple_type_errors() {
 #[test]
 fn everyday_type_errors() {
     assert_eq!(error("x = 1.5 << 1\n"), "1:9 unsupported operand types for <<: float and int");
-    assert_eq!(error("a, *b = 1, 2, 'x'\n"), "1:4 the values for a target with a star must have the same type");
     assert_eq!(error("a, *b, c = (1,)\n"), "1:1 cannot unpack 1 values into at least 2 targets");
     assert_eq!(error("x = [1]\ntuple(x)\n"),
         "2:1 tuple() of list[int] is not supported, because the number of items must be known");
     assert_eq!(error("i = 1\nt = (1, 'a')\nt[i:]\n"),
         "3:2 the bounds of a slice of a tuple must be numbers, because they decide about its type");
     assert_eq!(error("'a'.nope()\n"), "1:4 method 'nope' of str with 0 argument(s) is not supported yet");
-    assert_eq!(error("(x := 1) + (x := 'a')\n"), "1:13 cannot assign str to 'x', which is int");
+    assert_eq!(error("(x := 1) + (x := 'a')\n"), "1:10 unsupported operand types for +: int and str");
     assert_eq!(error("[i := 0 for i in range(3)]\n"), "1:2 ':=' cannot assign to 'i' here");
-    assert_eq!(error("x = y = 'a'\ny = 1\n"), "2:1 cannot assign int to 'y', which is str");
     assert!(error("a = (1, 2)\nx = (*a, 1)\n").starts_with("2:6 '*' only works on the left of '='"));
     assert_eq!(error("print(*nope(1))\n"), "1:8 function 'nope' is not defined");
 }
@@ -554,10 +570,10 @@ fn errors_name_the_imported_file() {
     let (_dir, mut sources) = folder(&[("main.py", "import other\nother.f()\n"), ("other.py", class)]);
     assert_eq!(run_files(&mut sources, "", true), ("".into(), "other.py, line 2: other.Bad: no".into(), 1));
 
-    let (_dir, mut sources) = folder(&[("main.py", "import other\n"), ("other.py", "x = 1\nx = 'a'\n")]);
+    let (_dir, mut sources) = folder(&[("main.py", "import other\n"), ("other.py", "x = 1\nx < 'a'\n")]);
     let error = compile_files(&mut sources).err().unwrap();
     let shown = sources.render(&error).replace('\\', "/");
-    assert!(shown.contains("/other.py:2:1: error: cannot assign str to 'x', which is int"), "{shown}");
+    assert!(shown.contains("/other.py:2:5: error: cannot compare int with str"), "{shown}");
 }
 
 #[test]

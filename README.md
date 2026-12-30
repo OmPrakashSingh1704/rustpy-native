@@ -40,7 +40,9 @@ $ ./primes
 ```
 
 There are no type annotations to write: types are worked out from how the program
-uses its values. What the compiler accepts behaves as in CPython, which the tests
+uses its values. A variable, a list or the result of a function can also hold values of
+different types, as in `[1, "a", 2.5]`; only such values carry their type along when the
+program runs, which makes them slower. What the compiler accepts behaves as in CPython, which the tests
 check. What it does not support is an error that points at the source, not a
 different result; the few differences are listed in the
 [issues labelled "limitation"](https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation).

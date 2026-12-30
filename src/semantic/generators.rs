@@ -97,7 +97,7 @@ impl<'a> Analyzer<'a> {
 
     fn learn_result(&mut self, instance: usize, ty: Type) -> bool {
         let known = self.instances[instance].ret;
-        let Some(merged) = known.merge(ty) else { return false };
+        let Some(merged) = known.mix(ty) else { return false };
         self.changed |= merged != known;
         self.instances[instance].ret = merged;
         true
@@ -385,7 +385,7 @@ impl<'a> Analyzer<'a> {
             ty => return err(iterator.pos, format!("next() needs an iterator, not {ty}; use iter() to get one")),
         };
         if let Some(default) = &default {
-            ty = match ty.merge(default.ty) {
+            ty = match ty.mix(default.ty) {
                 Some(ty) => ty,
                 None => {
                     let found = default.ty;
@@ -394,8 +394,9 @@ impl<'a> Analyzer<'a> {
             };
         }
         // The items can only be None if the generator yields None.
-        let optional = matches!(iterator.ty, Type::Iterator(steps) if matches!(steps.item, Type::Optional(_)));
-        self.refine(cx, &mut iterator, Type::yields(if optional { ty } else { ty.some() }));
+        let Type::Iterator(steps) = iterator.ty else { unreachable!("checked above") };
+        let optional = matches!(steps.item, Type::Optional(_));
+        self.refine(cx, &mut iterator, Type::yields(steps.item.shaped(if optional { ty } else { ty.some() })));
         if self.strict && ty.has_unknown() {
             return err(pos, "cannot infer the type of the items of this iterator");
         }
@@ -431,10 +432,10 @@ impl<'a> Analyzer<'a> {
                 if value.ty == Type::None {
                     return self.next(cx, *object, None, pos);
                 }
-                if steps.sent.merge(value.ty).is_none() {
+                let Some(sent) = steps.sent.mix(value.ty) else {
                     return err(pos, format!("{} is sent here, but {} elsewhere; or it is no generator", value.ty, steps.sent));
-                }
-                self.refine(cx, &mut object, Type::iterator(Type::Unknown, value.ty.or_none(), Type::Unknown));
+                };
+                self.refine(cx, &mut object, Type::iterator(Type::Unknown, sent.or_none(), Type::Unknown));
                 let Type::Iterator(steps) = object.ty else { unreachable!("refining keeps the form") };
                 self.refine(cx, &mut value, steps.sent);
                 Expr { kind: ExprKind::Send { iterator: object, value: Box::new(value) }, ty: steps.item, pos }
@@ -556,7 +557,7 @@ impl<'a> Analyzer<'a> {
         for arg in args {
             let value = self.expr(cx, arg)?;
             let task = self.task_type(&value)?;
-            let Some(merged) = ty.merge(task) else {
+            let Some(merged) = ty.mix(task) else {
                 return err(arg.pos, "the results of asyncio.gather() must have the same type; await tasks one by one instead");
             };
             ty = merged;

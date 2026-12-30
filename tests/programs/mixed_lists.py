@@ -1,0 +1,50 @@
+x = "a b".split()
+x.append(1)
+print(x)
+k = list({"a": 1}.keys())
+k.append(2.5)
+v = list({"a": 1}.values()); v.append("w")
+c = list("xyz") + [1]
+print(k, v, c)
+s = sorted([3, 1, 2])
+s.append("end")
+print(s)
+y = [1, 2, 3]
+z = y[:]
+z.append("q")
+print(y, z)
+its = [("a", 1), ("b", "c")]
+d = dict(its)
+print(d)
+d["k"] = 2.5
+for a, b in d.items():
+    print(a, b)
+pairs = list(d.items()); pairs.append((1, None))
+print(pairs)
+g = iter([1, 2])
+print(next(g))
+g = iter(["a"])
+print(next(g))
+e = list(enumerate(["a", 5]))
+e.append(("no", 1))
+print(e, list(zip([1, 2], ["a", "b"])))
+m = list(map(str, [1, "a", None])); m.append(0)
+print(m, set([1, "a"]) == {1, "a"}, len({1, 2} | {"a"}))
+w = {1: [1, 2], 2: "x"}
+w[1].append("deep")
+print(w)
+r = [i for i in range(3)]; r[1] = "mid"; print(r)
+r[0], r[2] = "p", None
+print(r, r.count(None), r.index("mid"))
+r.insert(0, 9.5); r.extend([1, "z"]); r.extend("ab"); r.reverse(); print(r)
+r += [1, 2.5]; print(r, r.pop(), r.pop(0))
+n = [0] * 3; n[0] = "s"; print(n)
+u = [[]] ; u[0].append(1); u.append("t"); print(u)
+q, *p = list("a1"); p.append(3); print(q, p)
+if "a" in x and x[-1] == 1: print("yes")
+print(any([0, "", None]), all([1, "a"]))
+del r[0]; print(r)
+def f(xs): xs.append("s"); return xs
+i = [1]; print(f(i), i)
+def t(a, b=None): return (a, b)
+print(t(1), t("a", 2), t(1) == t(1, None))

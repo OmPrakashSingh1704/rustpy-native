@@ -24,6 +24,7 @@ mod exceptions;
 mod generators;
 mod growth;
 pub(crate) mod library;
+mod mixed;
 pub mod optional;
 mod scopes;
 mod sets;
@@ -47,6 +48,15 @@ pub struct Analysis {
 }
 
 pub fn analyze(module: &ast::Module, big_ints: bool) -> Result<Analysis> {
+    analyze_types(module, big_ints).map_err(|mut error| {
+        if error.message.contains("[...]") {
+            error.message.push_str("; a list, dict or tuple cannot hold values of its own type, but an object can");
+        }
+        error
+    })
+}
+
+fn analyze_types(module: &ast::Module, big_ints: bool) -> Result<Analysis> {
     let nested = classes::with_nested_names(module);
     let module = nested.as_ref().unwrap_or(module);
     let extended = exceptions::with_builtin_classes(module);
@@ -396,12 +406,17 @@ struct Analyzer<'a> {
 }
 
 /// The variables certainly assigned at a program point; `None` if the point is
-/// unreachable. An entry `name?` says that the variable is not None.
+/// unreachable. An entry `name?` says that the variable is not None, and one with
+/// types after it that the variable has one of those, see [`mixed`].
 type Flow = Option<HashSet<String>>;
 
 fn join(a: Flow, b: Flow) -> Flow {
     match (a, b) {
-        (Some(a), Some(b)) => Some(a.intersection(&b).cloned().collect()),
+        (Some(a), Some(b)) => {
+            let mut joined = a.intersection(&b).cloned().collect();
+            mixed::join_types(&a, &b, &mut joined);
+            Some(joined)
+        }
         (a, b) => a.or(b),
     }
 }
@@ -516,7 +531,7 @@ impl<'a> Analyzer<'a> {
             // So it seemed in the last round, which gave it a type just in case.
             instance.ret = Type::Unknown;
         }
-        let Some(merged) = instance.ret.merge(whole) else {
+        let Some(merged) = instance.ret.mix(whole) else {
             return err(pos, format!("'{}' returns {ty} here but {known} elsewhere", label(&instance.name)));
         };
         self.changed |= merged != instance.ret;
@@ -572,17 +587,12 @@ impl<'a> Analyzer<'a> {
         }
         let var = self.resolve(cx, name).expect("assigned names were collected");
         let variable = self.variable(cx, var);
-        if let Some(merged) = variable.ty.merge(ty) {
+        if let Some(merged) = variable.ty.mix(ty) {
             let changed = merged != variable.ty;
             variable.ty = merged;
             self.changed |= changed;
         } else {
-            let hint = if (variable.ty, ty) == (Type::Int, Type::Float) {
-                "; start it as a float, such as 0.0"
-            } else {
-                ""
-            };
-            return err(pos, format!("cannot assign {ty} to '{name}', which is {}{hint}", variable.ty));
+            return err(pos, format!("cannot assign {ty} to '{name}', which is {}", variable.ty));
         }
         let certain = self.is_local(cx, name) || !self.deleted_globals.contains(name);
         if let Some(assigned) = cx.flow.as_mut().filter(|_| certain) {
@@ -620,9 +630,17 @@ impl<'a> Analyzer<'a> {
         if (expr.ty, ty) == (Type::Int, Type::Big) {
             return;
         }
+        // Neither must a value itself have several types, unlike its contents.
+        let ty = expr.ty.shaped(ty);
+        if (expr.ty, ty) == (Type::Int, Type::Big) || ty == Type::Unknown {
+            return;
+        }
         // A contradiction is reported where the value is used.
         let Some(ty) = expr.ty.merge(ty) else { return };
         if expr.ty == ty || expr.ty == Type::Unknown {
+            return;
+        }
+        if self.widen(cx, expr, ty) {
             return;
         }
         expr.ty = ty;
@@ -649,7 +667,7 @@ impl<'a> Analyzer<'a> {
                 }
             }
             ExprKind::Let { body, .. } => self.refine(cx, body, ty),
-            ExprKind::Unwrap { value, .. } => self.refine(cx, value, ty),
+            ExprKind::Unwrap { value, .. } | ExprKind::Cast { value, .. } => self.refine(cx, value, ty),
             ExprKind::Next { .. }
             | ExprKind::Send { .. }
             | ExprKind::Throw { .. }
@@ -768,7 +786,7 @@ impl<'a> Analyzer<'a> {
 
     /// Gives two expressions their common type.
     fn same_type(&mut self, cx: &Context, a: &mut Expr, b: &mut Expr, pos: Pos) -> Result<Type> {
-        let Some(ty) = a.ty.merge(b.ty) else {
+        let Some(ty) = a.ty.mix(b.ty) else {
             return err(pos, format!("both branches must have the same type, found {} and {}", a.ty, b.ty));
         };
         self.refine(cx, a, ty);
@@ -801,6 +819,13 @@ impl<'a> Analyzer<'a> {
         if self.is_some(cx, var, name) {
             // The check only guards against errors in the compiler.
             self.some(&mut value, format!("TypeError: '{name}' is None"));
+        }
+        if let VarRef::Local(index) = var {
+            let ty = self.narrowed(cx, name, value.ty);
+            if ty != value.ty && !self.instances[cx.instance].locals[index].cell {
+                let message = Some(format!("TypeError: '{name}' is {{}}"));
+                value = Expr { kind: ExprKind::Cast { value: Box::new(value), message }, ty, pos };
+            }
         }
         Ok(value)
     }
@@ -913,9 +938,19 @@ impl<'a> Analyzer<'a> {
                 }
                 Stmt::Assign { var: self.assign_value(cx, name, &mut value, pos)?, value }
             }
-            ast::StmtKind::AssignIndex { base, index, value } => {
+            ast::StmtKind::AssignIndex { base, index, value: given } => {
+                let value = given;
                 let mut value = self.expr(cx, value)?;
+                let source = base;
                 let base = self.expr(cx, base)?;
+                if base.ty.is_mixed() {
+                    let make = |base, value: Option<ast::Expr>| {
+                        vec![ast::StmtKind::AssignIndex { base, index: index.clone(), value: value.expect("given") }]
+                    };
+                    let by = self.type_of(cx, index)?;
+                    let failure = |s: &Self, ty| s.item_change_failure(ty, "assignment", by, index);
+                    return self.mixed_statement(cx, source, Some(given), &failure, &make, pos).map(Some);
+                }
                 if let Type::Class(_) = base.ty {
                     let index = self.expr(cx, index)?;
                     return Ok(Some(Stmt::Expr(self.invoke(cx, base, "__setitem__", Given::plain(vec![index, value]), 2, pos)?)));
@@ -926,7 +961,16 @@ impl<'a> Analyzer<'a> {
                 Stmt::AssignIndex { base, index, value }
             }
             ast::StmtKind::AugAssignIndex { base, index, op, value } => {
-                if let Type::Class(_) = self.expr(cx, base)?.ty {
+                let found = self.expr(cx, base)?.ty;
+                if found.is_mixed() {
+                    let make = |base, _| {
+                        vec![ast::StmtKind::AugAssignIndex { base, index: index.clone(), op: *op, value: value.clone() }]
+                    };
+                    let by = self.type_of(cx, index)?;
+                    let failure = |s: &Self, ty| s.item_change_failure(ty, "assignment", by, index);
+                    return self.mixed_statement(cx, base, None, &failure, &make, pos).map(Some);
+                }
+                if matches!(found, Type::Class(_)) || self.updates_in_place(found.some().item(), *op) {
                     let hidden = |what: &str| format!("{what}@{}:{}", pos.line, pos.col);
                     let name = |what: &str| Box::new(ast::Expr { kind: ast::ExprKind::Name(hidden(what)), pos });
                     let target = ast::Expr { kind: ast::ExprKind::Index { base: name("base"), index: name("index") }, pos };
@@ -959,13 +1003,23 @@ impl<'a> Analyzer<'a> {
             ast::StmtKind::AugAssign { name, op, value } => {
                 self.update_variable(cx, name, *op, value, pos)?
             }
-            ast::StmtKind::AssignAttribute { object, name, annotation, value } => {
+            ast::StmtKind::AssignAttribute { object, name, annotation, value: given } => {
+                let value = given;
                 let mut value = self.expr(cx, value)?;
                 self.declare(cx, annotation.as_ref(), &mut value);
                 if let Some(variable) = self.class_variable(cx, object, name)? {
                     return Ok(Some(Stmt::Assign { var: self.assign_value(cx, &variable, &mut value, pos)?, value }));
                 }
+                let source = object;
                 let object = self.expr(cx, object)?;
+                if object.ty.is_mixed() {
+                    let make = |object, value: Option<ast::Expr>| {
+                        let value = value.expect("given");
+                        vec![ast::StmtKind::AssignAttribute { object, name: name.clone(), annotation: None, value }]
+                    };
+                    let failure = |s: &Self, ty| s.attribute_change_failure(ty, name);
+                    return self.mixed_statement(cx, source, Some(given), &failure, &make, pos).map(Some);
+                }
                 let (object, mut value) = match self.set_property(cx, object, name, value, pos)? {
                     Ok(call) => return Ok(Some(Stmt::Expr(call))),
                     Err(parts) => parts,
@@ -989,7 +1043,17 @@ impl<'a> Analyzer<'a> {
                     return self.update_variable(cx, &variable, *op, value, pos).map(Some);
                 }
                 let typed = self.expr(cx, object)?;
-                if self.is_property_of(&typed, name) {
+                if typed.ty.is_mixed() {
+                    let make = |object, _| {
+                        vec![ast::StmtKind::AugAssignAttribute { object, name: name.clone(), op: *op, value: value.clone() }]
+                    };
+                    let failure = |s: &Self, ty| s.attribute_change_failure(ty, name);
+                    return self.mixed_statement(cx, object, None, &failure, &make, pos).map(Some);
+                }
+                let flow = cx.flow.clone();
+                let current = self.attribute(cx, object, name, pos)?.ty;
+                cx.flow = flow;
+                if self.is_property_of(&typed, name) || self.updates_in_place(current, *op) {
                     let hidden = format!("object@{}:{}", pos.line, pos.col);
                     let base = Box::new(ast::Expr { kind: ast::ExprKind::Name(hidden.clone()), pos });
                     let target = ast::Expr { kind: ast::ExprKind::Attribute { object: base, name: name.clone() }, pos };
@@ -1087,6 +1151,10 @@ impl<'a> Analyzer<'a> {
                     typed = self.sequence(cx, value)?;
                 }
                 let mut value = typed;
+                if matches!(target.kind, ast::ExprKind::Tuple(_)) && value.ty.is_mixed() {
+                    self.some(&mut value, "TypeError: cannot unpack non-iterable NoneType object");
+                    value = self.mixed_items(cx, value)?;
+                }
                 let mut pattern = self.bind(cx, target, value.ty, None)?;
                 let ty = self.pattern_type(cx, &pattern, value.ty);
                 self.refine(cx, &mut value, ty);
@@ -1121,7 +1189,17 @@ impl<'a> Analyzer<'a> {
             return Ok(Stmt::Delete { var, name: name.clone(), checked, pos });
         }
         let ast::ExprKind::Index { base, index } = &target.kind else { unreachable!("the parser checks targets") };
+        let source = base;
         let base = self.expr(cx, base)?;
+        if base.ty.is_mixed() {
+            let make = |base, _| {
+                let kind = ast::ExprKind::Index { base: Box::new(base), index: index.clone() };
+                vec![ast::StmtKind::Delete(vec![ast::Expr { kind, pos: target.pos }])]
+            };
+            let by = self.type_of(cx, index)?;
+            let failure = |s: &Self, ty| s.item_change_failure(ty, "deletion", by, index);
+            return self.mixed_statement(cx, source, None, &failure, &make, pos);
+        }
         if let Type::Class(_) = base.ty {
             let index = self.expr(cx, index)?;
             return Ok(Stmt::Expr(self.invoke(cx, base, "__delitem__", Given::plain(vec![index]), 0, pos)?));
@@ -1161,6 +1239,16 @@ impl<'a> Analyzer<'a> {
         pos: Pos,
     ) -> Result<Stmt> {
         let mut left = self.load(cx, name, pos)?;
+        if self.updates_in_place(left.ty, op) {
+            let source = ast::Expr { kind: ast::ExprKind::Name(name.into()), pos };
+            let make = |changed: ast::Expr, _| {
+                let ast::ExprKind::Name(hidden) = &changed.kind else { unreachable!("it is a name") };
+                let update = ast::StmtKind::AugAssign { name: hidden.clone(), op, value: value.clone() };
+                vec![update, ast::StmtKind::Assign { name: name.into(), annotation: None, value: changed }]
+            };
+            let failure = |_: &Self, ty: Type| Some(format!("TypeError: unsupported operand type(s) for {}=: '{}'", op.symbol(), ty.python_name()));
+            return self.mixed_statement(cx, &source, None, &failure, &make, pos);
+        }
         let mut right = self.expr(cx, value)?;
         if op == BinaryOp::Add && matches!(left.ty.some(), Type::List(_)) {
             self.extend(cx, &mut left, &mut right, pos)?;
@@ -1199,6 +1287,9 @@ impl<'a> Analyzer<'a> {
             ("set" | "Set", [item]) => Some(read(item)?.set()),
             ("dict" | "Dict", [key, value]) => Some(Type::dict(read(key)?, read(value)?)),
             ("Optional", [item]) => read(item).map(Type::or_none),
+            ("Union", [first, others @ ..]) => {
+                others.iter().try_fold(read(first)?, |ty, other| ty.mix(read(other)?))
+            }
             (name, []) => self.classes.iter().find(|c| c.info.0.name == name).map(|c| Type::Class(c.info)),
             _ => None,
         }
@@ -1248,6 +1339,7 @@ impl<'a> Analyzer<'a> {
         for arg in args {
             let mut arg = self.expr(cx, arg)?;
             self.some(&mut arg, "TypeError: 'NoneType' object cannot be interpreted as an integer");
+            self.only_int(cx, &mut arg, "TypeError: '{}' object cannot be interpreted as an integer")?;
             self.whole(&mut arg);
             if !matches!(arg.ty, Type::Int | Type::Bool | Type::Unknown) {
                 return err(arg.pos, format!("range() needs int arguments, not {}", arg.ty));
@@ -1320,6 +1412,7 @@ impl<'a> Analyzer<'a> {
     fn index(&mut self, cx: &mut Context, index: &ast::Expr) -> Result<Expr> {
         let mut index = self.expr(cx, index)?;
         self.some(&mut index, "TypeError: indices must be integers or slices, not NoneType");
+        self.only_int(cx, &mut index, "TypeError: indices must be integers or slices, not {}")?;
         self.fit(&mut index, Builtin::Index);
         if !matches!(index.ty, Type::Int | Type::Bool | Type::Unknown) {
             return err(index.pos, format!("indices must be int, not {}", index.ty));
@@ -1338,9 +1431,10 @@ impl<'a> Analyzer<'a> {
         if let Some(reason) = key.unhashable() {
             return err(pos, format!("{key} cannot be a dict key, because {reason}"));
         }
-        if dict.ty.key().merge(key).is_none() {
+        if dict.ty.key().mix(key).is_none() {
             return err(pos, format!("the keys of this dict are {}, not {key}", dict.ty.key()));
         }
+        let key = dict.ty.key().mix(key).expect("checked above");
         self.refine(cx, dict, Type::dict(key, Type::Unknown));
         Ok(())
     }
@@ -1359,7 +1453,7 @@ impl<'a> Analyzer<'a> {
             Type::Bytes => return err(container.pos, "'bytes' object doesn't support item deletion"),
             _ => return Ok(()),
         };
-        let Some(ty) = container.ty.merge(part) else {
+        let Some(ty) = container.ty.mix(part) else {
             return err(pos, format!("cannot put {ty} into a {}", container.ty));
         };
         self.refine(cx, container, ty);
@@ -1380,7 +1474,12 @@ impl<'a> Analyzer<'a> {
             let items = std::mem::replace(value, Expr { kind: ExprKind::None, ty: Type::None, pos });
             *value = self.collect(cx, items)?;
         }
-        let Some(ty) = target.ty.merge(value.ty) else {
+        if let (Type::List(_), true) = (target.ty, value.ty.is_mixed()) {
+            let items = std::mem::replace(value, Expr { kind: ExprKind::None, ty: Type::None, pos });
+            *value = self.mixed_items(cx, items)?;
+        }
+        let known = if target.ty.is_like(value.ty) { target.ty.mix(value.ty) } else { target.ty.merge(value.ty) };
+        let Some(ty) = known else {
             return err(pos, format!("cannot extend {} with {}", target.ty, value.ty));
         };
         self.refine(cx, target, ty);
@@ -1392,7 +1491,8 @@ impl<'a> Analyzer<'a> {
     fn argument(&mut self, cx: &mut Context, arg: &ast::Expr, ty: Type) -> Result<Expr> {
         let mut arg = self.expr(cx, arg)?;
         self.some(&mut arg, format!("TypeError: expected {ty}, not NoneType"));
-        if arg.ty == Type::None || arg.ty.merge(ty).is_none() {
+        self.only(&mut arg, |found| found.suits(ty), format!("TypeError: expected {ty}, not {{}}"));
+        if arg.ty == Type::None || !arg.ty.suits(ty) {
             return err(arg.pos, format!("expected {ty} here, found {}", arg.ty));
         }
         Ok(arg)
@@ -1436,8 +1536,24 @@ impl<'a> Analyzer<'a> {
         if let Some(call) = self.asyncio_call(cx, object, name, args, keywords, pos)? {
             return Ok(call);
         }
-        let mut object = Box::new(self.expr(cx, object)?);
+        let object = Box::new(self.expr(cx, object)?);
+        self.method_on(cx, object, name, args, keywords, pos)
+    }
+
+    /// Types `object.name(...)`, once the type of the object is known.
+    fn method_on(
+        &mut self,
+        cx: &mut Context,
+        mut object: Box<Expr>,
+        name: &str,
+        args: &[ast::Expr],
+        keywords: &[(String, ast::Expr)],
+        pos: Pos,
+    ) -> Result<Expr> {
         self.some_object(&mut object, name);
+        if object.ty.is_mixed() {
+            return self.mixed_method(cx, *object, name, args, keywords, pos);
+        }
         if matches!(object.ty, Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_)) {
             return self.iterator_method(cx, object, name, args, keywords, pos);
         }
@@ -1542,6 +1658,9 @@ impl<'a> Analyzer<'a> {
             (Type::Dict(..), "get" | "pop" | "setdefault", [key, default]) => {
                 let key = self.key(cx, &mut object, key)?;
                 let mut default = self.expr(cx, default)?;
+                if name != "setdefault" && object.ty.item().merge(default.ty).is_none() {
+                    return self.get_or_other(cx, name == "pop", *object, key, default, pos);
+                }
                 self.item_value(cx, &mut object, &mut default)?;
                 let method = match name {
                     "get" => Method::DictGet,
@@ -1678,7 +1797,7 @@ impl<'a> Analyzer<'a> {
             (Pattern::Attribute { field, .. }, _) => self.fields.get(field.id).map_or(Type::Unknown, |field| field.ty),
             (Pattern::Starred(pattern), _) => self.pattern_type(cx, pattern, source),
             (Pattern::Chain(patterns), _) => {
-                let merge = |ty: Type, part| ty.merge(self.pattern_type(cx, part, source)).unwrap_or(ty);
+                let merge = |ty: Type, part| ty.mix(self.pattern_type(cx, part, source)).unwrap_or(ty);
                 patterns.iter().fold(source, merge)
             }
             (Pattern::Tuple(parts, _), Type::Tuple(items)) if parts.iter().any(Pattern::is_starred) => {
@@ -1708,7 +1827,7 @@ impl<'a> Analyzer<'a> {
                     } else {
                         self.pattern_type(cx, part, *item)
                     };
-                    ty.merge(known).unwrap_or(ty)
+                    ty.mix(known).unwrap_or(ty)
                 };
                 parts.iter().fold(*item, merge).list()
             }
@@ -1786,6 +1905,9 @@ impl<'a> Analyzer<'a> {
             _ => self.list_or(cx, iterable)?,
         };
         self.some(&mut object, "TypeError: 'NoneType' object is not iterable");
+        if object.ty.is_mixed() {
+            object = self.mixed_items(cx, object)?;
+        }
         self.iterate(cx, object, parts, pos)
     }
 
@@ -1860,17 +1982,21 @@ impl<'a> Analyzer<'a> {
         match iterable {
             Iterable::Range(_) | Iterable::Lines(_) => {}
             Iterable::Sequence(sequence) => {
-                self.refine_item(cx, sequence, ty);
+                // What the items go to can have more types than they have.
+                self.refine_item(cx, sequence, sequence.ty.item().shaped(ty));
                 self.known_items(sequence)?;
             }
-            Iterable::Iterator(iterator) => self.refine(cx, iterator, Type::yields(ty)),
+            Iterable::Iterator(iterator) => {
+                let ty = if let Type::Iterator(steps) = iterator.ty { steps.item.shaped(ty) } else { ty };
+                self.refine(cx, iterator, Type::yields(ty));
+            }
             Iterable::Dict { dict, keys, values } => {
                 let dict_type = match (*keys, *values, ty) {
-                    (true, true, Type::Tuple(&[key, value])) => Type::dict(key, value),
+                    (true, true, Type::Tuple(&[key, value])) => Type::dict(dict.ty.key().shaped(key), dict.ty.item().shaped(value)),
                     (true, true, _) => Type::Unknown,
-                    (true, _, item) if matches!(dict.ty, Type::Set(_)) => item.set(),
-                    (true, _, key) => Type::dict(key, Type::Unknown),
-                    (_, _, value) => Type::dict(Type::Unknown, value),
+                    (true, _, item) if matches!(dict.ty, Type::Set(_)) => dict.ty.item().shaped(item).set(),
+                    (true, _, key) => Type::dict(dict.ty.key().shaped(key), Type::Unknown),
+                    (_, _, value) => Type::dict(Type::Unknown, dict.ty.item().shaped(value)),
                 };
                 self.refine(cx, dict, dict_type);
                 self.known_items(dict)?;
@@ -1981,6 +2107,9 @@ impl<'a> Analyzer<'a> {
             _ => self.list_or(cx, expr)?,
         };
         self.some(&mut object, "TypeError: 'NoneType' object is not iterable");
+        if object.ty.is_mixed() {
+            return self.mixed_items(cx, object);
+        }
         if matches!(object.ty, Type::Class(class) if class.0.name != library::FILE) {
             let name = || ast::Expr { kind: ast::ExprKind::Name("i".into()), pos };
             let clause = ast::Clause { target: name(), iterable: expr.clone(), conditions: Vec::new() };
@@ -2135,6 +2264,9 @@ impl<'a> Analyzer<'a> {
 
     fn format_value(&mut self, cx: &Context, value: Expr, spec: Expr) -> Result<Expr> {
         let pos = value.pos;
+        if value.ty.is_mixed() {
+            return self.mixed_format(cx, value, spec, pos);
+        }
         if matches!(value.ty, Type::Class(class) if self.has_method(class, "__format__")) {
             return Ok(self.object_builtin(cx, "format", vec![value, spec], pos)?.ok().expect("there is such a method"));
         }
@@ -2166,7 +2298,7 @@ impl<'a> Analyzer<'a> {
             let args = args.iter().map(|a| self.expr(cx, a)).collect::<Result<Vec<_>>>()?;
             let mut ty = Type::Unknown;
             for arg in &args {
-                ty = match ty.merge(arg.ty) {
+                ty = match ty.mix(arg.ty) {
                     Some(ty) if ty.is_ordered() => ty,
                     _ => return err(arg.pos, format!("{name}() needs values of one ordered type, found {}", arg.ty)),
                 };
@@ -2220,6 +2352,7 @@ impl<'a> Analyzer<'a> {
                 self.orderable(&arg, pos)?;
                 (Method::ListSorted, vec![self.reverse(cx, keywords, pos)?], arg.ty)
             }
+            "sum" if item.is_mixed() => return self.mixed_sum(arg, pos),
             "sum" => match item.some() {
                 Type::Big => (Method::ListSumBig, vec![], Type::Big),
                 Type::Int | Type::Bool if self.wide(pos) => (Method::ListSumBig, vec![], Type::Big),
@@ -2302,52 +2435,8 @@ impl<'a> Analyzer<'a> {
             ast::ExprKind::Name(name) => return self.load(cx, name, pos),
             ast::ExprKind::Unary { op: UnaryOp::Not, .. } => return self.condition(cx, expr),
             ast::ExprKind::Unary { op, operand } => {
-                let mut value = self.expr(cx, operand)?;
-                let symbol = match op {
-                    UnaryOp::Neg => "-",
-                    UnaryOp::Invert => "~",
-                    _ => "+",
-                };
-                self.some(&mut value, format!("TypeError: bad operand type for unary {symbol}: 'NoneType'"));
-                if let Type::Class(_) = value.ty {
-                    let name = match op {
-                        UnaryOp::Neg => "__neg__",
-                        UnaryOp::Pos => "__pos__",
-                        _ => "__invert__",
-                    };
-                    return self.invoke(cx, value, name, Given::plain(Vec::new()), 0, pos);
-                }
-                if value.ty == Type::Complex && *op != UnaryOp::Invert {
-                    return Ok(if *op == UnaryOp::Neg { Self::complex_neg(value, false) } else { value });
-                }
-                if *op == UnaryOp::Invert {
-                    // ~x is x ^ -1.
-                    let ones = Expr { kind: ExprKind::Int(-1), ty: Type::Int, pos };
-                    if !matches!(value.ty, Type::Int | Type::Big | Type::Bool | Type::Unknown) {
-                        return err(pos, format!("bad operand type for unary operator: {}", value.ty));
-                    }
-                    return self.binary(cx, value, BinaryOp::BitXor, ones, pos);
-                }
-                let ty = match value.ty {
-                    Type::Int | Type::Bool => Type::Int,
-                    Type::Big | Type::Float | Type::Unknown => value.ty,
-                    other => return err(pos, format!("bad operand type for unary operator: {other}")),
-                };
-                match (op, value.kind) {
-                    (UnaryOp::Neg, ExprKind::Int(n)) if n != i64::MIN => (ExprKind::Int(-n), ty),
-                    (UnaryOp::Neg, ExprKind::BigInt(digits)) if digits == [1 << 63] => (ExprKind::Int(i64::MIN), Type::Int),
-                    (UnaryOp::Neg, ExprKind::Float(n)) => (ExprKind::Float(-n), ty),
-                    (UnaryOp::Neg, kind) if ty == Type::Int && self.wide(pos) => {
-                        (ExprKind::Neg(Box::new(bigint::widen(Expr { kind, ..value }))), Type::Big)
-                    }
-                    (UnaryOp::Neg, kind) => (ExprKind::Neg(Box::new(Expr { kind, ..value })), ty),
-                    // Unary plus only turns a bool into an int.
-                    (_, kind) if value.ty == Type::Bool => {
-                        let arg = Box::new(Expr { kind, ..value });
-                        (ExprKind::Builtin { builtin: Builtin::Int, arg }, ty)
-                    }
-                    (_, kind) => (kind, ty),
-                }
+                let value = self.expr(cx, operand)?;
+                return self.unary(cx, *op, value, pos);
             }
             ast::ExprKind::Binary { left, op, right } => {
                 let left = self.expr(cx, left)?;
@@ -2359,7 +2448,7 @@ impl<'a> Analyzer<'a> {
                 let mut ty = Type::Unknown;
                 for item in items {
                     let item = self.expr(cx, item)?;
-                    let Some(merged) = ty.merge(item.ty) else {
+                    let Some(merged) = ty.mix(item.ty) else {
                         return err(item.pos, format!("all items of a list must have the same type, found {ty} and {}", item.ty));
                     };
                     ty = merged;
@@ -2371,56 +2460,12 @@ impl<'a> Analyzer<'a> {
                 (ExprKind::List(typed), ty.list())
             }
             ast::ExprKind::Index { base, index } => {
-                let mut base = self.expr(cx, base)?;
-                self.some(&mut base, "TypeError: 'NoneType' object is not subscriptable");
-                if matches!(base.ty, Type::Tuple(_)) {
-                    return self.tuple_item(cx, base, index, pos);
-                }
-                if let Type::Class(_) = base.ty {
-                    let index = self.expr(cx, index)?;
-                    return self.invoke(cx, base, "__getitem__", Given::plain(vec![index]), 0, pos);
-                }
-                let (base, index) = self.subscript_of(cx, base, index)?;
-                self.known_items(&base)?;
-                let ty = base.ty.item();
-                (ExprKind::Index { base: Box::new(base), index: Box::new(index) }, ty)
+                let base = self.expr(cx, base)?;
+                return self.index_of(cx, base, index, pos);
             }
             ast::ExprKind::Slice { base, lower, upper, step } => {
-                let mut base = Box::new(self.expr(cx, base)?);
-                self.some(&mut base, "TypeError: 'NoneType' object is not subscriptable");
-                let has_step = step.is_some();
-                let mut bound = |bound: &Option<Box<ast::Expr>>| -> Result<Option<Box<Expr>>> {
-                    let Some(bound) = bound else { return Ok(None) };
-                    if let ast::ExprKind::None = bound.kind {
-                        return Ok(None);
-                    }
-                    let mut value = self.expr(cx, bound)?;
-                    self.soften(&mut value);
-                    self.clamp(&mut value);
-                    if !matches!(value.ty.some(), Type::Int | Type::Bool | Type::Unknown) {
-                        return err(value.pos, format!("indices must be int, not {}", value.ty));
-                    }
-                    if has_step && matches!(value.ty, Type::Optional(_)) {
-                        return err(value.pos, "a bound that can be None is not supported yet in a slice with a step");
-                    }
-                    Ok(Some(Box::new(value)))
-                };
-                let (lower, upper, step) = (bound(lower)?, bound(upper)?, bound(step)?);
-                if let Type::Tuple(types) = base.ty {
-                    let indexes = tuple_slice(types.len(), &lower, &upper, &step, pos)?;
-                    let ty = Type::tuple(indexes.iter().map(|index| types[*index]).collect());
-                    return Ok(Expr { kind: ExprKind::TupleSlice { base, indexes }, ty, pos });
-                }
-                if !matches!(base.ty, Type::List(_) | Type::Str | Type::Bytes | Type::Unknown) {
-                    return err(pos, format!("cannot slice {}", base.ty));
-                }
-                if base.ty == Type::Bytes {
-                    let base = Box::new(Self::as_text(*base));
-                    let kind = ExprKind::Slice { base, lower, upper, step };
-                    return Ok(Self::as_bytes(Expr { kind, ty: Type::Str, pos }));
-                }
-                let ty = base.ty;
-                (ExprKind::Slice { base, lower, upper, step }, ty)
+                let base = self.expr(cx, base)?;
+                return self.slice_of(cx, base, [lower, upper, step], pos);
             }
             ast::ExprKind::Named { name, value } => {
                 let mut value = self.expr(cx, value)?;
@@ -2445,7 +2490,7 @@ impl<'a> Analyzer<'a> {
                 for (key, value) in items {
                     let key = self.key(cx, &mut dict, key)?;
                     let value = self.expr(cx, value)?;
-                    let Some(ty) = dict.ty.merge(Type::dict(Type::Unknown, value.ty)) else {
+                    let Some(ty) = dict.ty.mix(Type::dict(Type::Unknown, value.ty)) else {
                         let known = dict.ty.item();
                         return err(value.pos, format!("all values of a dict must have the same type, found {known} and {}", value.ty));
                     };
@@ -2506,7 +2551,7 @@ impl<'a> Analyzer<'a> {
             }
             ast::ExprKind::Contains { item, container, negated } => {
                 let source = container;
-                let mut item = Box::new(self.expr(cx, item)?);
+                let item = Box::new(self.expr(cx, item)?);
                 let is_view = matches!(&container.kind, ast::ExprKind::MethodCall { method, .. }
                     if method == "keys" || method == "values");
                 let container = if is_view { self.sequence(cx, container)? } else { self.list_or(cx, container)? };
@@ -2527,48 +2572,7 @@ impl<'a> Analyzer<'a> {
                     Type::Iterator(_) => return err(pos, "'in' is not supported for iterators; use any(x == y for y in ...), or a list"),
                     _ => {}
                 }
-                if let Type::Class(_) = container.ty {
-                    let result = self.invoke(cx, *container, "__contains__", Given::plain(vec![*item]), 1, pos)?;
-                    let result = Box::new(result);
-                    let truth = Expr { kind: ExprKind::Truthy(result), ty: Type::Bool, pos };
-                    return Ok(if *negated {
-                        Expr { kind: ExprKind::Not(Box::new(truth)), ty: Type::Bool, pos }
-                    } else {
-                        truth
-                    });
-                }
-                if container.ty == Type::Bytes {
-                    self.some(&mut item, "TypeError: a bytes-like object is required, not 'NoneType'");
-                    item = Box::new(match item.ty {
-                        Type::Bytes => Self::as_text(*item),
-                        Type::Int | Type::Bool => Self::method_call(Method::BytesOfInt, *item, Vec::new(), Type::Str),
-                        _ => *item,
-                    });
-                    container = Box::new(Self::as_text(*container));
-                }
-                if container.ty == Type::Str {
-                    self.some(&mut item, "TypeError: 'in <string>' requires string as left operand, not NoneType");
-                }
-                // None can be looked for where it cannot be.
-                let plain = match container.ty {
-                    Type::List(item) => !matches!(item, Type::Optional(_)),
-                    Type::Dict(key, _) | Type::Set(key) => !matches!(key, Type::Optional(_)),
-                    _ => false,
-                };
-                if plain && item.ty == Type::None && !container.ty.item().is_nullable() {
-                    return Ok(Expr { kind: ExprKind::Contains { item, container, negated: *negated }, ty: Type::Bool, pos });
-                }
-                let wanted = if plain { item.ty.some() } else { item.ty };
-                match (wanted, container.ty) {
-                    (_, Type::Unknown) | (Type::Str | Type::Unknown, Type::Str) => {}
-                    (_, Type::List(_) | Type::Set(_)) if wanted.merge(container.ty.item()).is_some() => {
-                        self.item_type(cx, &mut container, wanted, item.pos)?;
-                        self.refine(cx, &mut item, container.ty.item());
-                    }
-                    (key, Type::Dict(..)) => self.key_type(cx, &mut container, key, item.pos)?,
-                    (a, b) => return err(pos, format!("cannot look for {a} in {b}")),
-                }
-                (ExprKind::Contains { item, container, negated: *negated }, Type::Bool)
+                return self.contains(cx, *item, *container, *negated, pos);
             }
             ast::ExprKind::Compare { first, rest } => {
                 let first = Box::new(self.expr(cx, first)?);
@@ -2588,6 +2592,15 @@ impl<'a> Analyzer<'a> {
                     }
                     // The lowering checks for None, once both are evaluated.
                     left = left.some();
+                    if equality && rest.len() == 1 && self.asks_objects(left, right.ty) {
+                        return self.equality(cx, *first, *op, right, pos);
+                    }
+                    if left.is_mixed() || right.ty.is_mixed() {
+                        // They are compared by what they are.
+                        left = right.ty;
+                        typed.push((*op, right));
+                        continue;
+                    }
                     if let (Type::Class(a), Type::Class(b)) = (left, right.ty) {
                         if *op == ast::CompareOp::Ne && self.has_method(a, "__ne__") {
                             if rest.len() > 1 {
@@ -2624,7 +2637,9 @@ impl<'a> Analyzer<'a> {
                             continue;
                         }
                     }
+                    let is_container = |ty: Type| matches!(ty, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_));
                     let comparable = left == Type::Unknown
+                        || (equality && (left.is_unlike(right.ty.some()) || (is_container(left) && is_container(right.ty.some()))))
                         || right.ty == Type::Unknown
                         || (equality && matches!((left, right.ty), (Type::Function(_), Type::Function(_))))
                         || (left.is_numeric() && right.ty.some().is_numeric())
@@ -2644,6 +2659,9 @@ impl<'a> Analyzer<'a> {
                 if left.ty == Type::None && calls::is_loaded(&left) {
                     return if *op == LogicalOp::Or { self.expr(cx, right) } else { Ok(*left) };
                 }
+                if let (Type::Bool, Some(result)) = (left.ty, calls::known(&left)) {
+                    return if result == (*op == LogicalOp::And) { self.expr(cx, right) } else { Ok(*left) };
+                }
                 let before = cx.flow.clone();
                 // What the left side says if the right one is evaluated.
                 let truth = Expr { kind: ExprKind::Truthy(left), ty: Type::Bool, pos };
@@ -2658,7 +2676,7 @@ impl<'a> Analyzer<'a> {
                     (LogicalOp::Or, ty) => ty.some(),
                     (LogicalOp::And, ty) => ty,
                 };
-                let Some(ty) = kept.merge(right.ty) else {
+                let Some(ty) = kept.mix(right.ty) else {
                     return err(pos, format!("both branches must have the same type, found {} and {}", left.ty, right.ty));
                 };
                 self.refine(cx, &mut left, ty);
@@ -2702,13 +2720,194 @@ impl<'a> Analyzer<'a> {
         Ok(Expr { kind, ty, pos })
     }
 
+    fn unary(&mut self, cx: &mut Context, op: UnaryOp, mut value: Expr, pos: Pos) -> Result<Expr> {
+        let symbol = match op {
+            UnaryOp::Neg => "-",
+            UnaryOp::Invert => "~",
+            _ => "+",
+        };
+        self.some(&mut value, format!("TypeError: bad operand type for unary {symbol}: 'NoneType'"));
+        if value.ty.is_mixed() {
+            return self.mixed_unary(cx, value, op, symbol, pos);
+        }
+        if let Type::Class(_) = value.ty {
+            let name = match op {
+                UnaryOp::Neg => "__neg__",
+                UnaryOp::Pos => "__pos__",
+                _ => "__invert__",
+            };
+            return self.invoke(cx, value, name, Given::plain(Vec::new()), 0, pos);
+        }
+        if value.ty == Type::Complex && op != UnaryOp::Invert {
+            return Ok(if op == UnaryOp::Neg { Self::complex_neg(value, false) } else { value });
+        }
+        if op == UnaryOp::Invert {
+            // ~x is x ^ -1.
+            let ones = Expr { kind: ExprKind::Int(-1), ty: Type::Int, pos };
+            if !matches!(value.ty, Type::Int | Type::Big | Type::Bool | Type::Unknown) {
+                return err(pos, format!("bad operand type for unary operator: {}", value.ty));
+            }
+            return self.binary(cx, value, BinaryOp::BitXor, ones, pos);
+        }
+        let ty = match value.ty {
+            Type::Int | Type::Bool => Type::Int,
+            Type::Big | Type::Float | Type::Unknown => value.ty,
+            other => return err(pos, format!("bad operand type for unary operator: {other}")),
+        };
+        let (kind, ty) = match (op, value.kind) {
+            (UnaryOp::Neg, ExprKind::Int(n)) if n != i64::MIN => (ExprKind::Int(-n), ty),
+            (UnaryOp::Neg, ExprKind::BigInt(digits)) if digits == [1 << 63] => (ExprKind::Int(i64::MIN), Type::Int),
+            (UnaryOp::Neg, ExprKind::Float(n)) => (ExprKind::Float(-n), ty),
+            (UnaryOp::Neg, kind) if ty == Type::Int && self.wide(pos) => {
+                (ExprKind::Neg(Box::new(bigint::widen(Expr { kind, ..value }))), Type::Big)
+            }
+            (UnaryOp::Neg, kind) => (ExprKind::Neg(Box::new(Expr { kind, ..value })), ty),
+            // Unary plus only turns a bool into an int.
+            (_, kind) if value.ty == Type::Bool => {
+                let arg = Box::new(Expr { kind, ..value });
+                (ExprKind::Builtin { builtin: Builtin::Int, arg }, ty)
+            }
+            (_, kind) => (kind, ty),
+        };
+        Ok(Expr { kind, ty, pos })
+    }
+
+    /// Types `base[index]`.
+    fn index_of(&mut self, cx: &mut Context, mut base: Expr, index: &ast::Expr, pos: Pos) -> Result<Expr> {
+        self.some(&mut base, "TypeError: 'NoneType' object is not subscriptable");
+        if base.ty.is_mixed() {
+            return self.mixed_index(cx, base, index, pos);
+        }
+        if matches!(base.ty, Type::Tuple(_)) {
+            return self.tuple_item(cx, base, index, pos);
+        }
+        if let Type::Class(_) = base.ty {
+            let index = self.expr(cx, index)?;
+            return self.invoke(cx, base, "__getitem__", Given::plain(vec![index]), 0, pos);
+        }
+        let (base, index) = self.subscript_of(cx, base, index)?;
+        self.known_items(&base)?;
+        let ty = base.ty.item();
+        Ok(Expr { kind: ExprKind::Index { base: Box::new(base), index: Box::new(index) }, ty, pos })
+    }
+
+    /// Types `base[lower:upper:step]`.
+    fn slice_of(
+        &mut self,
+        cx: &mut Context,
+        base: Expr,
+        [lower, upper, step]: [&Option<Box<ast::Expr>>; 3],
+        pos: Pos,
+    ) -> Result<Expr> {
+        let mut base = Box::new(base);
+        self.some(&mut base, "TypeError: 'NoneType' object is not subscriptable");
+        if base.ty.is_mixed() {
+            return self.mixed_slice(cx, *base, [lower, upper, step], pos);
+        }
+        let has_step = step.is_some();
+        let mut bound = |bound: &Option<Box<ast::Expr>>| -> Result<Option<Box<Expr>>> {
+            let Some(bound) = bound else { return Ok(None) };
+            if let ast::ExprKind::None = bound.kind {
+                return Ok(None);
+            }
+            let mut value = self.expr(cx, bound)?;
+            self.soften(&mut value);
+            self.only_int(cx, &mut value, "TypeError: slice indices must be integers or None or have an __index__ method")?;
+            self.clamp(&mut value);
+            if !matches!(value.ty.some(), Type::Int | Type::Bool | Type::Unknown) {
+                return err(value.pos, format!("indices must be int, not {}", value.ty));
+            }
+            if has_step && matches!(value.ty, Type::Optional(_)) {
+                return err(value.pos, "a bound that can be None is not supported yet in a slice with a step");
+            }
+            Ok(Some(Box::new(value)))
+        };
+        let (lower, upper, step) = (bound(lower)?, bound(upper)?, bound(step)?);
+        if let Type::Tuple(types) = base.ty {
+            let indexes = tuple_slice(types.len(), &lower, &upper, &step, pos)?;
+            let ty = Type::tuple(indexes.iter().map(|index| types[*index]).collect());
+            return Ok(Expr { kind: ExprKind::TupleSlice { base, indexes }, ty, pos });
+        }
+        if !matches!(base.ty, Type::List(_) | Type::Str | Type::Bytes | Type::Unknown) {
+            return err(pos, format!("cannot slice {}", base.ty));
+        }
+        if base.ty == Type::Bytes {
+            let base = Box::new(Self::as_text(*base));
+            let kind = ExprKind::Slice { base, lower, upper, step };
+            return Ok(Self::as_bytes(Expr { kind, ty: Type::Str, pos }));
+        }
+        let ty = base.ty;
+        Ok(Expr { kind: ExprKind::Slice { base, lower, upper, step }, ty, pos })
+    }
+
+    /// Types `item in container`.
+    fn contains(&mut self, cx: &Context, item: Expr, container: Expr, negated: bool, pos: Pos) -> Result<Expr> {
+        let inside = if let Type::Dict(key, _) = container.ty { *key } else { container.ty.item() };
+        let mixed = item.ty.is_mixed() && !inside.is_mixed() && !matches!(container.ty, Type::Class(_) | Type::Unknown);
+        if mixed || container.ty.is_mixed() {
+            return self.mixed_contains(cx, item, container, negated, pos);
+        }
+        if matches!(container.ty, Type::List(_) | Type::Dict(..) | Type::Set(_)) && item.ty != Type::None && inside.is_unlike(item.ty) {
+            if let (false, Some(reason)) = (matches!(container.ty, Type::List(_)), item.ty.unhashable()) {
+                return err(item.pos, format!("{} cannot be a key, because {reason}", item.ty));
+            }
+            return Ok(self.never(cx.instance, vec![item, container], ExprKind::Bool(negated), Type::Bool, pos));
+        }
+        let (mut item, mut container) = (Box::new(item), Box::new(container));
+        if let Type::Class(_) = container.ty {
+            let result = self.invoke(cx, *container, "__contains__", Given::plain(vec![*item]), 1, pos)?;
+            let result = Box::new(result);
+            let truth = Expr { kind: ExprKind::Truthy(result), ty: Type::Bool, pos };
+            return Ok(if negated {
+                Expr { kind: ExprKind::Not(Box::new(truth)), ty: Type::Bool, pos }
+            } else {
+                truth
+            });
+        }
+        if container.ty == Type::Bytes {
+            self.some(&mut item, "TypeError: a bytes-like object is required, not 'NoneType'");
+            item = Box::new(match item.ty {
+                Type::Bytes => Self::as_text(*item),
+                Type::Int | Type::Bool => Self::method_call(Method::BytesOfInt, *item, Vec::new(), Type::Str),
+                _ => *item,
+            });
+            container = Box::new(Self::as_text(*container));
+        }
+        if container.ty == Type::Str {
+            self.some(&mut item, "TypeError: 'in <string>' requires string as left operand, not NoneType");
+        }
+        // None can be looked for where it cannot be.
+        let plain = match container.ty {
+            Type::List(item) => !matches!(item, Type::Optional(_)),
+            Type::Dict(key, _) | Type::Set(key) => !matches!(key, Type::Optional(_)),
+            _ => false,
+        };
+        if plain && item.ty == Type::None && !container.ty.item().is_nullable() {
+            return Ok(Expr { kind: ExprKind::Contains { item, container, negated }, ty: Type::Bool, pos });
+        }
+        let wanted = if plain { item.ty.some() } else { item.ty };
+        match (wanted, container.ty) {
+            (_, Type::Unknown) | (Type::Str | Type::Unknown, Type::Str) => {}
+            (_, Type::List(_) | Type::Set(_)) if wanted.merge(container.ty.item()).is_some() => {
+                self.item_type(cx, &mut container, wanted, item.pos)?;
+                self.refine(cx, &mut item, container.ty.item());
+            }
+            (key, Type::Dict(..)) => self.key_type(cx, &mut container, key, item.pos)?,
+            (a, b) => return err(pos, format!("cannot look for {a} in {b}")),
+        }
+        Ok(Expr { kind: ExprKind::Contains { item, container, negated }, ty: Type::Bool, pos })
+    }
+
     fn binary(&mut self, cx: &Context, mut left: Expr, op: BinaryOp, mut right: Expr, pos: Pos) -> Result<Expr> {
         if let (Type::Str, BinaryOp::Mod, Type::Optional(Type::Tuple(_) | Type::Dict(..))) = (left.ty.some(), op, right.ty) {
             return err(pos, format!("cannot format {}; check for None first", right.ty));
         }
-        if left.ty.some() == Type::Str && op == BinaryOp::Mod {
+        if left.ty.some() == Type::Str && op == BinaryOp::Mod && !right.ty.is_mixed() {
             self.some(&mut left, optional::operand_error(op, false, "NoneType", &right.ty.python_name()));
             return Ok(percent(left, right, pos));
+        }
+        if left.ty.is_mixed() || right.ty.is_mixed() {
+            return self.mixed_binary(cx, left, op, right, pos);
         }
         if matches!(left.ty, Type::Class(_)) || matches!(right.ty, Type::Class(_)) {
             return self.operator(cx, left, op, right, pos);
@@ -2721,6 +2920,14 @@ impl<'a> Analyzer<'a> {
         if let (Type::Set(_), Some(code), Type::Set(_)) = (left.ty.some(), sets::operation(op), right.ty.some()) {
             return self.set_operation(cx, Method::SetCombine, left, op, code, right, pos);
         }
+        if let (Type::Tuple(types), BinaryOp::Mul, &ExprKind::Int(count)) = (left.ty, op, &right.kind) {
+            let count = usize::try_from(count).unwrap_or(0);
+            if count * types.len() <= 1000 {
+                let indexes: Vec<usize> = (0..count).flat_map(|_| 0..types.len()).collect();
+                let ty = Type::tuple(indexes.iter().map(|index| types[*index]).collect());
+                return Ok(Expr { kind: ExprKind::TupleSlice { base: Box::new(left), indexes }, ty, pos });
+            }
+        }
         if op == BinaryOp::Mul {
             let (first, second) = (left.ty, right.ty);
             // The number of times to repeat a sequence.
@@ -2732,7 +2939,7 @@ impl<'a> Analyzer<'a> {
         }
         // The lowering checks for None, once both are evaluated.
         let ty = match (left.ty.some(), op, right.ty.some()) {
-            (a @ Type::List(_), BinaryOp::Add, b @ Type::List(_)) if a.merge(b).is_some() => {
+            (a @ Type::List(_), BinaryOp::Add, b @ Type::List(_)) if a.mix(b).is_some() => {
                 self.same_type(cx, &mut left, &mut right, pos)?.some()
             }
             (list @ Type::List(_), BinaryOp::Mul, Type::Int | Type::Bool) => list,
@@ -2832,7 +3039,7 @@ impl<'a> Analyzer<'a> {
             }
             let typed = args.iter().map(|a| self.expr(cx, a)).collect::<Result<Vec<_>>>()?;
             if let (Some(name), true) = (name.strip_prefix("__"), pos.in_library()) {
-                return self.native(name, typed, pos);
+                return self.native(cx, name, typed, pos);
             }
             return self.builtin(cx, name, args, typed, keywords, pos);
         }
@@ -2842,7 +3049,7 @@ impl<'a> Analyzer<'a> {
         if let Some(native) = self.forwards_to(name, args, keywords) {
             // No need for a function in between.
             let typed = args.iter().map(|a| self.expr(cx, a)).collect::<Result<Vec<_>>>()?;
-            return self.native(native, typed, pos);
+            return self.native(cx, native, typed, pos);
         }
         let lazy = ["range", "enumerate", "zip", "map", "filter", "reversed"];
         let is_lazy = |arg: &ast::Expr| lazy.iter().any(|name| self.is_builtin_call(arg, name));
@@ -2972,6 +3179,7 @@ impl<'a> Analyzer<'a> {
                 }
                 let mut value = self.expr(cx, value)?;
                 self.some(&mut value, format!("TypeError: {keyword} must be None or a string, not NoneType"));
+                self.only(&mut value, |ty| ty == Type::Str, format!("TypeError: {keyword} must be None or a string, not {{}}"));
                 if !matches!(value.ty, Type::Str | Type::Unknown) {
                     return err(value.pos, format!("'{keyword}' must be a string"));
                 }
@@ -2985,6 +3193,9 @@ impl<'a> Analyzer<'a> {
         }
         if !BUILTINS.contains(&name) {
             return err(pos, format!("function '{name}' is not defined"));
+        }
+        if typed.iter().any(|arg| arg.ty.is_mixed()) && !matches!(name, "str" | "repr" | "hash" | "bool" | "format" | "input") {
+            return self.mixed_builtin(cx, name, args, typed, keywords, pos);
         }
         if name == "complex" && keywords.is_empty() {
             return self.complex_call(typed, pos);

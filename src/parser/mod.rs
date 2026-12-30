@@ -394,9 +394,12 @@ impl Parser<'_> {
         if types.len() == 1 {
             return Ok(types.remove(0));
         }
+        let all = types.len();
         types.retain(|ty| ty.name != "None");
-        // Other unions have no meaning here.
-        let name = if types.len() == 1 { "Optional" } else { "" };
+        let name = if types.len() == 1 && all > 1 { "Optional" } else { "Union" };
+        if name == "Union" && types.len() < all {
+            types.push(Annotation { name: "None".into(), args: Vec::new() });
+        }
         Ok(Annotation { name: name.into(), args: types })
     }
 

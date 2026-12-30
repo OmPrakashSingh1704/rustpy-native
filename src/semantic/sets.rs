@@ -71,7 +71,7 @@ impl<'a> Analyzer<'a> {
     /// Combines a set with another one, or with a list if the code says so.
     fn set_with(&mut self, cx: &Context, method: Method, mut set: Expr, code: i64, mut other: Expr, pos: Pos) -> Result<Expr> {
         let item = other.ty.item();
-        let Some(common) = set.ty.item().merge(item) else {
+        let Some(common) = set.ty.item().mix(item) else {
             return err(other.pos, format!("the items of these must have the same type, found {} and {}", set.ty, other.ty));
         };
         self.item_type(cx, &mut set, common, other.pos)?;

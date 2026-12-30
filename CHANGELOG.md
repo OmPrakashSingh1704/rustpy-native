@@ -6,6 +6,7 @@ The first public version.
 
 - Numbers, including integers without a limit and complex numbers, text, bytes, lists, dicts,
   sets, tuples and `None`
+- Variables, results and containers that hold values of different types
 - Functions with all kinds of parameters, closures, lambdas and decorators
 - Classes with multiple inheritance, properties and special methods
 - Exceptions, `with`, generators, `async` and `await`

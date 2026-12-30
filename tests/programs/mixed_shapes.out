@@ -1,0 +1,12 @@
+6
+9
+4.5
+19.5 ['seen', 'seen', 'seen']
+Circle(2) True False
+c 2
+s 3
+c 1.5
+[1, 2, 3, 'x', 'y', 4.5]
+list number 2 number 3.5 text A nothing bool list number 2 text B dict q=number 2,r=text S
+[1, 2] x [1, 2] x
+[1, 2, 3] xy

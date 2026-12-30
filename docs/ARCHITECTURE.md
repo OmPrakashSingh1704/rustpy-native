@@ -38,6 +38,24 @@ the variables they use as extra arguments; those that can still change are share
 through a cell on the heap. See `src/semantic/scopes.rs` and
 `src/semantic/functions.rs`.
 
+## Mixed types
+
+Where different types meet, as in `[1, "a"]` or a function that returns an `int` or a
+`str`, the type is `Type::Mixed`, a list of the possible types. Only these values are
+boxed: a `PyMixed` (`src/runtime/mixed.rs`) holds the kind of the value and the value, and
+`None` is a null pointer. All other values stay as they are, so programs that do not mix
+types do not pay for this.
+
+`src/semantic/mixed.rs` types an operation on a mixed value once for each type that it can
+have, and the program selects one of them when it runs. A combination that Python does not
+allow becomes the `TypeError` or `AttributeError` that Python raises; if no combination
+works, that is a compile-time error. `isinstance(x, int)` narrows the type of a local
+variable `x` until it is assigned again.
+
+A mixed type has at most one list type, one dict type and so on: `[1]` and `["a"]` in one
+variable are both `list[int or str]`, from where they are made. So a type cannot contain
+itself, and a list that holds lists like itself without an end is an error.
+
 ## Large integers
 
 `src/semantic/growth.rs` looks for operators whose results are likely to grow, such as
