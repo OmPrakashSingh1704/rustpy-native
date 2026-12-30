@@ -1,0 +1,74 @@
+0 ('bad', 1, 2.5) 3 ValueError('bad', 1, 2.5) ('bad', 1, 2.5)
+   bad str
+   1 int
+   2.5 float
+1 () 0 AppError() 
+2 ('coded', 7) 2 CodeError('coded', 7) ('coded', 7)
+   coded str
+   7 int
+3 (1, 2) 2 Silent(1, 2) (1, 2)
+   1 int
+   2 int
+4 ('key',) 1 KeyError('key') 'key'
+   key str
+5 ((2, 'b'),) 1 KeyError((2, 'b')) (2, 'b')
+   (2, 'b') tuple
+6 ('list index out of range',) 1 IndexError('list index out of range') list index out of range
+   list index out of range str
+7 (None, [1, 2], {'k': (3,)}) 3 TypeError(None, [1, 2], {'k': (3,)}) (None, [1, 2], {'k': (3,)})
+   None NoneType
+   [1, 2] list
+   {'k': (3,)} dict
+8 (Point(3),) 1 AppError(Point(3)) Point(3)
+   Point(3) Point
+9 (8,) 1 KeyError(8) 8
+   8 int
+10 (4.5,) 1 KeyError(4.5) 4.5
+   4.5 float
+11 ('integer division or modulo by zero',) 1 ZeroDivisionError('integer division or modulo by zero') integer division or modulo by zero
+   integer division or modulo by zero str
+12 (1000000000000000000000000000000, True) 2 ValueError(1000000000000000000000000000000, True) (1000000000000000000000000000000, True)
+   1000000000000000000000000000000 int
+   True bool
+13 ('x',) 1 KeyError('x') 'x'
+   x str
+CODED 8 7 coded! 7
+True 'key'
+[1, 2] ValueError([1, 2])
+('new', 5) ValueError('new', 5) ('new', 5)
+('x', 'renamed') ('x', 'renamed')
+ValueError('one', 'two', 'three') KeyError('zero', 'one', 'two', 'three')
+CodeError('a', 5) ValueError('one') 'one'
+Collected('one', 'two', 'three') 3 ('one', 'two', 'three')
+FileNotFoundError FileNotFoundError(2, 'No such file') | [Errno 2] No such file: 'a.txt'
+   2 No such file a.txt (2, 'No such file')
+FileNotFoundError FileNotFoundError(2, 'No such file') | [Errno 2] No such file
+   2 No such file None (2, 'No such file')
+OSError OSError('just text') | just text
+   None None None ('just text',)
+OSError OSError() | 
+   None None None ()
+OSError OSError(9999, 'strange') | [Errno 9999] strange
+   9999 strange None (9999, 'strange')
+PermissionError PermissionError(13, 'Denied', None) | [Errno 13] Denied
+   13 Denied None (13, 'Denied', None)
+FileExistsError FileExistsError(17, 'Exists') | [Errno 17] Exists: "it's"
+   17 Exists it's (17, 'Exists')
+ConnectionError ConnectionError(5, 'five') | [Errno 5] five
+   5 five None (5, 'five')
+caught True X/Y
+DiskError(2, 'disk') [Errno 2] disk: 'c:' 2
+LateError(3, 'late') [Errno 3] late 3
+NeverError()  None
+[Errno 5] one: 'file' (1, 'one')
+'ValueError' object has no attribute 'errno' 8
+1
+2
+returned 4.5 5.5 StopIteration(4.5) (4.5,)
+None StopIteration() True
+text None
+3 SystemExit(3)
+bye SystemExit('bye')
+None SystemExit()
+None SystemExit(None)
+exit True

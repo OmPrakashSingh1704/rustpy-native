@@ -39,3 +39,6 @@ c.txt a/b ('', 'x') ('/', 'x')
 ('dir.d/file.tar', '.gz') ('.bashrc', '') ('dir.d/file', '') ('..a', '.b')
 False /b a/b b
 default True 1
+2 No such file or directory missing file.txt None (2, 'No such file or directory') FileNotFoundError
+FileNotFoundError(2, 'No such file or directory')
+2 missing file.txt other.txt 2

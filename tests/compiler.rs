@@ -116,6 +116,10 @@ programs!(
     dict_ends,
     dicts,
     everything,
+    exception_arguments,
+    exception_attributes,
+    exception_files,
+    exception_flow,
     exceptions,
     failing_functions,
     failing_methods,
@@ -186,6 +190,7 @@ programs!(
     text_format,
     text_methods,
     together,
+    together_errors,
     together_tuples,
     tuple_conversions,
     tuple_failures,
@@ -348,6 +353,9 @@ runtime_errors! {
         => "line 7: NameError: 'x' is used before it is assigned";
     deleted_twice: "x = 'a' * 2\nfor i in range(2):\n  del x" => "line 4: NameError: 'x' is used before it is assigned";
     raised: "def f():\n  raise ValueError('bad')\nf()" => "line 3: ValueError: bad";
+    raised_outside: "def f():\n  raise\nf()" => "line 3: RuntimeError: No active exception to reraise";
+    raised_with_list: "xs = ['a', 'b']\nraise ValueError(*xs)" => "line 3: ValueError: ('a', 'b')";
+    raised_system_error: "raise OSError(2, 'gone', 'a.txt')" => "line 2: FileNotFoundError: [Errno 2] gone: 'a.txt'";
     raised_without_text: "raise ValueError" => "line 2: ValueError";
     raised_custom: "class E(Exception):\n  def __str__(self): return 'text'\nraise E(1)" => "line 4: E: text";
     failed_assert: "assert 1 > 2, 'math'" => "line 2: AssertionError: math";
@@ -506,10 +514,14 @@ fn exception_errors() {
     assert_eq!(error("try: pass\nexcept ValueError as e: pass\nprint(e)\n"), "3:7 name 'e' is not defined");
     assert_eq!(error("with 5: pass\n"), "1:6 'with' needs an object with __enter__ and __exit__, not int");
     assert_eq!(error("class A: pass\nwith A(): pass\n"), "2:6 'A' has no method '__enter__'");
-    assert_eq!(error("raise OSError(2, 'x')\n"), "1:7 an OSError with several arguments is not supported yet");
+    assert_eq!(error("raise OSError('x', 2)\n"), "1:15 argument 1 of an OSError must be an int here, not str");
+    assert_eq!(error("def f():\n  raise ValueError from 5\nf()\n"), "2:25 only an exception or None can follow 'from', not int");
+    assert_eq!(error("x = 5\ntry: pass\nexcept x: pass\n"), "3:8 'except' needs an exception class or a tuple of them, not int");
+    assert_eq!(error("class A: pass\nx = (KeyError, A)\ntry: pass\nexcept x: pass\n"), "4:8 'A' is not an exception class");
+    assert_eq!(error("x = (KeyError, OSError)\ntry: pass\nexcept (x, ValueError): pass\n"),
+        "3:9 'except' needs an exception class or a tuple of them, not tuple[function, function]");
+    assert_eq!(error("e = ValueError()\ne.args = 5\n"), "2:1 the attribute 'args' must be a tuple here, not int");
     assert_eq!(error("raise ValueError(text='x')\n"), "1:7 'ValueError' takes no arguments with names");
-    assert_eq!(error("x = ['a']\nraise ValueError(*x)\n"),
-        "2:7 cannot unpack a list into the arguments of an exception; unpack a tuple, or write them out");
 }
 
 #[test]

@@ -1,0 +1,16 @@
+P(x=4, y=3) ParseError('x', 3) ZeroDivisionError('integer division or modulo by zero')
+("unsupported operand type(s) for +: 'Num' and 'str'",) None
+('bad', 'sum') ValueError('bad', 'sum') TypeError
+missing ), unterminated subpattern at position 1 ('missing ), unterminated subpattern at position 1',) 1 missing ), unterminated subpattern
+RuntimeError() () 0
+RuntimeError('one') ('one',) 1
+RuntimeError('one', 'two') ('one', 'two') 2
+Q(name='a', n=1) (Q(name='a', n=1),)
+KeyError(Q(name='b', n=1))
+[1, 2]
+no item 7
+no such group ('no such group',)
+('attempt to assign sequence of size 1 to extended slice of size 2',)
+('pop from an empty deque',)
+4 16 [1, 4, 9] [16, 4, 0]
+('out of range', 9)

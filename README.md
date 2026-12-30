@@ -134,9 +134,11 @@ number that needs more than 63 bits switches to a larger form by itself.
   decorators of methods and classes; classes in
   classes and functions; new attributes from outside, as in `obj.x = 1`;
   other code in a class body
-- exceptions: `try` with `except`, `else` and `finally`, `raise`, `assert`, `with`,
-  the builtin exception classes and subclasses of them; every runtime error except
-  running out of memory can be caught
+- exceptions: `try` with `except`, `else` and `finally`, `raise`, `raise ... from`,
+  `assert`, `with`, the builtin exception classes and subclasses of them, tuples of
+  classes in variables; `args`, `__cause__`, `__context__`, `errno`, `strerror` and
+  `filename` of an `OSError`, `value` of `StopIteration`, `code` of `SystemExit`; every
+  runtime error except running out of memory can be caught
 - special methods: `__init__`, `__str__`, `__repr__`, `__eq__`, `__lt__` and the
   other comparisons, `__hash__`, `__len__`, `__bool__`, `__contains__`,
   `__getitem__`, `__setitem__`, `__delitem__` (also with slices), `__getattr__`, `__iter__`, `__next__`,

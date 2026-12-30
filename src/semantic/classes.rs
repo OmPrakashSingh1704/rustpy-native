@@ -489,6 +489,13 @@ pub(super) fn collect<'a>(
             if fields[builtin..].iter().any(|(known, classes)| known == name && classes.contains(&id)) {
                 continue;
             }
+            let is_a = |known: &str| {
+                let same = |c: &usize| raw[*c].pos.line == 0 && raw[*c].def.name.trim_start_matches('@') == known;
+                raw[id].order.iter().any(same)
+            };
+            if exceptions::is_builtin_attribute(name, is_a) {
+                continue;
+            }
             let is_property = |c: usize| raw[c].methods.get(name).is_some_and(|member| member.kind == Kind::Property);
             if (0..raw.len()).any(|c| groups[c] == groups[id] && is_property(c)) {
                 continue;
@@ -996,7 +1003,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// The name of the class variable that objects of `class` see.
-    fn find_variable(&self, class: Class, name: &str) -> Option<String> {
+    pub(super) fn find_variable(&self, class: Class, name: &str) -> Option<String> {
         let owner = class.ancestors().find(|class| self.classes[class.0.id].variables.contains(name))?;
         Some(format!("{}.{name}", owner.0.name))
     }
@@ -1082,7 +1089,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Makes sure at run time that an object is not None.
-    fn not_none(&self, cx: &Context, object: Expr, name: &str) -> Expr {
+    pub(super) fn not_none(&self, cx: &Context, object: Expr, name: &str) -> Expr {
         if self.is_receiver(cx, &object) || matches!(object.kind, ExprKind::New { .. }) {
             return object;
         }
@@ -1243,6 +1250,11 @@ impl<'a> Analyzer<'a> {
             let value = self.class_value(cx, choices[0].1, pos)?;
             return self.after(cx, object, value, pos);
         }
+        let mut given = Some(object);
+        if let Some(value) = self.exception_attribute(cx, &mut given, class, name, pos)? {
+            return Ok(value);
+        }
+        let object = given.expect("only taken for a result");
         let (object, class) = self.narrow(object, class, name)?;
         let field = class.field(name);
         let mut ty = Type::Unknown;
@@ -1353,6 +1365,9 @@ impl<'a> Analyzer<'a> {
             Type::None => return err(pos, format!("this is always None, which has no attribute '{name}'")),
             ty => return err(pos, format!("{ty} has no attribute '{name}'")),
         };
+        if let Some(field) = self.exception_target(class, name, ty, pos)? {
+            return Ok((self.not_none(cx, object, name), Some(field)));
+        }
         let (object, class) = self.narrow(object, class, name)?;
         if class.0.is_named_tuple && self.tuple_fields(class).iter().any(|field| field == name) {
             let owner = self.find_member(class, TUPLE).expect("checked").1.key.replace(TUPLE, "__init__");
@@ -1689,7 +1704,7 @@ impl<'a> Analyzer<'a> {
             }
             if class.0.is_exception {
                 let given = self.given(cx, args, keywords)?;
-                return self.init_exception(class, receiver, given, pos);
+                return self.init_exception(cx, class, receiver, given, pos);
             }
             if args.is_empty() && keywords.is_empty() {
                 return Ok(Expr { kind: ExprKind::None, ty: Type::None, pos });
@@ -1768,7 +1783,7 @@ impl<'a> Analyzer<'a> {
         let object = self.not_none(cx, object, name);
         let key = match key {
             Some(key) => key,
-            None if class.0.is_exception => return self.init_exception(class, object, Some(given), pos).map(Some),
+            None if class.0.is_exception => return self.init_exception(cx, class, object, Some(given), pos).map(Some),
             None => OBJECT_INIT.to_string(),
         };
         let choice = Choice { key, first: First::Object(owner), classes: Vec::new() };
@@ -1847,11 +1862,8 @@ impl<'a> Analyzer<'a> {
         let ty = Type::Class(class);
         let captures = self.captured_attributes(cx, class, pos)?;
         let Some(mut given) = given else {
-            return Ok(Expr { kind: ExprKind::New { class: class.0.id, init: None, args: Vec::new(), positional: 0, captures }, ty, pos });
+            return Ok(Expr { kind: ExprKind::New { class: class.0.id, init: None, args: Vec::new(), positional: 0, captures, rest: None }, ty, pos });
         };
-        if class.0.is_exception {
-            self.known_arguments(&given, pos)?;
-        }
         let mut init = None;
         if let Some((owner, member)) = self.find_member(class, "__init__") {
             let key = member.key;
@@ -1872,8 +1884,9 @@ impl<'a> Analyzer<'a> {
         } else if !given.values.is_empty() {
             return err(pos, format!("'{name}' takes no arguments, because it has no __init__"));
         }
+        let rest = if class.0.is_exception { self.note_arguments(cx, class, &mut given, pos)? } else { None };
         let positional = given.positional.len();
-        Ok(Expr { kind: ExprKind::New { class: class.0.id, init, args: given.values, positional, captures }, ty, pos })
+        Ok(Expr { kind: ExprKind::New { class: class.0.id, init, args: given.values, positional, captures, rest }, ty, pos })
     }
 
     /// Whether a class says what an operator does with its objects.

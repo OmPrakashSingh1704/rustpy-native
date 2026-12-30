@@ -157,6 +157,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         uses_not_implemented: exceptions::any_statement(&module.body, &|stmt| {
             matches!(&stmt.kind, ast::StmtKind::Return(Some(value)) if exceptions::gives_not_implemented(value))
         }),
+        exceptions: exceptions::Known::default(),
     };
     for settled in [false, true] {
         (analyzer.settled, analyzer.changed) = (settled, true);
@@ -212,7 +213,17 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         .collect::<Vec<Function>>();
     // Closing a generator raises an exception in it.
     let catches = exceptions::catches(module) || functions.iter().any(|f| f.kind != FunctionKind::Plain);
-    let program = Program { functions, globals: analyzer.globals, classes, values, fields: analyzer.fields, catches };
+    let program = Program {
+        functions,
+        globals: analyzer.globals,
+        classes,
+        values,
+        fields: analyzer.fields,
+        catches,
+        tracks_handling: analyzer.exceptions.tracked && catches,
+        raised: analyzer.exceptions.raised.into_iter().flat_map(|(_, types)| types).collect(),
+        origins: analyzer.exceptions.origins,
+    };
     Ok(Analysis { program, warnings })
 }
 
@@ -451,6 +462,7 @@ struct Analyzer<'a> {
     has_asyncio: bool,
     /// Whether the program contains `return NotImplemented`.
     uses_not_implemented: bool,
+    exceptions: exceptions::Known,
 }
 
 /// The variables certainly assigned at a program point; `None` if the point is
@@ -919,7 +931,12 @@ impl<'a> Analyzer<'a> {
                 cx.defined.insert(def.name.clone());
             } else if let ast::StmtKind::If { condition, body, else_body } = &stmt.kind {
                 let condition = self.condition(cx, condition)?;
-                if let Some(result) = calls::known(&condition) {
+                let mut known = calls::known(&condition);
+                if let Some((check, result)) = self.is_slice(cx, &condition) {
+                    out.push(Stmt::Expr(check));
+                    known = Some(result);
+                }
+                if let Some(result) = known {
                     // For these argument types, only one branch ever runs, and
                     // the other one may not even make sense.
                     out.extend(self.block(cx, if result { body } else { else_body })?);
@@ -1084,6 +1101,9 @@ impl<'a> Analyzer<'a> {
                 let value = given;
                 let mut value = self.expr(cx, value)?;
                 self.declare(cx, annotation.as_ref(), &mut value);
+                if name == "errno" {
+                    self.whole(&mut value);
+                }
                 if let Some(variable) = self.class_variable(cx, object, name)? {
                     return Ok(Some(Stmt::Assign { var: self.assign_value(cx, &variable, &mut value, pos)?, value }));
                 }
@@ -1568,6 +1588,7 @@ impl<'a> Analyzer<'a> {
             key = self.tuple_in(cx, key)?;
         }
         self.key_type(cx, dict, key.ty, key.pos)?;
+        self.can_miss(dict.ty.key(), key.pos)?;
         Ok(key)
     }
 
@@ -3209,6 +3230,21 @@ impl<'a> Analyzer<'a> {
         }
         cx.flow = flow;
         Ok(None)
+    }
+
+    /// For `isinstance(i, slice)` where `i` is a slice: what checks that it is not
+    /// None after all. So `__getitem__` can go on with code for other types.
+    fn is_slice(&self, cx: &Context, condition: &Expr) -> Option<(Expr, bool)> {
+        let (object, classes) = match &condition.kind {
+            ExprKind::Not(inner) => return self.is_slice(cx, inner).map(|(check, result)| (check, !result)),
+            ExprKind::IsInstance { object, classes, .. } => (object, classes),
+            _ => return None,
+        };
+        let Type::Class(class) = object.ty else { return None };
+        if class.0.name != SLICE || !classes.contains(&class.0.id) || !calls::is_loaded(object) {
+            return None;
+        }
+        Some((self.not_none(cx, mixed::again(object)?, "indices"), true))
     }
 
     /// Assigns to a slice of a list, or deletes it, with a function of `_builtins`.

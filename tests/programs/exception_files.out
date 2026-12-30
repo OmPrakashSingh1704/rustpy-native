@@ -1,0 +1,7 @@
+FileNotFoundError(2  2 'nope.txt'
+FileNotFoundError(2  2 'nope1' -> 'nope2'
+FileNotFoundError(2  2 'nope'
+FileNotFoundError 'missing file.txt'
+SystemExit() None
+SystemExit(1) 1
+SystemExit(2) 2

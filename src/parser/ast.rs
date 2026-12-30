@@ -73,9 +73,8 @@ pub struct ImportedName {
 /// `except classes as name`
 #[derive(Debug, Clone, PartialEq)]
 pub struct Handler {
-    /// The names of the classes, which can contain dots up to the resolution of
-    /// modules; `None` to handle everything.
-    pub classes: Option<Vec<(String, Pos)>>,
+    /// The classes, or tuples of classes; `None` to handle everything.
+    pub classes: Option<Vec<Expr>>,
     pub name: Option<String>,
     pub body: Vec<Stmt>,
     pub pos: Pos,
@@ -420,7 +419,7 @@ impl Stmt {
                 let mut blocks = vec![&body[..]];
                 blocks.extend(handlers.iter().map(|handler| &handler.body[..]));
                 blocks.extend([&else_body[..], &finally_body[..]]);
-                (vec![], blocks)
+                (handlers.iter().flat_map(|handler| handler.classes.iter().flatten()).collect(), blocks)
             }
             StmtKind::With { manager, body, .. } => (vec![manager], vec![body]),
             StmtKind::If { condition: e, body, else_body }

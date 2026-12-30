@@ -1,0 +1,577 @@
+// ---- Exceptions ----
+
+// The runtime is one file, so this continues `rt.rs`.
+
+// An exception keeps its arguments in a tuple, and `str` and `repr` look at them
+// when they are called. If the program reads `args` anywhere, the items of all
+// these tuples have the kind that compiled code expects, see `args_kind`.
+// Otherwise, every item has its own kind.
+
+/// How exceptions of a class differ from others.
+#[derive(Clone, Copy, PartialEq)]
+enum Special {
+    /// Not an exception.
+    No,
+    /// What `__exit__` gets as the type of an exception.
+    Type,
+    Plain,
+    KeyError,
+    OsError,
+}
+
+// Attributes of exceptions, see `hidden_fields` in the type analysis.
+const ARGS: usize = 0;
+const LINE: usize = 1;
+/// These two only have the kind of an object if the program uses them.
+const CONTEXT: usize = 3;
+// Only an OSError has these.
+const ERRNO: usize = 4;
+const STRERROR: usize = 5;
+const FILENAME: usize = 6;
+const FILENAME2: usize = 7;
+const WINERROR: usize = 8;
+/// The attributes of what `__exit__` gets as the type of an exception.
+const TYPE_NAME: usize = 0;
+const TYPE_TEXT: usize = 1;
+
+/// A text that stands for a value which looks like that. It only occurs among the
+/// arguments of a KeyError, if the program does not read them.
+const KIND_SHOWN: i64 = 25;
+
+/// Where arguments come from that the runtime makes. For each of them, the
+/// program can say which kinds of values fit the type that it gives `args`.
+#[derive(Clone, Copy)]
+enum Origin {
+    /// A key that is missing.
+    Key,
+    /// What a generator returned.
+    Result,
+    /// The numbers and texts of an OSError.
+    System,
+}
+
+/// One bit for every kind that fits, or `None` if nothing reads such arguments.
+static FITTING: Single<[Option<i64>; 3]> = Single(std::cell::UnsafeCell::new([None; 3]));
+
+#[no_mangle]
+pub unsafe extern "C" fn py_exception_kinds(origin: i64, kinds: i64) {
+    (*FITTING.0.get())[origin as usize] = Some(kinds);
+}
+
+/// The kinds that items of tuples in arguments must have, by the number of items.
+/// If there is no number, all items of any tuple have the same kind.
+static SHAPES: Single<Vec<(Option<usize>, &'static [u8])>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+
+/// `kinds` is a literal, with one character for each item. `len` can be -1.
+#[no_mangle]
+pub unsafe extern "C" fn py_exception_tuple(len: i64, kinds: *const PyStr) {
+    let kinds = std::slice::from_raw_parts(bytes(kinds), text(kinds).len());
+    (*SHAPES.0.get()).push((usize::try_from(len).ok(), kinds));
+}
+
+/// A new tuple with the same values, which looks as compiled code expects.
+unsafe fn shaped_tuple(tuple: *const PyTuple) -> u64 {
+    let len = tuple_items(tuple).len();
+    let shapes = &*SHAPES.0.get();
+    let shape = shapes.iter().find(|(known, _)| known.map_or(true, |known| known == len));
+    let kinds = match shape.expect("the compiler knows all of them") {
+        (Some(_), kinds) => kinds.as_ptr(),
+        (None, kinds) => same_kinds(kinds[0] as i64, len),
+    };
+    let result = new_tuple(kinds, len as i64);
+    for (i, item) in tuple_items(tuple).iter().enumerate() {
+        let from = tuple_kind(tuple, i);
+        retain_values(from, [item]);
+        (result.add(1) as *mut u64).add(i).write(convert(from, *item, *kinds.add(i) as i64, 0));
+    }
+    result as u64
+}
+
+/// The kind that the arguments of all exceptions have, or 0 for none.
+unsafe fn args_kind() -> i64 {
+    class_data(find_class("BaseException")).fields[ARGS] >> 8
+}
+
+/// Whether a class is one of those that the compiler adds to programs.
+unsafe fn special_name(id: i64, name: &str) -> Special {
+    if id == 0 {
+        // If the program has the builtin exceptions, this is the first class.
+        return if matches!(name, "BaseException" | "@BaseException") { Special::Plain } else { Special::No };
+    }
+    let classes = &*CLASSES.0.get();
+    if classes[0].special == Special::No || classes.iter().any(|class| class.special == Special::Type) {
+        return Special::No;
+    }
+    match name.trim_start_matches('@') {
+        "type" => Special::Type,
+        "KeyError" => Special::KeyError,
+        "OSError" => Special::OsError,
+        _ => Special::No,
+    }
+}
+
+unsafe fn special(object: *const PyObject) -> Special {
+    if object.is_null() { Special::No } else { class_data((*object).class).special }
+}
+
+/// Finds a builtin class. If the program uses its name for something else, the
+/// name of the class starts with `@`.
+unsafe fn find_class(name: &str) -> usize {
+    let classes = &*CLASSES.0.get();
+    classes.iter().position(|class| class.name.trim_start_matches('@') == name).expect("the class exists")
+}
+
+unsafe fn exception_args<'a>(exception: *mut PyObject) -> (*const PyTuple, &'a [u64]) {
+    let args = *attributes(exception).add(ARGS) as *const PyTuple;
+    (args, tuple_items(args))
+}
+
+// ---- Making them ----
+
+/// Gives an argument the kind that `args` has. Takes ownership of it.
+unsafe fn argument(origin: Origin, kind: i64, value: u64) -> (i64, u64) {
+    let Some(fitting) = (*FITTING.0.get())[origin as usize] else { return (kind, value) };
+    let (wanted, (actual, inside)) = (args_kind(), resolve(kind, value));
+    let result = if fitting >> actual & 1 != 0 && actual == KIND_TUPLE {
+        convert(actual, shaped_tuple(inside as *const PyTuple), wanted, 0)
+    } else if fitting >> actual & 1 != 0 {
+        retain_values(actual, [&inside]);
+        convert(actual, inside, wanted, 0)
+    } else {
+        let mut shown = String::new();
+        value_repr(actual, inside, &mut shown);
+        text_argument(&shown).1
+    };
+    release_values(kind, [&value]);
+    (wanted, result)
+}
+
+unsafe fn text_argument(text: &str) -> (i64, u64) {
+    let (wanted, value) = (args_kind(), new_str(text) as u64);
+    if wanted == KIND_MIXED { (KIND_MIXED, py_mixed_new(KIND_STR, value) as u64) } else { (KIND_STR, value) }
+}
+
+unsafe fn one_argument((kind, value): (i64, u64)) -> *mut PyTuple {
+    tuple_of(kind, &[value])
+}
+
+/// Creates and raises an exception. Takes ownership of the arguments, which can
+/// be null for none.
+unsafe fn throw(class: usize, args: *mut PyTuple, line: i64) {
+    let exception = py_object_new(class as i64);
+    set_args(exception, args);
+    py_raise(exception, line);
+}
+
+/// Reports an error such as `KeyError: 'x'` without unwinding, for functions
+/// that compiled code calls directly. The result has no meaning.
+#[cold]
+fn raise<T>(line: i64, message: &str) -> T {
+    unsafe {
+        if !*CATCHING.0.get() {
+            fatal(&located(real_line(line), message));
+        }
+        let (name, text) = message.split_once(": ").unwrap_or((message, ""));
+        let args = match name {
+            _ if text.is_empty() => std::ptr::null_mut(),
+            "KeyError" => one_argument(shown_key(text)),
+            _ => one_argument(text_argument(text)),
+        };
+        throw(find_class(name), args, line);
+        std::mem::zeroed()
+    }
+}
+
+/// The key of a KeyError whose message is known when the program is compiled.
+unsafe fn shown_key(text: &str) -> (i64, u64) {
+    if let Some(inside) = text.strip_prefix('\'').and_then(|text| text.strip_suffix('\'')) {
+        return text_argument(inside);
+    }
+    match text.parse::<i64>() {
+        Ok(number) => argument(Origin::Key, KIND_INT, number as u64),
+        // Such as a slice.
+        Err(_) if (*FITTING.0.get())[Origin::Key as usize].is_none() => (KIND_SHOWN, new_str(text) as u64),
+        Err(_) => text_argument(text),
+    }
+}
+
+/// Fails because of a key that is missing.
+unsafe fn key_error(kind: i64, key: u64, line: i64) -> ! {
+    if !*CATCHING.0.get() {
+        let mut message = "KeyError: ".to_string();
+        value_repr(kind, key, &mut message);
+        fail(line, &message)
+    }
+    retain_values(kind, [&key]);
+    throw(find_class("KeyError"), one_argument(argument(Origin::Key, kind, key)), line);
+    resume_unwind(Raised)
+}
+
+fn missing_key(key: &str, line: i64) -> ! {
+    unsafe {
+        if !*CATCHING.0.get() {
+            fail(line, &format!("KeyError: {}", quoted(key)));
+        }
+        throw(find_class("KeyError"), one_argument(text_argument(key)), line);
+    }
+    resume_unwind(Raised)
+}
+
+/// Raises StopIteration with what a generator returned, unless that is None.
+/// Takes ownership of the value.
+unsafe fn raise_stop(kind: i64, value: u64, line: i64) {
+    if !*CATCHING.0.get() || resolve(kind, value).0 == KIND_NONE {
+        release_values(kind, [&value]);
+        return raise(line, "StopIteration");
+    }
+    throw(find_class("StopIteration"), one_argument(argument(Origin::Result, kind, value)), line);
+}
+
+/// An error of the system: its number, the number that Windows has for it, what
+/// went wrong, and up to two files.
+struct SystemError<'a> {
+    class: &'a str,
+    number: i64,
+    windows: Option<i64>,
+    reason: &'a str,
+    files: &'a [&'a str],
+}
+
+impl SystemError<'_> {
+    fn raise(&self, line: i64) {
+        unsafe {
+            if !*CATCHING.0.get() {
+                let (kind, number) = self.windows.map_or(("Errno", self.number), |number| ("WinError", number));
+                let files: Vec<String> = self.files.iter().map(|name| quoted(name)).collect();
+                let files = if files.is_empty() { String::new() } else { format!(": {}", files.join(" -> ")) };
+                fatal(&located(real_line(line), &format!("{}: [{kind} {number}] {}{files}", self.class, self.reason)));
+            }
+            let exception = py_object_new(find_class(self.class) as i64);
+            let number = argument(Origin::System, KIND_INT, self.number as u64);
+            let reason = text_argument(self.reason);
+            // The number can have its own kind while the text does not.
+            let kinds: &'static [u8; 2] = match (number.0, reason.0) {
+                (KIND_MIXED, _) => &[KIND_MIXED as u8; 2],
+                (_, KIND_MIXED) => &[KIND_INT as u8, KIND_MIXED as u8],
+                _ => &[KIND_INT as u8, KIND_STR as u8],
+            };
+            let args = new_tuple(kinds.as_ptr(), 2);
+            for (i, (_, value)) in [number, reason].into_iter().enumerate() {
+                (args.add(1) as *mut u64).add(i).write(value);
+            }
+            *attributes(exception).add(ARGS) = args as u64;
+            let file = |i: usize| self.files.get(i).map_or(0, |name| new_str(name) as u64);
+            let windows = self.windows.map_or(NONE_INT, |number| number as u64);
+            set_system(exception, [self.number as u64, new_str(self.reason) as u64, file(0), file(1), windows]);
+            py_raise(exception, line);
+        }
+    }
+
+    fn fail(&self, line: i64) -> ! {
+        self.raise(line);
+        resume_unwind(Raised)
+    }
+}
+
+/// Stores what is special about an OSError. Takes ownership of the values.
+unsafe fn set_system(exception: *mut PyObject, values: [u64; 5]) {
+    let fields = &class_data((*exception).class).fields;
+    for (place, value) in (ERRNO..=WINERROR).zip(values) {
+        let old = std::mem::replace(&mut *attributes(exception).add(place), value);
+        release_values(fields[place], [&old]);
+    }
+}
+
+/// The subclass of OSError that Python has for an error number.
+fn system_class(number: i64) -> &'static str {
+    fn system<'a>(windows: &'a [i64], linux: &'a [i64], mac: &'a [i64]) -> &'a [i64] {
+        if cfg!(windows) { windows } else if cfg!(target_os = "macos") { mac } else { linux }
+    }
+    let codes: &[(&str, &[i64])] = &[
+        ("PermissionError", &[1, 13]),
+        ("FileNotFoundError", &[2]),
+        ("ProcessLookupError", &[3]),
+        ("InterruptedError", system(&[4, 10004], &[4], &[4])),
+        ("ChildProcessError", &[10]),
+        ("BlockingIOError", system(&[11, 10035, 10036, 10037], &[11, 114, 115], &[35, 36, 37])),
+        ("FileExistsError", &[17]),
+        ("NotADirectoryError", &[20]),
+        ("IsADirectoryError", &[21]),
+        ("BrokenPipeError", system(&[32, 10058], &[32, 108], &[32, 58])),
+        ("ConnectionAbortedError", system(&[10053], &[103], &[53])),
+        ("ConnectionResetError", system(&[10054], &[104], &[54])),
+        ("ConnectionRefusedError", system(&[10061], &[111], &[61])),
+        ("TimeoutError", system(&[10060], &[110], &[60])),
+    ];
+    codes.iter().find(|(_, numbers)| numbers.contains(&number)).map_or("OSError", |(name, _)| name)
+}
+
+/// Finds the parts of an OSError in its arguments.
+unsafe fn init_system(exception: *mut PyObject) {
+    let (args, items) = exception_args(exception);
+    let nothing = [NONE_INT, 0, 0, 0, NONE_INT];
+    if !(2..=5).contains(&items.len()) {
+        return set_system(exception, nothing);
+    }
+    let items: Vec<(i64, u64)> = items.iter().enumerate().map(|(i, item)| resolve(tuple_kind(args, i), *item)).collect();
+    let number = |at: usize| match items.get(at) {
+        Some((KIND_INT | KIND_BOOL, number)) => *number,
+        None | Some((KIND_NONE, _)) => NONE_INT,
+        Some(_) => fail(0, "TypeError: the numbers of an OSError must be integers here"),
+    };
+    let name = |at: usize| match items.get(at) {
+        Some((KIND_STR, value)) => *value,
+        None | Some((KIND_NONE, _)) => 0,
+        Some(_) => fail(0, "TypeError: the texts and file names of an OSError must be strings here"),
+    };
+    let values = [number(0), name(1), name(2), name(4), if cfg!(windows) { number(3) } else { NONE_INT }];
+    values[1..4].iter().filter(|value| **value != 0).for_each(|value| py_retain(*value as *mut PyStr));
+    set_system(exception, values);
+    if values[2] != 0 {
+        // The file is not one of the arguments.
+        let kinds = (*args).kinds;
+        let first = &tuple_items(args)[..2];
+        (0..2).for_each(|i| retain_values(tuple_kind(args, i), [&first[i]]));
+        let short = new_tuple(kinds, 2);
+        std::ptr::copy_nonoverlapping(first.as_ptr(), short.add(1) as *mut u64, 2);
+        *attributes(exception).add(ARGS) = short as u64;
+        py_tuple_release(args as *mut PyTuple);
+    }
+    if class_data((*exception).class).name.trim_start_matches('@') == "OSError" && values[0] != NONE_INT {
+        let class = find_class(system_class(values[0] as i64));
+        if class_data(class).fields.len() == class_data((*exception).class).fields.len() {
+            (*exception).class = class;
+        }
+    }
+}
+
+/// Stores the arguments of an exception. Takes ownership of them.
+unsafe fn set_args(exception: *mut PyObject, args: *mut PyTuple) {
+    let args = if args.is_null() { tuple_of(KIND_STR, &[]) } else { args };
+    let old = std::mem::replace(&mut *attributes(exception).add(ARGS), args as u64);
+    py_tuple_release(old as *mut PyTuple);
+    if special(exception) == Special::OsError {
+        init_system(exception);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_exception_init(exception: *mut PyObject, args: *mut PyTuple) {
+    guard(|| set_args(exception, args))
+}
+
+/// Sets `__cause__`. Takes ownership of the cause, which can be null.
+#[no_mangle]
+pub unsafe extern "C" fn py_exception_cause(exception: *mut PyObject, cause: *mut PyObject) {
+    const CAUSE: usize = 2;
+    if exception.is_null() {
+        return py_object_release(cause);
+    }
+    let old = std::mem::replace(&mut *attributes(exception).add(CAUSE), cause as u64);
+    py_object_release(old as *mut PyObject);
+}
+
+// ---- Handling them ----
+
+/// The exceptions that `except` and `finally` blocks and the like are dealing
+/// with, the innermost last. Only programs that need to know them keep them here;
+/// the blocks own them.
+static HANDLED: Single<Vec<*mut PyObject>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+/// The same for blocks in which a generator has stopped for now.
+static SUSPENDED: Single<Vec<(*mut PyGenerator, Vec<*mut PyObject>)>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+
+#[no_mangle]
+pub unsafe extern "C" fn py_handle(exception: *mut PyObject) {
+    (*HANDLED.0.get()).push(exception);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_handled() {
+    (*HANDLED.0.get()).pop();
+}
+
+/// `raise` in a function that an `except` block calls.
+#[no_mangle]
+pub unsafe extern "C" fn py_raise_again(line: i64) {
+    match (*HANDLED.0.get()).last() {
+        Some(exception) => {
+            py_object_retain(*exception);
+            py_raise(*exception, line);
+        }
+        None => raise(line, "RuntimeError: No active exception to reraise"),
+    }
+}
+
+/// Goes on in the blocks that a generator was in.
+#[inline(always)]
+unsafe fn enter_blocks(this: *mut PyGenerator) -> usize {
+    let depth = (*HANDLED.0.get()).len();
+    if !(*SUSPENDED.0.get()).is_empty() {
+        restore_blocks(this);
+    }
+    depth
+}
+
+#[inline(never)]
+unsafe fn restore_blocks(this: *mut PyGenerator) {
+    let suspended = &mut *SUSPENDED.0.get();
+    if let Some(at) = suspended.iter().position(|(generator, _)| *generator == this) {
+        (*HANDLED.0.get()).extend(suspended.swap_remove(at).1);
+    }
+}
+
+#[inline(always)]
+unsafe fn leave_blocks(this: *mut PyGenerator, depth: usize) {
+    if (*HANDLED.0.get()).len() > depth {
+        suspend_blocks(this, depth);
+    }
+}
+
+#[inline(never)]
+unsafe fn suspend_blocks(this: *mut PyGenerator, depth: usize) {
+    (*SUSPENDED.0.get()).push((this, (*HANDLED.0.get()).split_off(depth)));
+}
+
+/// Notes which exception was being handled when another one was raised.
+unsafe fn set_context(exception: *mut PyObject) {
+    let Some(context) = (*HANDLED.0.get()).last().copied() else { return };
+    if context == exception || class_data((*exception).class).fields[CONTEXT] != KIND_OBJECT {
+        return;
+    }
+    // As in Python, this must not make a circle.
+    let next = |object: *mut PyObject| attributes(object).add(CONTEXT) as *mut *mut PyObject;
+    let mut at = context;
+    while !(*next(at)).is_null() {
+        if *next(at) == exception {
+            py_object_release(std::mem::replace(&mut *next(at), std::ptr::null_mut()));
+            break;
+        }
+        at = *next(at);
+    }
+    py_object_retain(context);
+    let old = std::mem::replace(&mut *next(exception), context);
+    py_object_release(old);
+}
+
+/// Makes an exception the pending one, and takes ownership of it.
+#[no_mangle]
+pub unsafe extern "C" fn py_raise(exception: *mut PyObject, line: i64) {
+    if exception.is_null() {
+        return raise(line, "TypeError: exceptions must derive from BaseException");
+    }
+    // An exception that is raised again keeps the first line.
+    let place = attributes(exception).add(LINE);
+    if *place == 0 {
+        *place = real_line(line) as u64;
+    }
+    if !*CATCHING.0.get() {
+        let code = report(exception);
+        close_files();
+        system::exit(code);
+    }
+    set_context(exception);
+    py_raised = exception;
+}
+
+/// Passes on the pending exception, so that there is none any more.
+#[no_mangle]
+pub unsafe extern "C" fn py_take_raised() -> *mut PyObject {
+    std::mem::replace(&mut *std::ptr::addr_of_mut!(py_raised), std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_exception_matches(exception: *const PyObject, class: i64) -> u8 {
+    is_subclass((*exception).class, class as usize) as u8
+}
+
+// ---- Showing them ----
+
+/// What `str` gives for an exception or type that has no method for it.
+unsafe fn exception_text(object: *mut PyObject) -> String {
+    if special(object) == Special::Type {
+        return text(*attributes(object).add(TYPE_TEXT) as *const PyStr).to_string();
+    }
+    let field = |place: usize| *attributes(object).add(place);
+    if special(object) == Special::OsError && field(STRERROR) != 0 {
+        let number = match (field(WINERROR), field(ERRNO)) {
+            (NONE_INT, NONE_INT) => None,
+            (NONE_INT, number) => Some(format!("Errno {}", number as i64)),
+            (number, _) => Some(format!("WinError {}", number as i64)),
+        };
+        if let Some(number) = number {
+            let mut out = format!("[{number}] {}", text(field(STRERROR) as *const PyStr));
+            for (before, place) in [(": ", FILENAME), (" -> ", FILENAME2)] {
+                if field(place) != 0 {
+                    out.push_str(before);
+                    str_repr(text(field(place) as *const PyStr), &mut out);
+                }
+            }
+            return out;
+        }
+    }
+    let mut out = String::new();
+    let (args, items) = exception_args(object);
+    match items {
+        [] => {}
+        [item] if special(object) != Special::KeyError => value_text(tuple_kind(args, 0), *item, &mut out),
+        [item] => value_repr(tuple_kind(args, 0), *item, &mut out),
+        _ => tuple_repr(args, &mut out),
+    }
+    out
+}
+
+/// What `repr` gives for the same.
+unsafe fn exception_repr(object: *mut PyObject) -> String {
+    if special(object) == Special::Type {
+        return exception_text(object);
+    }
+    let mut out = format!("{}(", class_name(object));
+    let (args, items) = exception_args(object);
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        value_repr(tuple_kind(args, i), *item, &mut out);
+    }
+    out.push(')');
+    out
+}
+
+/// The exit code for a SystemExit, or `None` if its text must be printed.
+unsafe fn exit_code(exception: *mut PyObject) -> Option<i32> {
+    let (args, items) = exception_args(exception);
+    match items {
+        [] => Some(0),
+        [item] => match resolve(tuple_kind(args, 0), *item) {
+            (KIND_NONE, _) => Some(0),
+            (KIND_INT | KIND_BOOL, code) => Some(code as i32),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Prints an exception that nothing caught, and returns the exit code.
+unsafe fn report(exception: *mut PyObject) -> i32 {
+    let message = catch(|| {
+        let shown = object_to_str(exception);
+        let message = text(shown).to_string();
+        py_release(shown as *mut PyStr);
+        message
+    });
+    let message = message.unwrap_or_else(|_| {
+        py_object_release(py_take_raised());
+        "<exception str() failed>".to_string()
+    });
+    flush();
+    if is_subclass((*exception).class, find_class("SystemExit")) {
+        return exit_code(exception).unwrap_or_else(|| {
+            system::print_error(&format!("{message}\n"));
+            1
+        });
+    }
+    let separator = if message.is_empty() { "" } else { ": " };
+    let line = *attributes(exception).add(LINE) as i64;
+    system::print_error(&format!("{}\n", located(line, &format!("{}{separator}{message}", qualified_name(exception)))));
+    1
+}

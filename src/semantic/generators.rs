@@ -61,7 +61,7 @@ fn unknown(pos: Pos) -> Expr {
 impl<'a> Analyzer<'a> {
     // ---- Generator functions ----
 
-    fn function_kind(&self, instance: usize) -> FunctionKind {
+    pub(super) fn function_kind(&self, instance: usize) -> FunctionKind {
         if instance == 0 { FunctionKind::Plain } else { self.functions[&self.instances[instance].name].kind }
     }
 
@@ -107,7 +107,7 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn learn_result(&mut self, instance: usize, ty: Type) -> bool {
+    pub(super) fn learn_result(&mut self, instance: usize, ty: Type) -> bool {
         let known = self.instances[instance].ret;
         let Some(merged) = known.mix(ty) else { return false };
         self.changed |= merged != known;
@@ -452,7 +452,7 @@ impl<'a> Analyzer<'a> {
                 Expr { kind: ExprKind::Send { iterator: object, value: Box::new(value) }, ty: steps.item, pos }
             }
             (Type::Iterator(steps), "throw", [exception]) => {
-                let Stmt::Raise(Some(exception), _) = ({
+                let Stmt::Raise { value: Some(exception), .. } = ({
                     let flow = cx.flow.clone();
                     let raise = self.raise(cx, Some(exception), None, pos)?;
                     cx.flow = flow;
