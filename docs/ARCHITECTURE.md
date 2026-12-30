@@ -127,7 +127,10 @@ runtime, which share one memory. A worker runs it, and the page ends the worker 
 
 After each run, `playground/web/compare.js` measures the program with rustpy and with CPython,
 which comes from [Pyodide](https://pyodide.org) on the jsDelivr CDN. Both are WebAssembly, so
-the comparison is fair, but its numbers are not those of native programs.
+the comparison is fair, but its numbers are not those of native programs. If someone asks for
+it, the page also loads [RustPython](https://rustpython.github.io), an interpreter written in
+Rust, and measures it in `playground/web/third.js`. `build.py` downloads its official build for
+WASI, whose functions are in `playground/web/rustpython.js`. It has no `os`, `random` or `asyncio`.
 
 Differences to executables: there are no files, the last digits of some functions of `math` can
 differ, and recursion cannot go as deep.

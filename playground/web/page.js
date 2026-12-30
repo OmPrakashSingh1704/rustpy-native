@@ -125,7 +125,7 @@ function newRunner() {
 }
 newRunner();
 
-// ---- Comparing with CPython ----
+// ---- Comparing with CPython and RustPython ----
 
 const speed = $("speed"), LIMIT = 30;
 // Shorter times, in milliseconds, cannot be measured.
@@ -133,27 +133,46 @@ const LEAST = 0.005;
 // Below this, starting and ending a program and other work of the computer decide which
 // one is faster, and that changes from one measurement to the next.
 const COMPARABLE = 0.05;
-// `measuring` is whether the worker is busy, so that only ending it stops it.
-let comparer, comparison = 0, measuring = false, clock, job;
+// RustPython is a large download, so it only takes part if someone wants that.
+let comparer, third, withThird = false;
+// `measuring` is the worker that is busy, so that only ending it stops it. `measured` has
+// the results for the last program, and `job` that program.
+let comparison = 0, measuring, clock, job, measured = {};
 
 function newComparer() {
   comparer?.terminate();
-  measuring = false;
   comparer = new Worker("compare.js", { type: "module" });
-  comparer.onmessage = ({ data }) => { if (data.id === comparison) showComparison(data); };
-  comparer.onerror = () => {
-    comparer.terminate();
-    comparer = undefined;
-    showComparison({ stage: "failed", error: "CPython could not be loaded" });
+  listen(comparer, { stage: "failed", error: "CPython could not be loaded" });
+}
+
+function newThird() {
+  third?.terminate();
+  third = new Worker("third.js", { type: "module" });
+  listen(third, { stage: "third failed", error: "it could not be loaded" });
+}
+
+function listen(worker, failure) {
+  worker.onmessage = ({ data }) => { if (data.id === comparison) showComparison(data); };
+  worker.onerror = () => {
+    worker.terminate();
+    if (worker === comparer) comparer = undefined; else third = undefined;
+    showComparison(failure);
   };
 }
 
-function endComparison(text) {
+/// Ends a measurement, if there is one.
+function interrupt() {
   clearInterval(clock);
   comparison++;
-  if (measuring) newComparer();
-  $("native-bar").style.width = $("python-bar").style.width = "0";
-  $("native-time").textContent = $("python-time").textContent = "–";
+  if (measuring === comparer && comparer) newComparer();
+  if (measuring === third && third) newThird();
+  measuring = undefined;
+}
+
+function endComparison(text) {
+  interrupt();
+  measured = {};
+  showBars();
   $("speed-text").textContent = text;
 }
 
@@ -165,6 +184,19 @@ function compare() {
   comparer.postMessage({ id: comparison, ...job });
 }
 
+function compareThird() {
+  $("speed-text").textContent = `${verdict()} Loading RustPython (about 29 MB, only once)…`;
+  if (!third) newThird();
+  third.postMessage({ id: comparison, source: job.source, input: job.input });
+}
+
+$("add-third").onclick = () => {
+  withThird = true;
+  $("add-third").hidden = true;
+  $("third-race").hidden = false;
+  if (measured.python && !measuring && !speed.classList.contains("old")) compareThird();
+};
+
 function duration(ms) {
   if (ms < LEAST) return `< ${LEAST * 1000} µs`;
   if (ms < 0.1) return `${Math.round(ms * 1000)} µs`;
@@ -173,51 +205,90 @@ function duration(ms) {
   return ms < 9995 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
-let native;
-function showBars(python, atLeast = "") {
-  const [a, b] = [Math.max(native.time, LEAST), Math.max(python, LEAST)];
-  $("native-bar").style.width = `${(a / Math.max(a, b)) * 100}%`;
-  $("python-bar").style.width = `${(b / Math.max(a, b)) * 100}%`;
-  $("python-time").textContent = atLeast ? `> ${duration(python)}` : duration(python);
-  if (Math.max(native.time, python) < COMPARABLE) return "Too short to compare. Try a program with more to do, such as a loop.";
+function showBars() {
+  const longest = Math.max(LEAST, ...Object.values(measured).map(({ time }) => time));
+  for (const name of ["native", "python", "third"]) {
+    const found = measured[name];
+    $(`${name}-bar`).style.width = found ? `${(Math.max(found.time, LEAST) / longest) * 100}%` : "0";
+    $(`${name}-time`).textContent = found ? `${found.unfinished ? "> " : ""}${duration(found.time)}` : "–";
+  }
+}
+
+/// Says how fast rustpy is, compared with the others that are measured.
+function verdict() {
+  const { native } = measured, faster = [], others = [];
   const times = (ratio) => `${ratio < 9.95 ? ratio.toFixed(1) : Math.round(ratio)}×`;
-  // Differences that small would change from one measurement to the next.
-  const clear = Math.max(a, b) < 0.1 ? 1.25 : 1.05;
-  if (b / a >= clear) return `rustpy is ${atLeast || (native.time < LEAST ? "at least " : "")}${times(b / a)} faster.`;
-  if (a / b >= clear) return `CPython is ${times(a / b)} faster.`;
-  return "Both take about the same time.";
+  for (const [name, other] of [["CPython", measured.python], ["RustPython", measured.third]]) {
+    if (!other || Math.max(native.time, other.time) < COMPARABLE) continue;
+    const [a, b] = [Math.max(native.time, LEAST), Math.max(other.time, LEAST)];
+    // Differences that small would change from one measurement to the next.
+    const clear = Math.max(a, b) < 0.1 ? 1.25 : 1.05;
+    const least = other.unfinished || native.time < LEAST ? "at least " : "";
+    if (b / a >= clear) faster.push(`${least}${times(b / a)} faster than ${name}`);
+    else if (other.unfinished) continue;
+    else if (a / b >= clear) others.push(`${name} is ${times(a / b)} faster than rustpy.`);
+    else others.push(`rustpy and ${name} take about the same time.`);
+  }
+  if (faster.length) others.unshift(`rustpy is ${faster.join(" and ")}.`);
+  return others.join(" ") || "Too short to compare. Try a program with more to do, such as a loop.";
+}
+
+/// Shows how long a measurement already takes, and stops it after some time.
+function watch(name, label) {
+  const begin = performance.now();
+  clock = setInterval(() => {
+    const passed = performance.now() - begin;
+    if (passed < 1500) return;
+    measured[name] = { time: passed, unfinished: true };
+    showBars();
+    $("speed-text").textContent = `${label} is still running. ${verdict()}`;
+    if (passed < LIMIT * 1000) return;
+    interrupt();
+    $("speed-text").textContent = `${verdict()} ${label} was stopped after ${LIMIT} seconds.`;
+  }, 100);
+}
+
+/// Says how a result came about. `note` is about the last one.
+function conclude(note = "") {
+  const runs = [["rustpy", measured.native], ["CPython", measured.python], ["RustPython", measured.third]]
+    .filter(([, found]) => found?.runs).map(([name, { runs }]) => `${runs === 1 ? "1 run" : `${runs} runs`} of ${name}`);
+  const list = `${runs.slice(0, -1).join(", ")} and ${runs.at(-1)}`;
+  $("speed-text").textContent = `${verdict()} Measured in ${list}.${note}`;
 }
 
 function showComparison(data) {
   clearInterval(clock);
   const text = $("speed-text");
+  const different = " They printed different things, as programs with random numbers or times do.";
   if (data.stage === "native") {
-    measuring = true;
+    measuring = comparer;
     text.textContent = "Measuring rustpy…";
   } else if (data.stage === "python") {
-    native = data.native;
-    $("native-time").textContent = duration(native.time);
+    measured = { native: data.native };
+    showBars();
     text.textContent = `Measuring CPython ${data.version}…`;
-    const begin = performance.now();
-    clock = setInterval(() => {
-      const passed = performance.now() - begin;
-      if (passed < 1500) return;
-      const result = showBars(passed, "at least ");
-      text.textContent = `CPython is still running. ${result}`;
-      if (passed < LIMIT * 1000) return;
-      clearInterval(clock);
-      comparison++;
-      newComparer();
-      text.textContent = `${result} CPython was stopped after ${LIMIT} seconds.`;
-    }, 100);
+    watch("python", "CPython");
   } else if (data.stage === "done") {
-    measuring = false;
-    const result = showBars(data.python.time);
-    const runs = (count) => (count === 1 ? "1 run" : `${count} runs`);
-    text.textContent = `${result} Measured in ${runs(native.runs)} of rustpy and ${runs(data.python.runs)} of CPython.${
-      data.same ? "" : " They printed different things, as programs with random numbers or times do."}`;
+    measuring = undefined;
+    measured.python = data.python;
+    showBars();
+    if (withThird) compareThird(); else conclude(data.same ? "" : different);
+  } else if (data.stage === "third") {
+    measuring = third;
+    text.textContent = `${verdict()} Measuring RustPython…`;
+    watch("third", "RustPython");
+  } else if (data.stage === "third done" || data.stage === "third failed") {
+    measuring = undefined;
+    delete measured.third;
+    const kind = (error) => error?.split(":")[0];
+    const error = data.error ?? (kind(data.third.error) !== kind(measured.python.error) && (data.third.error || "it ended without an error"));
+    if (!error) measured.third = data.third;
+    showBars();
+    const { native, python } = measured;
+    if (error) conclude(` RustPython could not run this program (${error}).`);
+    else conclude(native.output === python.output && python.output === data.third.output ? "" : different);
   } else {
-    measuring = false;
+    measuring = undefined;
     text.textContent = `No comparison: ${data.error}.`;
   }
 }

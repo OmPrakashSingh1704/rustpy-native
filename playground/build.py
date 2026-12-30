@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 
 here = pathlib.Path(__file__).resolve().parent
 root = here.parent
@@ -18,6 +19,21 @@ site = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else root / "site").resolve
 target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
 ORDER = ["sum", "shapes", "primes", "decorators", "words", "tasks", "big_numbers", "mandelbrot"]
 SPEED = ["fib", "methods", "sorting", "matmul", "sieve", "dict_count", "tree", "word_count"]
+# RustPython takes part in the comparison. GitHub does not let pages load its releases, so
+# the page has a copy.
+RUSTPYTHON = "https://github.com/RustPython/RustPython/releases/download/2026-12-28-main-114/rustpython-release-wasm32-wasip1.wasm"
+RUSTPYTHON_HASH = "a12441c69006d13bfbb4e1eb2be3bdbf502c33fa7be9cc665cf89ef470f9ef8b"
+
+
+def rustpython():
+    path = target / f"rustpython-{RUSTPYTHON_HASH[:12]}.wasm"
+    if not path.exists():
+        with urllib.request.urlopen(RUSTPYTHON, timeout=120) as answer:
+            data = answer.read()
+        if hashlib.sha256(data).hexdigest() != RUSTPYTHON_HASH:
+            sys.exit("the download of RustPython is not the expected file")
+        path.write_bytes(data)
+    return path
 
 
 def run(*command, **options):
@@ -46,10 +62,12 @@ shutil.copytree(here / "web", site, dirs_exist_ok=True)
 built = target / "wasm32-unknown-unknown" / "release"
 shutil.copy(built / "rustpy_playground.wasm", site / "rustpy.wasm")
 shutil.copy(built / "rustpy_playground_runtime.wasm", site / "runtime.wasm")
+shutil.copy(rustpython(), site / "rustpython.wasm")
 (site / "examples.js").write_text(f"const EXAMPLES = {json.dumps(examples, indent=1)};\n", "utf-8", newline="\n")
 # Browsers keep files for some minutes. New addresses for changed files make sure that
 # they never mix old and new ones.
-names = ["examples.js", "style.css", "rustpy.wasm", "runtime.wasm", "run.js", "runner.js", "compare.js", "worker.js", "page.js"]
+names = ["examples.js", "style.css", "rustpy.wasm", "runtime.wasm", "rustpython.wasm", "run.js", "runner.js",
+         "measure.js", "compare.js", "rustpython.js", "third.js", "worker.js", "page.js"]
 version = hashlib.sha256(b"".join((site / name).read_bytes() for name in names)).hexdigest()[:12]
 for path in [*site.glob("*.js"), site / "index.html"]:
     if path.name != "examples.js":

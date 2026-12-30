@@ -4,6 +4,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { run } from "./web/run.js";
+import { measure } from "./web/rustpython.js";
 
 const folder = process.argv[2];
 const expected = JSON.parse(readFileSync(0, "utf8"));
@@ -61,5 +62,10 @@ for (const name of chosen) {
   const found = await outcome(text(".py"), name === "big_ints_option");
   check(name, found.output === text(".out"), found);
 }
+
+// The page measures RustPython too.
+const rustpython = await WebAssembly.compile(readFileSync(join(folder, "rustpython.wasm")));
+const { output, error, runs, time } = await measure(rustpython, "import time\nprint(input() + 'é')\ntime.sleep(0.01)\n[][1]\n", "typed\n");
+check("RustPython", output === "typedé\n" && error.startsWith("IndexError") && runs > 1 && time >= 10, { output, error });
 if (failures) process.exit(1);
 console.log(`${examples.length} examples and ${chosen.length} tests work as WebAssembly`);

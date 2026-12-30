@@ -56,7 +56,9 @@
   <p id="speed-text" role="status">Run the program to compare it with CPython.</p>
   <div class="race"><span>rustpy</span><div class="track"><div class="native" id="native-bar"></div></div><span class="number" id="native-time">–</span></div>
   <div class="race"><span>CPython</span><div class="track"><div class="python" id="python-bar"></div></div><span class="number" id="python-time">–</span></div>
-  <small id="speed-about">Both run as WebAssembly in your browser, without the time to start or compile. <a href="https://github.com/OmPrakashSingh1704/rustpy-native#speed">Native programs compared</a></small>
+  <div class="race" id="third-race" hidden><span>RustPython</span><div class="track"><div class="third" id="third-bar"></div></div><span class="number" id="third-time">–</span></div>
+  <button id="add-third" title="An interpreter for Python that is written in Rust">Compare with RustPython too (29 MB)</button>
+  <small id="speed-about">All run as WebAssembly in your browser, without the time to start or compile. <a href="https://github.com/OmPrakashSingh1704/rustpy-native#speed">Native programs compared</a>. <a href="https://rustpython.github.io">RustPython</a> has its own <a href="rustpython-license.txt">license</a>.</small>
 </section>
 <footer id="status" role="status">Loading the compiler (1.7 MB)…</footer>
 </div>

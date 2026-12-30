@@ -10,6 +10,7 @@
   --bad-ground: light-dark(#fde8ea, #43202a);
   --mark-native: light-dark(#b4410e, #d9682f);
   --mark-python: light-dark(#2f74b5, #3f87d0);
+  --mark-third: light-dark(#00a07f, #00a888);
   --action: #b4410e;
   --code: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
 }
@@ -66,15 +67,18 @@ footer.error { color: var(--bad); }
 .speed p { margin: 0; }
 .speed.old p, .speed.old .race { opacity: .55; }
 .speed small { grid-column: 1 / -1; font-size: 13px; color: var(--quiet); }
-.race { grid-column: 1 / -1; display: grid; grid-template-columns: 64px 1fr 110px; gap: 12px; align-items: center; }
+.race { grid-column: 1 / -1; display: grid; grid-template-columns: 78px 1fr 110px; gap: 12px; align-items: center; }
 .number { text-align: right; font-variant-numeric: tabular-nums; }
 .track div { height: 12px; width: 0; border-radius: 0 4px 4px 0; }
 .native { background: var(--mark-native); }
 .python { background: var(--mark-python); }
+.third { background: var(--mark-third); }
+.race[hidden] { display: none; }
+#add-third { justify-self: start; grid-column: 1 / -1; font-size: 13px; }
 @media (max-width: 800px) {
   .app { height: auto; }
   .speed { margin: 12px 12px 0; grid-template-columns: 1fr; }
-  .race { grid-template-columns: 60px 1fr 84px; gap: 8px; }
+  .race { grid-template-columns: 78px 1fr 84px; gap: 8px; }
   main { grid-template-columns: minmax(0, 1fr); padding: 0 12px; }
   header, footer { padding-left: 12px; padding-right: 12px; }
   .pane { height: 50vh; }
