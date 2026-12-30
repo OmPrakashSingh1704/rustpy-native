@@ -17,6 +17,9 @@ use std::collections::HashMap;
 /// The symbol that the runtime calls to start the program.
 const ENTRY: &str = "py_main";
 
+/// The symbol for the function that a module for CPython offers.
+const EXPORTED: &str = "py_call";
+
 /// Holds the pending exception, see `py_raised` in the runtime.
 const RAISED: &str = "py_raised";
 
@@ -49,6 +52,8 @@ pub fn compile(module: &ir::Module, want_listing: bool) -> Result<(Vec<u8>, List
         let signature = signature(&object, function, i == 0);
         functions.push(if i == 0 {
             object.declare_function(ENTRY, Linkage::Export, &signature)?
+        } else if module.exported == Some(i) {
+            object.declare_function(EXPORTED, Linkage::Export, &signature)?
         } else {
             object.declare_function(&format!("py.{i}.{}", function.name), Linkage::Local, &signature)?
         });
@@ -76,7 +81,9 @@ pub fn compile(module: &ir::Module, want_listing: bool) -> Result<(Vec<u8>, List
     for i in 0..module.globals.len() {
         globals.push(define_data(&mut object, &format!("global.{i}"), Linkage::Local, true, None)?);
     }
-    let stack_limit = define_data(&mut object, "stack_limit", Linkage::Local, true, None)?;
+    // CPython can call a module from several threads, each with its own stack.
+    let linkage = if module.exported.is_some() { Linkage::Export } else { Linkage::Local };
+    let stack_limit = define_data(&mut object, "stack_limit", linkage, true, None)?;
     let raised = define_data(&mut object, RAISED, Linkage::Export, true, None)?;
 
     let mut shared = Shared { module, object, functions, strings, globals, stack_limit, raised, runtime: HashMap::new() };

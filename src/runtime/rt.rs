@@ -54,11 +54,21 @@ static OUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 fn flush() {
     let mut out = OUT.lock().unwrap();
-    if system::print(&out).is_err() {
-        // Nobody is reading any more, for example after `| head`.
-        system::exit(1);
+    #[cfg(rustpy_module)]
+    {
+        // Python code can run now, and use this again.
+        let text = std::mem::take(&mut *out);
+        drop(out);
+        python::print(&text);
     }
-    out.clear();
+    #[cfg(not(rustpy_module))]
+    {
+        if system::print(&out).is_err() {
+            // Nobody is reading any more, for example after `| head`.
+            system::exit(1);
+        }
+        out.clear();
+    }
 }
 
 fn write(text: &str) {

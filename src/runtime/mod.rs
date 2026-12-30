@@ -9,6 +9,9 @@ use crate::semantic::typed::Type;
 
 pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("system.rs"));
 
+/// The part that is only in modules for CPython.
+pub const PYTHON_SOURCE: &str = include_str!("python.rs");
+
 #[derive(Debug, PartialEq)]
 pub struct RuntimeFn {
     pub name: &'static str,
@@ -592,4 +595,29 @@ natives! {
     "re_replaced"() -> Int;
     "re_expand"(Int, Text, Ints) -> Text;
     "re_escape"(Text) -> Text;
+    // Objects of CPython as numbers, see `python.rs`. Texts are for error messages.
+    "python_wrong"(Int, Text) -> Nothing;
+    "python_slot"(Int, Int) -> Int;
+    "python_kind"(Int) -> Int;
+    "python_true"() -> Int;
+    "python_int"(Int, Text) -> Big;
+    "python_float"(Int, Text) -> Float;
+    "python_text"(Int, Text) -> Text;
+    "python_data"(Int, Text) -> Data;
+    "python_items"(Int, Int, Text) -> Int;
+    "python_len"(Int) -> Int;
+    "python_item"(Int, Int) -> Int;
+    "python_new_none"() -> Int;
+    "python_new_bool"(Truth) -> Int;
+    "python_new_int"(Int) -> Int;
+    "python_new_int_big"(Big) -> Int;
+    "python_new_float"(Float) -> Int;
+    "python_new_text"(Text) -> Int;
+    "python_new_data"(Data) -> Int;
+    "python_new_list"(Int) -> Int;
+    "python_new_tuple"(Int) -> Int;
+    "python_new_dict"() -> Int;
+    "python_new_set"(Int, Truth) -> Int;
+    "python_put"(Int, Int, Int) -> Nothing;
+    "python_put_pair"(Int, Int, Int) -> Nothing;
 }

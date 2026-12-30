@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "\
 Usage:
     rustpy build FILE.py [-o OUTPUT]             compile to a native executable
+    rustpy build --module FILE.py [-o OUTPUT]    compile to a module that Python can import
     rustpy run [--check] FILE.py [ARGUMENT...]   compile and run; --check verifies
                                                  reference counting
     rustpy emit tokens|ast|ir|clif|asm FILE.py   print an intermediate stage";
@@ -41,6 +42,15 @@ fn cli() -> Result<ExitCode, String> {
             build(file, Path::new(output), false)?;
             Ok(ExitCode::SUCCESS)
         }
+        ["build", "--module", file] => {
+            let ending = if cfg!(windows) { "pyd" } else { "abi3.so" };
+            build_module(file, &Path::new(file).with_extension(ending))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ["build", "--module", file, "-o", output] | ["build", "--module", "-o", output, file] => {
+            build_module(file, Path::new(output))?;
+            Ok(ExitCode::SUCCESS)
+        }
         ["run", ref rest @ ..] if !rest.is_empty() && rest != ["--check"] => {
             let check = rest[0] == "--check";
             let (file, arguments) = rest[check as usize..].split_first().expect("checked");
@@ -70,6 +80,26 @@ fn build(file: &str, output: &Path, check: bool) -> Result<(), String> {
     })?;
     for warning in warnings {
         eprintln!("{file}: warning: {warning}");
+    }
+    Ok(())
+}
+
+fn build_module(file: &str, output: &Path) -> Result<(), String> {
+    let name = Path::new(file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let is_name = !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !is_name || name.is_empty() {
+        return Err(format!("'{name}' is not a name that Python can import; use letters, digits and '_'"));
+    }
+    if output.file_name().is_some_and(|output| output.to_string_lossy().split('.').next() != Some(&name[..])) {
+        return Err(format!("Python only finds the module under its own name; the name of the output must be '{name}'"));
+    }
+    let mut sources = Sources::from_text(file, "");
+    let notes = driver::build_module(Path::new(file), &read(file)?, output, &mut sources).map_err(|e| match e {
+        BuildError::Source(e) => sources.render(&e),
+        BuildError::Backend(message) => format!("error: {message}"),
+    })?;
+    for note in notes {
+        eprintln!("{file}: note: {note}");
     }
     Ok(())
 }

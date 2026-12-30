@@ -857,6 +857,8 @@ pub struct Program {
     pub fields: Vec<FieldInfo>,
     /// Whether errors can be caught, so that compiled code must check for them.
     pub catches: bool,
+    /// Whether functions can still be called when the top-level code has ended.
+    pub is_library: bool,
     /// Whether the runtime must know which exceptions are being handled.
     pub tracks_handling: bool,
     /// The types of what exceptions are created with.

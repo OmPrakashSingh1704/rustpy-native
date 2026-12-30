@@ -231,6 +231,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         values,
         fields: analyzer.fields,
         catches,
+        is_library: false,
         tracks_handling: analyzer.exceptions.tracked && catches,
         raised: analyzer.exceptions.raised.into_iter().flat_map(|(_, types)| types).collect(),
         origins: analyzer.exceptions.origins,

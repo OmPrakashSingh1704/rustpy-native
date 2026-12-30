@@ -904,3 +904,21 @@ fn listings() {
     }
     assert!(listing.asm.contains("py_print_str") && !listing.asm.contains("userextname"), "{}", listing.asm);
 }
+
+#[test]
+fn functions_for_python() {
+    use rustpy_native::python::exports;
+    let notes = |text: &str| exports("m", text).unwrap().notes.into_iter().map(|(pos, note)| format!("{} {note}", pos.line)).collect::<Vec<_>>();
+    let known = "def f(x: int): return x\n";
+    assert_eq!(notes(known), Vec::<String>::new());
+    assert_eq!(notes(&format!("{known}def _g(x): return x\n")), Vec::<String>::new());
+    assert_eq!(notes(&format!("{known}def g(x): return x\n")), ["2 Python cannot call 'g': the parameter 'x' needs a type, as in 'x: int'"]);
+    assert_eq!(notes(&format!("{known}def g(x: list[C]): return x\n")), ["2 Python cannot call 'g': the type 'C' of the parameter 'x' is not supported here yet"]);
+    assert_eq!(notes(&format!("{known}def g(*x: int): return x\n")), ["2 Python cannot call 'g': parameters such as *args are not supported here yet"]);
+    assert_eq!(notes(&format!("{known}async def g(): pass\n")), ["2 Python cannot call 'g': async functions cannot be called from Python yet"]);
+    let error = |text: &str| exports("m", text).err().unwrap().message;
+    assert!(error("x = 1\n").contains("there is nothing that Python could call: the file has no functions"));
+    assert!(error("def g(x): return x\n").contains("the parameter 'x' needs a type"));
+    // The last definition counts.
+    assert_eq!(exports("m", &format!("{known}def f(a: str): return a\n")).unwrap().count, 1);
+}

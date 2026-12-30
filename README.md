@@ -50,7 +50,8 @@ different result; the few differences are listed in the
 > [!NOTE]
 > This is a young project. It compiles programs that use plain Python and small parts
 > of the standard library. It cannot import installed packages, such as `numpy`, and
-> it does not replace CPython.
+> it does not replace CPython. But CPython can import what it compiles, see
+> [Modules for CPython](#modules-for-cpython).
 
 ## Speed
 
@@ -86,6 +87,7 @@ that brings its own linker: `rustup default stable-x86_64-pc-windows-gnu`.
 
 ```
 rustpy build FILE.py [-o OUTPUT]         compile to an executable
+rustpy build --module FILE.py            compile to a module that CPython can import
 rustpy run FILE.py [ARGUMENT...]         compile and run
 rustpy emit tokens|ast|ir|clif|asm FILE.py   print a stage of the compiler
 ```
@@ -94,6 +96,43 @@ The first build takes a few seconds longer, because it compiles the runtime libr
 
 Integers have no limit, as in Python. Small ones are kept in a machine word, and a
 number that needs more than 63 bits switches to a larger form by itself.
+
+## Modules for CPython
+
+An app that uses FastAPI, Django or any other package runs with CPython. It can import its
+slow parts as a compiled module:
+
+```python
+# matching.py
+def distance(a: str, b: str) -> int:
+    ...
+```
+
+```console
+$ rustpy build --module matching.py
+$ python -c "import matching; print(matching.distance('kitten', 'sitting'))"
+3
+```
+
+This makes `matching.pyd` on Windows and `matching.abi3.so` elsewhere. If it is next to
+`matching.py`, Python takes the compiled one. [`examples/web`](examples/web) has an app
+with FastAPI.
+
+- Python can call the functions at the top level of the file whose parameters all have
+  types: `int`, `float`, `bool`, `str`, `bytes`, `None`, `list[...]`, `dict[...]`, `set[...]`,
+  `frozenset[...]`, `tuple[...]`, and combinations such as `int | None`. The compiler lists
+  those that it leaves out. Other functions, and results, need no types.
+- **Values are copied** on the way in and out. If a function changes a list that it got, the
+  caller does not see that; return the list instead.
+- Copying takes time. A module pays off if a call calculates for a while, not for tiny
+  functions that are called very often.
+- Exceptions arrive as those of Python, and Python can catch the classes that the module
+  defines. `print` writes to `sys.stdout`.
+- Classes, `*args`, `**kwargs`, generators and `async` functions work inside the module, but
+  not between it and Python yet.
+- Other threads of Python wait during a call.
+- One file works with several versions of CPython on the same system; 3.13 and 3.14 are
+  tested. Builds without the global interpreter lock are not supported.
 
 ## What works
 

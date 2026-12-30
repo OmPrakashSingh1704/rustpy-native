@@ -190,6 +190,25 @@ after everything that can fail, and releases what it was using on the way to the
 handler; see `src/ir/unwind.rs`. Other programs contain no such checks: their first
 error ends them.
 
+## Modules for CPython
+
+`rustpy build --module` compiles a small program that imports the file, so all stages work as
+usual. `src/python.rs` writes this program as Python code: for each function that CPython can
+call, one that converts the arguments as the annotations say, calls it, and converts the
+result as its type says. `src/library/_python.py` has the functions for that. The function
+`_x_call` picks one by its number, and is the only one that is exported.
+
+`src/runtime/python.rs` is added to the runtime for modules. It finds the functions of
+CPython when it is loaded, so building needs no files of Python. It only uses the stable
+ABI. To the compiled code, objects of CPython are numbers. References to temporary ones are
+kept until the end of the call.
+
+The code at the top level runs once, when the module is imported, and its variables then
+stay. For each call, the stack limit is set to that of the current thread. A pending
+exception becomes one of CPython at the end of the call.
+
+`tests/modules.py` compares modules with the same files in CPython.
+
 ## The demo page
 
 The page in `playground` compiles and runs programs in the browser. It has two parts, both

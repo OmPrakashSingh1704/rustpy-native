@@ -25,6 +25,7 @@ const LIBRARY: &[(&str, &str)] = &[
     ("_io", include_str!("library/_io.py")),
     ("_maketrans", include_str!("library/_maketrans.py")),
     ("abc", include_str!("library/abc.py")),
+    ("_python", include_str!("library/_python.py")),
     ("_range", include_str!("library/_range.py")),
     ("cmath", include_str!("library/cmath.py")),
     ("collections", include_str!("library/collections.py")),

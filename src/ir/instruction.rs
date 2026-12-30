@@ -36,6 +36,8 @@ pub struct Module {
     pub functions: Vec<Function>,
     pub globals: Vec<Ty>,
     pub strings: Vec<Constant>,
+    /// In a module for CPython, the function that the runtime calls.
+    pub exported: Option<usize>,
 }
 
 /// Data that is part of the program.

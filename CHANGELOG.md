@@ -17,4 +17,5 @@ The first public version.
 - Regular expressions with `re`
 - Text and binary files
 - Reference counting, and a search for objects that refer to each other in a circle
+- Modules that CPython can import, with `rustpy build --module`
 - A demo page that compiles and runs programs in a browser, and compares their speed with CPython

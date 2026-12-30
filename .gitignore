@@ -2,4 +2,6 @@ target/
 *.exe
 *.o
 *.pdb
+*.pyd
+*.so
 site/

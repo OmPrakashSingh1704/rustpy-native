@@ -3,7 +3,7 @@
 use crate::copies::Copies;
 use crate::error::{CompileError, Result};
 use crate::modules::{self, Sources};
-use crate::{codegen, ir, runtime, semantic};
+use crate::{codegen, ir, python, runtime, semantic};
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
@@ -19,14 +19,19 @@ pub fn compile_to_ir(source: &str) -> Result<(ir::instruction::Module, Vec<Strin
 
 /// Like [`compile_to_ir`], for a program that can import files of its own.
 pub fn compile_files(sources: &mut Sources) -> Result<(ir::instruction::Module, Vec<String>)> {
+    compile(sources, false)
+}
+
+fn compile(sources: &mut Sources, is_library: bool) -> Result<(ir::instruction::Module, Vec<String>)> {
     let mut copies = Copies::default();
-    let analysis = loop {
+    let mut analysis = loop {
         let module = modules::load(sources, &copies)?;
         let analysis = semantic::analyze(&module);
         if !copies.join() {
             break analysis?;
         }
     };
+    analysis.program.is_library = is_library;
     let warnings = analysis.warnings.into_iter().map(|(pos, text)| format!("line {}: {text}", pos.line)).collect();
     Ok((ir::lower(&analysis.program, &sources.imported())?, warnings))
 }
@@ -55,22 +60,53 @@ pub fn build_files(sources: &mut Sources, output: &Path, check: bool) -> std::re
     Ok(warnings)
 }
 
+/// Compiles a file to a module for CPython at `output`. Returns the notes and
+/// warnings. If there is an error in the file, `sources` can show it.
+pub fn build_module(path: &Path, text: &str, output: &Path, sources: &mut Sources) -> std::result::Result<Vec<String>, BuildError> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    *sources = Sources::new(&path.to_string_lossy(), text);
+    let exports = python::exports(&name, text).map_err(BuildError::Source)?;
+    // The program next to the file, which imports it.
+    let program = path.with_file_name("<python>");
+    *sources = Sources::new(&program.to_string_lossy(), &exports.program);
+    let (mut module, warnings) = compile(sources, true).map_err(BuildError::Source)?;
+    let entry = module.functions.iter().position(|function| function.name == python::ENTRY);
+    module.exported = Some(entry.ok_or_else(|| BuildError::Backend("the entry function is missing".into()))?);
+    let (object, _) = codegen::compile(&module, false).map_err(|e| BuildError::Backend(e.to_string()))?;
+    let link = || {
+        let dir = TempDir::new().map_err(|e| format!("cannot create a temporary directory: {e}"))?;
+        let library = runtime_library(&dir.0, false, true)?;
+        // The linker leaves other files next to it, and one of them wants an ending.
+        let made = dir.0.join("module.dll");
+        link_with(&dir.0, &object, &library, &exports.library, &made, "cdylib")?;
+        std::fs::copy(&made, output).map(|_| ()).map_err(|e| format!("cannot write '{}': {e}", output.display()))
+    };
+    link().map_err(BuildError::Backend)?;
+    let notes = exports.notes.into_iter().map(|(pos, note)| format!("line {}: {note}", pos.line));
+    Ok(notes.chain(warnings).collect())
+}
+
 /// Links the program's object file with the runtime. `rustc` does the linking,
 /// because it knows the right linker and system libraries.
 fn link(object: &[u8], output: &Path, check: bool) -> std::result::Result<(), String> {
     let dir = TempDir::new().map_err(|e| format!("cannot create a temporary directory: {e}"))?;
-    let library = runtime_library(&dir.0, check)?;
-    let object_path = dir.0.join("program.o");
-    let main_path = dir.0.join("main.rs");
+    let library = runtime_library(&dir.0, check, false)?;
+    link_with(&dir.0, object, &library, "fn main() { runtime::start() }", output, "bin")
+}
+
+/// Links an object file, the runtime and a program or library in Rust.
+fn link_with(dir: &Path, object: &[u8], library: &Path, main: &str, output: &Path, kind: &str) -> std::result::Result<(), String> {
+    let object_path = dir.join("program.o");
+    let main_path = dir.join("main.rs");
     std::fs::write(&object_path, object)
-        .and_then(|_| std::fs::write(&main_path, "fn main() { runtime::start() }"))
+        .and_then(|_| std::fs::write(&main_path, main))
         .map_err(|e| format!("cannot write temporary files: {e}"))?;
     let mut link_arg = OsString::from("link-arg=");
     link_arg.push(&object_path);
     let mut runtime = OsString::from("runtime=");
-    runtime.push(&library);
+    runtime.push(library);
     rustc(|c| {
-        c.args(["--crate-name=program", "--crate-type=bin", "-Cstrip=symbols", "-C"]).arg(link_arg);
+        c.args(["--crate-name=program", &format!("--crate-type={kind}"), "-Cstrip=symbols", "-C"]).arg(link_arg);
         c.arg("--extern").arg(runtime).arg("-o").arg(output).arg(&main_path);
     })?;
     Ok(())
@@ -78,7 +114,9 @@ fn link(object: &[u8], output: &Path, check: bool) -> std::result::Result<(), St
 
 /// Compiles the runtime library, or finds the one compiled earlier. It is kept
 /// next to the compiler's executable, or in `temp` if that is not possible.
-fn runtime_library(temp: &Path, check: bool) -> std::result::Result<PathBuf, String> {
+///
+/// Modules for CPython have a runtime of their own.
+fn runtime_library(temp: &Path, check: bool, module: bool) -> std::result::Result<PathBuf, String> {
     // Threads of one process should not all compile it at the same time.
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -88,7 +126,8 @@ fn runtime_library(temp: &Path, check: bool) -> std::result::Result<PathBuf, Str
         c.arg("-vV");
     })?;
     let mut hasher = DefaultHasher::new();
-    (runtime::SOURCE, version, check).hash(&mut hasher);
+    let text = if module { [runtime::SOURCE, runtime::PYTHON_SOURCE].concat() } else { runtime::SOURCE.into() };
+    (&text, version, check).hash(&mut hasher);
     let name = format!("libruntime-{:016x}.rlib", hasher.finish());
     let cache = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("rustpy-runtime")));
     let cached = cache.as_ref().map(|dir| dir.join(&name));
@@ -98,11 +137,11 @@ fn runtime_library(temp: &Path, check: bool) -> std::result::Result<PathBuf, Str
 
     let source = temp.join("runtime.rs");
     let library = temp.join(&name);
-    std::fs::write(&source, runtime::SOURCE).map_err(|e| format!("cannot write temporary files: {e}"))?;
+    std::fs::write(&source, &text).map_err(|e| format!("cannot write temporary files: {e}"))?;
     rustc(|c| {
         // With one codegen unit, linking `start` brings in every function.
         c.args(["--crate-name=runtime", "--crate-type=rlib", "-Copt-level=2", "-Ccodegen-units=1"]);
-        c.args(check.then_some("--cfg=rustpy_check")).arg("-o").arg(&library).arg(&source);
+        c.args(check.then_some("--cfg=rustpy_check")).args(module.then_some("--cfg=rustpy_module")).arg("-o").arg(&library).arg(&source);
     })?;
     if let (Some(dir), Some(path)) = (cache, cached) {
         // Renaming makes the file appear at once, complete. Failing to keep it

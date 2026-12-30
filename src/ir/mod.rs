@@ -45,7 +45,7 @@ pub fn lower(program: &typed::Program, files: &[(u32, String)]) -> Result<Module
     let mut functions =
         program.functions.iter().map(|f| Lowering::function(program, files, f, &mut strings)).collect::<Result<Vec<_>>>()?;
     generators::split(program, &mut functions, &globals, &mut strings);
-    Ok(Module { functions, globals, strings })
+    Ok(Module { functions, globals, strings, exported: None })
 }
 
 fn machine_type(ty: Type) -> Ty {
@@ -1142,7 +1142,7 @@ impl<'a> Lowering<'a> {
                 self.release((value, variable.ty));
             }
         }
-        if std::ptr::eq(self.source, &self.program.functions[0]) {
+        if std::ptr::eq(self.source, &self.program.functions[0]) && !self.program.is_library {
             for (i, variable) in self.program.globals.iter().enumerate() {
                 if variable.ty.is_heap() {
                     let value = self.read(VarRef::Global(i));
