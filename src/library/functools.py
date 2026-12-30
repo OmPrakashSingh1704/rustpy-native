@@ -30,6 +30,22 @@ def partial(func, /, *args, **keywords):
     return call
 
 
+def update_wrapper(wrapper, wrapped):
+    wrapper.__name__ = wrapped.__name__
+    wrapper.__qualname__ = wrapped.__qualname__
+    wrapper.__doc__ = wrapped.__doc__
+    wrapper.__module__ = wrapped.__module__
+    wrapper.__wrapped__ = wrapped
+    return wrapper
+
+
+def wraps(wrapped):
+    def decorate(wrapper):
+        return update_wrapper(wrapper, wrapped)
+
+    return decorate
+
+
 CacheInfo = namedtuple("CacheInfo", ["hits", "misses", "maxsize", "currsize"])
 
 

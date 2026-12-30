@@ -1,0 +1,11 @@
+add took True
+add took True
+3 6 add Adds. add __main__
+['hi bo!', 'hi bo!', 'hi bo!'] ['hi al?', 'hi al?', 'hi al?'] greet Greets.
+both took True
+[4, 4] both [5, 5]
+4 9 2 square 16 2
+run took True
+abababab run
+[True, False] [range(0, 2)] 5
+range(1, 9, 3) [1, 4, 7] True

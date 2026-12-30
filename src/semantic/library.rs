@@ -94,8 +94,15 @@ impl<'a> Analyzer<'a> {
                 }
             }
         }
+        let is_starred = args.iter().any(|arg| matches!(arg.kind, ast::ExprKind::Starred(_)));
+        let texts = is_starred.then(|| self.starred_texts(cx, args, pos));
         let mut parts = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
+        if let Some(texts) = &texts {
+            let sep = option("sep").filter(|value| !is_none(value)).cloned().unwrap_or(new(ast::ExprKind::Str(" ".into())));
+            let kind = ast::ExprKind::MethodCall { object: Box::new(sep), method: "join".into(), args: vec![texts.clone()], keywords: Vec::new() };
+            parts.push(ast::FStringPart::Value { value: new(kind), conversion: None, spec: Vec::new() });
+        }
+        for (i, arg) in args.iter().enumerate().filter(|_| !is_starred) {
             if i > 0 {
                 parts.push(separator("sep", " "));
             }
@@ -134,7 +141,7 @@ impl<'a> Analyzer<'a> {
             }
             Type::Class(class) if class.0.name == FILE => {}
             Type::Unknown => return Ok(Expr { kind: ExprKind::None, ty: Type::None, pos }),
-            Type::Class(_) => return self.print_to_object(cx, args, keywords, pos),
+            Type::Class(_) => return self.print_to_object(cx, args, texts, keywords, pos),
             ty => return err(file.pos, format!("print() needs an object with a method 'write' here, not {ty}")),
         }
         let flush = option("flush").cloned().unwrap_or(new(ast::ExprKind::Bool(false)));
@@ -144,7 +151,15 @@ impl<'a> Analyzer<'a> {
 
     /// Types `print` with an object of any class as the file. As in Python, its
     /// method `write` gets one value after the other.
-    fn print_to_object(&mut self, cx: &mut Context, args: &[ast::Expr], keywords: &[(String, ast::Expr)], pos: Pos) -> Result<Expr> {
+    /// `texts` is the list of them if it is not just `args`.
+    fn print_to_object(
+        &mut self,
+        cx: &mut Context,
+        args: &[ast::Expr],
+        texts: Option<ast::Expr>,
+        keywords: &[(String, ast::Expr)],
+        pos: Pos,
+    ) -> Result<Expr> {
         let new = |kind| ast::Expr { kind, pos };
         let option = |wanted: &str| keywords.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.clone());
         let text = |name, default: &str| match option(name) {
@@ -160,7 +175,8 @@ impl<'a> Analyzer<'a> {
         let mut name = "_print_end".to_string();
         if !args.is_empty() {
             name = "_print".into();
-            given.extend([text("sep", " "), new(ast::ExprKind::List(args.iter().map(part).collect()))]);
+            let texts = texts.unwrap_or_else(|| new(ast::ExprKind::List(args.iter().map(part).collect())));
+            given.extend([text("sep", " "), texts]);
         }
         if let Some(flush) = option("flush").filter(|flush| flush.kind != ast::ExprKind::Bool(false)) {
             name += "_flush";

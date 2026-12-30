@@ -156,7 +156,7 @@ number that needs more than 63 bits switches to a larger form by itself.
   or use other fields, and `asdict` does not work for classes that contain themselves
 - `enum`: `Enum`, `IntEnum`, `StrEnum`, `Flag`, `auto` and `unique`, also with `str` or `int` as a base
   class; not `Enum("Color", "RED GREEN")` or `__new__`
-- `functools`: `reduce`, `partial` of your own functions, `cache`, `lru_cache` and `cached_property`,
+- `functools`: `reduce`, `partial` and `wraps` of your own functions, `cache`, `lru_cache` and `cached_property`,
   `cmp_to_key` and `total_ordering`. Functions with a cache only take positional arguments
 - `abc`: `ABC`, `ABCMeta` and `abstractmethod`
 - regular expressions: most of `re`, except for patterns of bytes, `\N{...}`, `Pattern.groupindex`

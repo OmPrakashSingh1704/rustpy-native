@@ -105,6 +105,8 @@ programs!(
     closures,
     collections_use,
     combinations,
+    combined_features,
+    combined_files,
     complex_math,
     complex_numbers,
     comprehensions,
@@ -196,6 +198,7 @@ programs!(
     ownership,
     primes,
     print_objects,
+    print_unpacked,
     property_targets,
     random_module,
     range_values,
@@ -225,9 +228,11 @@ programs!(
     tuples_of_text,
     unpacked_arguments,
     unpacked_both,
+    unpacked_ranges,
     unpacked_values,
     unpacking,
     unrelated_equality,
+    wrapped_functions,
 );
 
 /// Each program prints "start" and must then fail with the given message.

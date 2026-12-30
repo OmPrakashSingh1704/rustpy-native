@@ -728,7 +728,22 @@ impl<'a> Analyzer<'a> {
         keywords: &[(String, ast::Expr)],
         pos: Pos,
     ) -> Result<Expr> {
-        let mut only_tuples = true;
+        let lengths = self.starred_lengths(cx, args);
+        if args.iter().zip(&lengths).all(|(arg, len)| len.is_some() || !matches!(arg.kind, ast::ExprKind::Starred(_))) {
+            let given = self.given(cx, args, &[])?.expect("the types are known");
+            return self.builtin(cx, "print", args, given.values, keywords, pos);
+        }
+        // The number of values is only known at run time, so print one string.
+        let new = |kind| ast::Expr { kind, pos };
+        let (sep, rest): (Vec<_>, Vec<_>) = keywords.iter().cloned().partition(|(name, _)| name == "sep");
+        let sep = sep.into_iter().next().map_or(new(ast::ExprKind::Str(" ".into())), |(_, sep)| sep);
+        let texts = self.starred_texts(cx, args, pos);
+        let joined = new(ast::ExprKind::MethodCall { object: Box::new(sep), method: "join".into(), args: vec![texts], keywords: Vec::new() });
+        self.call(cx, "print", &[joined], &rest, pos)
+    }
+
+    /// The numbers of items of those arguments with a `*` that are tuples.
+    fn starred_lengths(&mut self, cx: &mut Context, args: &[ast::Expr]) -> Vec<Option<usize>> {
         let mut lengths = Vec::new();
         for arg in args {
             lengths.push(match &arg.kind {
@@ -736,20 +751,18 @@ impl<'a> Analyzer<'a> {
                 // reports any other error.
                 ast::ExprKind::Starred(value) => match self.expr(cx, value) {
                     Ok(Expr { ty: Type::Tuple(types), .. }) => Some(types.len()),
-                    _ => {
-                        only_tuples = false;
-                        None
-                    }
+                    _ => None,
                 },
                 _ => None,
             });
         }
-        if only_tuples {
-            let given = self.given(cx, args, &[])?.expect("the types are known");
-            return self.builtin(cx, "print", args, given.values, keywords, pos);
-        }
-        // The number of values is only known at run time, so print one string:
-        // sep.join([f"{a}"] + [f"{item}" for item in values])
+        lengths
+    }
+
+    /// What `print` writes for its arguments, as a list:
+    /// `[f"{a}"] + [f"{item}" for item in values]` for `print(a, *values)`.
+    pub(super) fn starred_texts(&mut self, cx: &mut Context, args: &[ast::Expr], pos: Pos) -> ast::Expr {
+        let lengths = self.starred_lengths(cx, args);
         let new = |kind| ast::Expr { kind, pos };
         let text = |value: ast::Expr| {
             new(ast::ExprKind::FString(vec![ast::FStringPart::Value { value, conversion: None, spec: Vec::new() }]))
@@ -781,14 +794,6 @@ impl<'a> Analyzer<'a> {
                 None => part,
             });
         }
-        let (sep, rest): (Vec<_>, Vec<_>) = keywords.iter().cloned().partition(|(name, _)| name == "sep");
-        let sep = sep.into_iter().next().map_or(new(ast::ExprKind::Str(" ".into())), |(_, sep)| sep);
-        let joined = new(ast::ExprKind::MethodCall {
-            object: Box::new(sep),
-            method: "join".into(),
-            args: list.into_iter().collect(),
-            keywords: Vec::new(),
-        });
-        self.call(cx, "print", &[joined], &rest, pos)
+        list.expect("there are arguments")
     }
 }

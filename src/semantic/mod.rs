@@ -1442,6 +1442,13 @@ impl<'a> Analyzer<'a> {
             if matches!(object.ty, Type::Class(class) if is_builtin(class)) {
                 return err(target.pos, format!("the attribute '{name}' of an exception cannot be deleted"));
             }
+            if let Type::Class(class) = object.ty {
+                // Then the class has the default, which would be the value from now on.
+                let has_default = |def: &ast::FunctionDef| def.params.iter().any(|param| param.name == *name && param.default.is_some());
+                if self.has_method(class, made_classes::ARGUMENTS) && self.methods_named(class, "__init__").any(has_default) {
+                    return err(target.pos, format!("the field '{name}' of '{}' cannot be deleted yet, because it has a default", label(&class.0.name)));
+                }
+            }
             let (object, field) = self.attribute_target(cx, object, name, Type::Unknown, pos)?;
             let Some(field) = field else { return Ok(Stmt::Expr(object)) };
             // From now on, reading it needs a check.
@@ -2744,6 +2751,9 @@ impl<'a> Analyzer<'a> {
     /// Types `object._replace(name=value, ...)` of a named tuple.
     fn replace_fields(&mut self, cx: &mut Context, mut object: Expr, class: Class, keywords: &[(String, ast::Expr)], pos: Pos) -> Result<Expr> {
         let fields = self.tuple_fields(class);
+        if keywords.iter().any(|(name, _)| name == "**") {
+            return err(pos, "replacing fields with '**' is not supported yet; write their names");
+        }
         if let Some((name, _)) = keywords.iter().find(|(name, _)| !fields.contains(name)) {
             return err(pos, format!("Got unexpected field names: ['{name}']"));
         }
@@ -3856,11 +3866,15 @@ impl<'a> Analyzer<'a> {
             }
         }
         if !self.functions.contains_key(name) {
+            if name == "print" && keywords.iter().any(|(name, _)| name == "file" || name == "flush") {
+                return self.print_to(cx, args, keywords, pos);
+            }
             if name == "print" && args.iter().any(|arg| matches!(arg.kind, ast::ExprKind::Starred(_))) {
                 return self.print_starred(cx, args, keywords, pos);
             }
-            if name == "print" && keywords.iter().any(|(name, _)| name == "file" || name == "flush") {
-                return self.print_to(cx, args, keywords, pos);
+            let is_starred = args.iter().any(|arg| matches!(arg.kind, ast::ExprKind::Starred(_)));
+            if name == "range" && is_starred && self.functions.contains_key(&format!("{RANGE}.__init__")) {
+                return self.call(cx, RANGE, args, keywords, pos);
             }
             let typed = args.iter().map(|a| self.expr(cx, a)).collect::<Result<Vec<_>>>()?;
             if let (Some(name), true) = (name.strip_prefix("__"), pos.in_library()) {

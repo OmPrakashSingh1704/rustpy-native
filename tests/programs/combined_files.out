@@ -1,0 +1,6 @@
+[2, 1] [2, 1]
+['ü\n', 'end', 'ü\n', 'end'] ['save', 'é', 'b', 'save', 'ü']
+TEXT b'abc'
+BYTES b'xyz'
+{'size': 3, 'lines': 4}
+UnicodeEncodeError True
