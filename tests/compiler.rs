@@ -73,7 +73,7 @@ macro_rules! programs {
         }
     )*};
 }
-programs!(arithmetic, logic, control_flow, functions, strings, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, big_powers, big_everywhere, big_library, big_containers, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
+programs!(arithmetic, logic, control_flow, functions, strings, text_format, text_methods, ownership, lists, methods, comprehensions, dicts, tuples, fstrings, classes, inheritance, linked, arguments, unpacking, mixed, conversions, text, assignment, bits, primes, exceptions, custom_exceptions, failure_points, closures, higher_order, decorators, function_exceptions, failing_functions, math_module, random_module, files, generators, generator_exceptions, generator_edges, iterators, async_await, generator_modules, members, nested_classes, object_protocols, several_bases, circles, object_keys, class_values, class_iterators, circles_in_use, optional, tuples_long, mixed_types, mixed_lists, mixed_operators, mixed_objects, mixed_shapes, mixed_equality, mixed_trees, mixed_narrowing, mixed_aliases, mixed_flow, mixed_generators, mixed_classes, mixed_parser, big_powers, big_everywhere, big_library, big_containers, sets, optional_generators, set_objects, bytes, big_ints, big_int_errors, complex_numbers);
 
 /// Each program prints "start" and must then fail with the given message.
 macro_rules! runtime_errors {
@@ -106,6 +106,16 @@ runtime_errors! {
         => "line 3: TypeError: 'NoneType' object is not subscriptable";
     none_unpacked: "d = {'a': (1, 2)}\np, q = d.get('b')"
         => "line 3: TypeError: cannot unpack non-iterable NoneType object";
+    key_unpacked: "d = {'a': 1}\nfor k, v in d:\n  pass"
+        => "line 3: ValueError: not enough values to unpack (expected 2, got 1)";
+    format_without_values: "print('{} {}'.format(1))"
+        => "line 2: IndexError: Replacement index 1 out of range for positional args tuple";
+    format_attribute: "class A:\n  x = 1\nform = '{0.x}' * 2\nprint(form.format(A()))"
+        => "line 5: NotImplementedError: an attribute in a format needs a format that is a constant";
+    translated_to_float: "print('ab'.translate({97: 1.5}))"
+        => "line 2: TypeError: character mapping must return integer, None or str";
+    maketrans_lengths: "print(str.maketrans('ab', 'c'))"
+        => "line 2: ValueError: the first two maketrans arguments must have equal length";
     none_method: "d = {'a': 'x'}\nprint(d.get('b').upper())"
         => "line 3: AttributeError: 'NoneType' object has no attribute 'upper'";
     smallest_int_with_none: "xs = [None, 1]\nxs.append(-9223372036854775807 - 1)"
@@ -452,8 +462,10 @@ fn list_type_errors() {
 #[test]
 fn dict_type_errors() {
     assert_eq!(error("d = {[1]: 2}\n"), "1:6 list[int] cannot be a dict key, because it can change");
-    assert_eq!(error("d = {'a': 1}\nfor k, v in d:\n  pass\n"),
-        "2:5 cannot unpack str");
+    assert_eq!(error("d = {1: 1}\nfor k, v in d:\n  pass\n"),
+        "2:5 cannot unpack int");
+    assert_eq!(error("x = 'abc'.startswith((1, 'a'))\n"), "1:23 expected a tuple of str here, found int in it");
+    assert_eq!(error("x = 'abc'.translate('x')\n"), "1:21 translate() needs a dict like that from str.maketrans(), not str");
     assert_eq!(error("x = 'abc'\nx[0] = 'b'\n"), "2:1 strings cannot be changed");
     assert_eq!(error("x = [i for i in range(3)]\nprint(i)\n"), "2:7 name 'i' is not defined");
 }

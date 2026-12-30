@@ -310,7 +310,7 @@ impl<'a> Analyzer<'a> {
         Ok(Self::with_operands(split.operands, result))
     }
 
-    fn with_operands(operands: Vec<(VarRef, Expr)>, body: Expr) -> Expr {
+    pub(super) fn with_operands(operands: Vec<(VarRef, Expr)>, body: Expr) -> Expr {
         operands.into_iter().rev().fold(body, |body, (var, value)| {
             let (ty, pos) = (body.ty, body.pos);
             Expr { kind: ExprKind::Let { var, value: Box::new(value), body: Box::new(body) }, ty, pos }

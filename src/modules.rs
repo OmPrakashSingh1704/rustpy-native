@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 const LIBRARY: &[(&str, &str)] = &[
     ("_io", include_str!("library/_io.py")),
+    ("_maketrans", include_str!("library/_maketrans.py")),
     ("io", include_str!("library/io.py")),
     ("math", include_str!("library/math.py")),
     ("os", include_str!("library/os.py")),
@@ -28,7 +29,7 @@ const LIBRARY: &[(&str, &str)] = &[
 ];
 
 /// Python finds these before files next to the program.
-const BUILT_IN: &[&str] = &["_io", "math", "sys", "time"];
+const BUILT_IN: &[&str] = &["_io", "_maketrans", "math", "sys", "time"];
 
 /// Modules that only say something to other tools. Their names stay as they are.
 const TYPING: &[&str] = &["typing", "__future__"];
@@ -234,8 +235,11 @@ impl Loader<'_> {
             resolved: Vec::new(),
             placed: false,
         });
-        if tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == "open")) {
-            self.find("_io", Pos::default())?;
+        // Builtins that are written in Python.
+        for (builtin, module) in [("open", "_io"), ("maketrans", "_maketrans")] {
+            if tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == builtin)) {
+                self.find(module, Pos::default())?;
+            }
         }
         let imports = self.load_imports(unit, &body)?;
         // What a module assigns itself is a variable, also if it is imported too.

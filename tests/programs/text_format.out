@@ -1,0 +1,94 @@
+a and 1
+2.5 a 2.5
+Ann is 30
+       a|b       |   c    |****d****
+00042 +3.14 ff 1,234,567 25.000000%
+'q' q    'q'
+ab    |     2.718
+{} {1} }{
+ no fields
+1 2 point    3
+7 8 1.5 2.2
+two 3
+None True [1, 'a', None]
+(1, 2) Point(3, 4) {'p': Point(5, 6)}
+<x|12.50> <|0.05>
+1267650600228229401496703205376 (1+2j) 1,180,591,620,717,411,303,424
+shown 1
+shown 2
+2 1
+shown x
+shown y
+x y
+éñüéééö
+é 12
+12 é
+  'é'    12
+é{}12
+'\xe9' 12
+a     |    1.50|
+bcd   |   22.75|
+1 2.5 s None True [1] {'k': (1, 2)} 1208925819614629174706176 1j 
+     1     718446744073709551616
+2 v three b 1
+éü
+(1, 2) / plain
+Point(1, 2) /     (3, 4)
+a-b-c
+cbad
+1 x 2.5
+0 1
+1 2 3
+1   2
+1 'two'
+['   1', '  22', ' 333']
+[a] [b]
+1            1 1 /          1
+a          'a' 'a' /          a
+2.5          2.5 2.5 /        2.5
+None         None None /       None
+(0, 1)  Point(0, 1) Point(0, 1) /     (0, 1)
+IndexError Replacement index 2 out of range for positional args tuple
+IndexError Replacement index 5 out of range for positional args tuple
+KeyError 'name'
+ValueError Single '{' encountered in format string
+ValueError Single '}' encountered in format string
+ValueError Single '}' encountered in format string
+ValueError Single '{' encountered in format string
+ValueError expected '}' before end of string
+ValueError end of string while looking for conversion specifier
+ValueError unmatched '{' in format spec
+ValueError expected ':' after conversion specifier
+ValueError Unknown conversion specifier z
+ValueError unmatched '{' in format spec
+ValueError unmatched '{' in format spec
+ValueError cannot switch from automatic field numbering to manual field specification
+ValueError cannot switch from manual field specification to automatic field numbering
+ValueError Unknown format code 'q' for object of type 'str'
+ValueError expected '}' before end of string
+ValueError Empty attribute in format string
+ValueError Only '.' or '[' may follow ']' in format field specifier
+ValueError Empty attribute in format string
+ValueError Max string recursion exceeded
+IndexError string index out of range
+TypeError string indices must be integers, not 'str'
+ValueError unexpected '{' in field name
+ValueError Unknown format code 'd' for object of type 'str'
+ValueError Unknown format code 'f' for object of type 'str'
+ValueError Unknown format code 'd' for object of type 'str'
+TypeError 'int' object is not subscriptable
+IndexError list index out of range
+TypeError list indices must be integers or slices, not str
+KeyError 'a'
+KeyError 7
+IndexError tuple index out of range
+TypeError unsupported format string passed to list.__format__
+TypeError unsupported format string passed to NoneType.__format__
+TypeError unsupported format string passed to Plain.__format__
+Replacement index 1 out of range for positional args tuple
+'a'
+Format string contains positional fields
+no text
+no text
+unsupported format string passed to Broken.__format__
+no text
