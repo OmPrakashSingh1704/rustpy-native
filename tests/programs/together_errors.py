@@ -79,7 +79,9 @@ except IndexError as e: print(e, e.args)
 x = [1, 2, 3, 4]
 try: x[::2] = [1]
 except ValueError as e: print(e.args)
-try: deque([]).pop()
+short = deque([1])
+short.pop()
+try: short.pop()
 except IndexError as e: print(e.args)
 
 
@@ -91,7 +93,8 @@ class Seq:
             if not 0 <= i < self.n: raise IndexError("out of range", i)
             return i * i
         else:
-            return [self[k] for k in range(*i.indices(self.n))]
+            start, stop, step = i.indices(self.n)
+            return [self[k] for k in range(start, stop, step)]
 
 
 s = Seq(5)

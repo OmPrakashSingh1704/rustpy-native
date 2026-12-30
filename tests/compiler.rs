@@ -403,10 +403,15 @@ fn large_output_is_complete() {
 }
 
 fn error(source: &str) -> String {
-    match compile_to_ir(source) {
+    // The compiler runs with a larger stack than tests have.
+    let compile = || match compile_to_ir(source) {
         Err(e) => format!("{}:{} {}", e.pos.line, e.pos.col, e.message),
         Ok(_) => panic!("compiled without an error"),
-    }
+    };
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(scope, compile);
+        worker.expect("a thread starts").join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 #[test]
