@@ -9,6 +9,9 @@ something larger, open an issue first, so that nobody does the work twice. The
 Reduce the program to a few lines, and give what CPython prints, what `rustpy` prints, and
 your system. The most serious problems are wrong results without an error, and crashes.
 
+Report security problems privately, as [SECURITY.md](SECURITY.md) says. Everyone who takes part
+follows the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Working on the compiler
 
 ```
