@@ -93,3 +93,9 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Logo
+
+The logo contains a drawing derived from the Python logo. "Python" and the Python logos are
+trademarks or registered trademarks of the Python Software Foundation. This project is not
+affiliated with the Python Software Foundation or the Rust Foundation, and not endorsed by them.
