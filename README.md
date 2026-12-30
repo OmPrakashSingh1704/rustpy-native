@@ -150,6 +150,14 @@ number that needs more than 63 bits switches to a larger form by itself.
   `sys`, `time`, `os` and `os.path`; `deque`, `Counter`, `defaultdict` and `OrderedDict` from
   `collections`; most of `itertools`; `datetime` with fixed time zones
 - `namedtuple` and `typing.NamedTuple` at the top level of a file, with the names of the fields written out
+- `dataclasses`: `@dataclass` with its options except `weakref_slot`, `field`, `asdict`, `astuple`, `replace`, `fields`,
+  `is_dataclass`, `InitVar` and `KW_ONLY`. Defaults cannot be read from the class, as in `Point.x`,
+  or use other fields, and `asdict` does not work for classes that contain themselves
+- `enum`: `Enum`, `IntEnum`, `StrEnum`, `Flag`, `auto` and `unique`, also with `str` or `int` as a base
+  class; not `Enum("Color", "RED GREEN")` or `__new__`
+- `functools`: `reduce`, `partial` of your own functions, `cache`, `lru_cache` and `cached_property`,
+  `cmp_to_key` and `total_ordering`. Functions with a cache only take positional arguments
+- `abc`: `ABC`, `ABCMeta` and `abstractmethod`
 - regular expressions: most of `re`, except for patterns of bytes, `\N{...}`, `Pattern.groupindex`
   and `Match.regs`. If a pattern has several groups, `findall` needs one that is a constant.
   Patterns that keep CPython busy for years end soon

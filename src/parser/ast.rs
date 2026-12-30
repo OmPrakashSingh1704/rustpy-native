@@ -399,6 +399,28 @@ impl FunctionDef {
     }
 }
 
+/// Before the name of a metaclass in the list of base classes.
+pub const METACLASS: &str = "metaclass=";
+
+impl StmtKind {
+    /// The blocks directly in this statement, without those of nested definitions.
+    pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
+        match self {
+            StmtKind::Try { body, handlers, else_body, finally_body } => {
+                let mut blocks = vec![body];
+                blocks.extend(handlers.iter_mut().map(|handler| &mut handler.body));
+                blocks.extend([else_body, finally_body]);
+                blocks
+            }
+            StmtKind::With { body, .. } => vec![body],
+            StmtKind::If { body, else_body, .. } | StmtKind::While { body, else_body, .. } | StmtKind::For { body, else_body, .. } => {
+                vec![body, else_body]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl Stmt {
     /// The expressions directly in this statement, without the targets of
     /// assignments, and the blocks in it. Nested definitions are left out.

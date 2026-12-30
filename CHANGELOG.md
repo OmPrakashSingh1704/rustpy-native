@@ -13,6 +13,7 @@ The first public version.
 - Imports of your own files, and parts of `math`, `random`, `sys`, `time`, `os`, `io` and `asyncio`
 - `deque`, `Counter`, `defaultdict` and `OrderedDict` from `collections`, most of `itertools`, and `datetime`
 - `namedtuple` and `typing.NamedTuple`
+- `dataclasses`, `enum`, `abc`, and most of `functools`
 - Regular expressions with `re`
 - Text and binary files
 - Reference counting, and a search for objects that refer to each other in a circle

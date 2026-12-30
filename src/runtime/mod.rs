@@ -316,6 +316,7 @@ runtime! {
     CLASS_BASE = "py_class_base"(I64, I64);
     CLASS_FLAGS = "py_class_flags"(I64, I64);
     CLASS_FIELD = "py_class_field"(I64, I64);
+    CLASS_VALUE = "py_class_value"(I64, I64);
     CLASS_HOOK = "py_class_hook"(I64, I64, Ptr, I64);
     // Functions that are used as values are described like classes, with
     // numbers after those of the classes: number, name, how to print it. Their

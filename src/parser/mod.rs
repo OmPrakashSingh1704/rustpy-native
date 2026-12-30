@@ -171,6 +171,13 @@ impl Parser<'_> {
                 self.advance();
                 Ok(StmtKind::Pass)
             }
+            // `...`, which is only supported as a statement.
+            TokenKind::Dot if self.tokens[self.index..].iter().take(3).all(|token| token.kind == TokenKind::Dot) => {
+                for _ in 0..3 {
+                    self.advance();
+                }
+                Ok(StmtKind::Pass)
+            }
             TokenKind::Break | TokenKind::Continue => {
                 let is_break = self.at(&TokenKind::Break);
                 if self.loops == 0 {
@@ -585,8 +592,19 @@ impl Parser<'_> {
         if self.eat(&TokenKind::LeftParen) {
             while !self.at(&TokenKind::RightParen) {
                 let base = self.expression()?;
+                if self.at(&TokenKind::Equal) && matches!(&base.kind, ExprKind::Name(name) if name == "metaclass") {
+                    // Only for abstract classes, see `made_classes`.
+                    self.advance();
+                    let class = self.expression()?;
+                    let Some(name) = class.dotted() else { return err(class.pos, "expected the name of a metaclass") };
+                    bases.push((format!("{METACLASS}{name}"), class.pos));
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                    continue;
+                }
                 if self.at(&TokenKind::Equal) {
-                    return err(base.pos, "options of classes, such as a metaclass, are not supported yet");
+                    return err(base.pos, "options of classes are not supported yet");
                 }
                 if matches!(base.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) && made_base.is_none() {
                     bases.push((String::new(), base.pos));

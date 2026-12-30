@@ -12,6 +12,7 @@
 use crate::copies::{is_copied, original, Copies};
 use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, SLICE};
 use crate::lexer::{self, token::TokenKind};
+use crate::made_classes::{self, Registry};
 use crate::named_tuples;
 use crate::parser::{self, ast::*};
 use crate::patterns::{self, Texts};
@@ -23,9 +24,13 @@ const LIBRARY: &[(&str, &str)] = &[
     ("_builtins", include_str!("library/_builtins.py")),
     ("_io", include_str!("library/_io.py")),
     ("_maketrans", include_str!("library/_maketrans.py")),
+    ("abc", include_str!("library/abc.py")),
     ("cmath", include_str!("library/cmath.py")),
     ("collections", include_str!("library/collections.py")),
+    ("dataclasses", include_str!("library/dataclasses.py")),
     ("datetime", include_str!("library/datetime.py")),
+    ("enum", include_str!("library/enum.py")),
+    ("functools", include_str!("library/functools.py")),
     ("io", include_str!("library/io.py")),
     ("itertools", include_str!("library/itertools.py")),
     ("math", include_str!("library/math.py")),
@@ -144,6 +149,8 @@ struct Loader<'a> {
     originals: HashMap<String, (usize, Stmt)>,
     copies: &'a Copies,
     wanted: Vec<String>,
+    /// What dataclasses, enums and abstract classes derive from.
+    registry: Registry,
 }
 
 /// Parses a program and everything it imports, and joins it all.
@@ -157,6 +164,7 @@ pub fn load(sources: &mut Sources, copies: &Copies) -> Result<Module> {
         builtins: HashSet::new(),
         inner: Vec::new(),
         originals: HashMap::new(),
+        registry: Registry::default(),
         copies,
         wanted: Vec::new(),
     };
@@ -286,6 +294,10 @@ impl Loader<'_> {
                 self.units[unit].imports.insert(name, binding);
             }
         }
+        let mut registry = std::mem::take(&mut self.registry);
+        let made = made_classes::expand(&mut body, &mut registry, &|name| self.full_name(unit, name));
+        self.registry = registry;
+        made?;
         patterns::collect(&body, &mut self.units[unit].texts);
         self.units[unit].body = body;
         if library {
@@ -323,6 +335,21 @@ impl Loader<'_> {
             // Dots separate the names of classes and methods.
             module => format!("{name}{MODULE_MARK}{}", module.replace('.', "/")),
         }
+    }
+
+    /// The full name of what a name with dots means at the top level of a module.
+    fn full_name(&self, unit: usize, name: &str) -> Option<String> {
+        let (first, rest) = name.split_once('.').map_or((name, None), |(first, rest)| (first, Some(rest)));
+        let full = if self.is_global(unit, first) {
+            self.mangled(unit, first)
+        } else {
+            match self.units[unit].imports.get(first) {
+                Some(Binding::Name(full)) => full.clone(),
+                Some(Binding::Module(other)) => return self.full_name(*other, rest?),
+                _ => return None,
+            }
+        };
+        Some(rest.map_or(full.clone(), |rest| format!("{full}.{rest}")))
     }
 
     /// The module with a full name, which is loaded if necessary.
@@ -661,8 +688,11 @@ impl<'l, 'a> Resolver<'l, 'a> {
             Some(Binding::Name(new)) => {
                 *name = new;
                 named_tuples::check(name, pos)?;
+                made_classes::check(name, pos)?;
                 self.choose_copy(name, pos);
             }
+            // The loader has put the full name there.
+            None if name.contains(MODULE_MARK) => self.choose_copy(name, pos),
             Some(_) => return err(pos, format!("'{name}' is a module, which can only be used as in '{name}.something'")),
             None => {}
         }
@@ -713,6 +743,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             Some(Binding::Module(unit)) => match self.loader.member(unit, name, pos)? {
                 Binding::Name(mut name) => {
                     named_tuples::check(&name, pos)?;
+                    made_classes::check(&name, pos)?;
                     self.choose_copy(&mut name, pos);
                     Ok(Some(name))
                 }
@@ -1290,6 +1321,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
                     _ => {}
                 }
                 keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
+                if made_classes::is_method(function, args) {
+                    expr.kind = made_classes::method_call(function, std::mem::take(args), std::mem::take(keywords));
+                }
             }
             ExprKind::MethodCall { object, method, args, keywords } => {
                 let mut member = self.member(object, method, pos)?;
@@ -1299,6 +1333,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 self.exprs(args)?;
                 keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
                 match member {
+                    Some(function) if made_classes::is_method(&function, args) => {
+                        expr.kind = made_classes::method_call(&function, std::mem::take(args), std::mem::take(keywords));
+                    }
                     Some(function) => {
                         let (args, keywords) = (std::mem::take(args), std::mem::take(keywords));
                         expr.kind = ExprKind::Call { function, args, keywords };

@@ -1,0 +1,19 @@
+Tree(value=1, left=Tree(value=2, left=None, right=None, level=<Level.LOW: 1>), right=Tree(value=3, left=None, right=None, level=<Level.HIGH: 2>), level=<Level.LOW: 1>)
+[Shop.Item(n=1, kind='x'), <Kind.B: 'b'>, <Kind.A: 'a'>] ['A', 'B']
+(local.<locals>.P(x=1, y=2.5), True, [<E.ONE: 1>, <E.TWO: 2>], <E.TWO: 2>)
+Emp() True
+False NoEq(a=2)
+KW(a=1, b=3, c='z') KW(a=2, b=5, c='q')
+IV(a=3, r=6) IV(a=3, r=15)
+False 2 0 1 True
+{<Level.LOW: 1>: 3, <Level.HIGH: 2>: 0} [<Level.HIGH: 2>, <Level.LOW: 1>] [<Level.HIGH: 2>, <Level.LOW: 1>] 1 {<Level.LOW: 1>: 'a', <Level.HIGH: 2>: 'b'}
+0 1
+1 2
+Level
+1 Box(items=[]) True
+3 1
+cannot assign to field 'x'
+cannot assign to field 'new'
+cannot assign to field 'x'
+Q(x=1, y=0) False True True {P(x=1, y=0)}
+[<L.A: 1>, <L.B: 2>] True False True False

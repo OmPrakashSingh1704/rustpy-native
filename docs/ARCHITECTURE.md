@@ -98,6 +98,15 @@ A named tuple becomes an ordinary class right after parsing, see `src/named_tupl
 method `@tuple` returns the fields as a tuple, and the type checker calls it (`tuple_in`) where
 Python treats a named tuple as a tuple: for unpacking, slices, `+` and so on.
 
+Dataclasses, enums, abstract classes and `total_ordering` are completed in the same way, see
+`src/made_classes`. This happens after the imports of a file are loaded, because a base class
+can be in another file; `Registry` keeps what later classes need to know. The added methods have
+the position of the class, which is how the type checker tells them from others. It knows a few
+of them by name: `Color(1)` calls `_enum_find`, and a loop over `Color` gets `_enum_members`.
+An assignment to an attribute of a frozen object becomes a call that raises the error.
+Objects of an `IntEnum` or `StrEnum` are equal to their values also in containers and as keys;
+for that, the runtime knows which attribute has the value (`resolve_value`).
+
 The engine for regular expressions is `src/runtime/regex.rs`. It parses a pattern into a tree,
 makes a list of instructions from it, and runs these with a stack of what it can still try.
 If a match takes many steps, it starts to remember where it has failed (`Seen`), because it would

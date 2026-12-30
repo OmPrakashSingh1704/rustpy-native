@@ -658,6 +658,10 @@ impl<'a> Lowering<'a> {
                 let kind = self.int(kind(ty) | items);
                 self.runtime_void(&rt::CLASS_FIELD, vec![id, kind]);
             }
+            if let (Some(_), Some(field)) = (info.value, info.fields.iter().position(|(name, _)| name == "value")) {
+                let field = self.int(field as i64);
+                self.runtime_void(&rt::CLASS_VALUE, vec![id, field]);
+            }
             if info.name == FILE || info.name == BINARY_FILE {
                 let handle = info.fields.iter().position(|(name, _)| name == "_handle");
                 let handle = self.int(handle.map_or(-1, |place| place as i64));

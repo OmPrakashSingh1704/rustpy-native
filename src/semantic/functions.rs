@@ -339,7 +339,11 @@ impl<'a> Analyzer<'a> {
         let (name, lookup) = (&class.0.name, data.lookup.clone());
         let imported = with_module(name).contains(MODULE_MARK);
         let module = if data.pos.line == 0 || imported { "" } else { "__main__." };
-        let id = self.callable(CallableKey::Class(lookup), classes::last_part(name), format!("class '{module}{}'", qualified(name)));
+        let description = match self.is_enum(class) {
+            true => format!("enum '{}'", classes::last_part(name)),
+            false => format!("class '{module}{}'", qualified(name)),
+        };
+        let id = self.callable(CallableKey::Class(lookup), classes::last_part(name), description);
         Ok(self.value(id, captures, pos))
     }
 

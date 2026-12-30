@@ -1,0 +1,9 @@
+cannot assign to field 'xs'
+A(xs=[1, 2, 3], d={}) True
+unhashable type: 'list'
+unhashable type: 'list'
+a-b a a-b axb
+ [[]]
+
+calc
+8 8 C(a=4)
