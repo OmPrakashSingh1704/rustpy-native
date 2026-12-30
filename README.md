@@ -7,16 +7,16 @@
 
 # rustpy-native
 
-[![CI](https://github.com/OmPrakashSingh1704/rustpy-native/actions/workflows/ci.yml/badge.svg)](https://github.com/OmPrakashSingh1704/rustpy-native/actions/workflows/ci.yml)
+[![CI](https://github.com/rustpy-native/rustpy-native/actions/workflows/ci.yml/badge.svg)](https://github.com/rustpy-native/rustpy-native/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
 An ahead-of-time compiler, written in Rust, from a subset of Python to native
 executables. The executables need neither Python nor Rust to run.
 
-**[Try the demo](https://omprakashsingh1704.github.io/rustpy-native/)**: type Python, run it, compare its speed with
+**[Try the demo](https://rustpy-native.github.io/rustpy-native/)**: type Python, run it, compare its speed with
 CPython, and see every stage of the compiler, down to machine code. All of it happens in your browser, where programs can do
 everything but use files. For the real thing without installing anything,
-[open a Codespace](https://codespaces.new/OmPrakashSingh1704/rustpy-native).
+[open a Codespace](https://codespaces.new/rustpy-native/rustpy-native).
 
 ```python
 # examples/primes.py
@@ -52,7 +52,7 @@ different types, as in `[1, "a", 2.5]`; only such values carry their type along 
 program runs, which makes them slower. What the compiler accepts behaves as in CPython, which the tests
 check. What it does not support is an error that points at the source, not a
 different result; the few differences are listed in the
-[issues labelled "limitation"](https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation).
+[issues labelled "limitation"](https://github.com/rustpy-native/rustpy-native/issues?q=is%3Aissue+label%3Alimitation).
 
 > [!NOTE]
 > This is a young project. It compiles programs that use plain Python and small parts
@@ -84,7 +84,7 @@ You need [Rust](https://rustup.rs), also to *use* the compiler: `rustc` links th
 programs.
 
 ```
-cargo install --git https://github.com/OmPrakashSingh1704/rustpy-native rustpy-native
+cargo install --git https://github.com/rustpy-native/rustpy-native rustpy-native
 ```
 
 On Windows, install the Visual Studio C++ Build Tools as well, or use the toolchain
@@ -221,7 +221,7 @@ with FastAPI.
 ## Documentation
 
 - [How the compiler works](docs/ARCHITECTURE.md)
-- [What is missing or different](https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation), by topic
+- [What is missing or different](https://github.com/rustpy-native/rustpy-native/issues?q=is%3Aissue+label%3Alimitation), by topic
 - [How to contribute](CONTRIBUTING.md)
 - [Changes](CHANGELOG.md)
 

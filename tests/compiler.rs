@@ -223,6 +223,7 @@ programs!(
     several_bases,
     slice_objects,
     slice_targets,
+    sort_kinds,
     strings,
     text,
     text_format,

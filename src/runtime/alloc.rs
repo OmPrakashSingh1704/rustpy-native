@@ -47,8 +47,10 @@ mod small_blocks {
         })
     }
 
+    // Inlined, these change how the code around them is optimized: replacing
+    // characters became up to five times as slow, which costs more than the calls.
     unsafe impl GlobalAlloc for Blocks {
-        #[inline]
+        #[inline(never)]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             let Some(class) = class(&layout) else { return System.alloc(layout) };
             FREE.with(|free| {
@@ -61,7 +63,7 @@ mod small_blocks {
             })
         }
 
-        #[inline]
+        #[inline(never)]
         unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
             let Some(class) = class(&layout) else { return System.dealloc(block, layout) };
             FREE.with(|free| {
@@ -81,6 +83,7 @@ mod small_blocks {
             block
         }
 
+        #[inline(never)]
         unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
             let wanted = Layout::from_size_align_unchecked(size, layout.align());
             match (class(&layout), class(&wanted)) {

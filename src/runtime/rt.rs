@@ -1954,8 +1954,37 @@ pub unsafe extern "C" fn py_list_sort(list: *mut PyList, reverse: u8, line: i64)
     guard(|| sort_list(list, reverse, line))
 }
 
+/// Sorts items whose keys are numbers, or texts without None. Returns false for other
+/// kinds. The order is as in `order_values`, but nothing has to look at each kind.
+unsafe fn sort_plain<T>(kind: i64, items: &mut [T], reverse: bool, key: impl Fn(&T) -> u64) -> bool {
+    // Equal items keep their order, also in reverse.
+    fn sort<T>(items: &mut [T], reverse: bool, order: impl Fn(&T, &T) -> Ordering) {
+        if reverse {
+            items.sort_by(|a, b| order(b, a));
+        } else {
+            items.sort_by(order);
+        }
+    }
+    match kind & 255 {
+        KIND_INT => sort(items, reverse, |a, b| (key(a) as i64).cmp(&(key(b) as i64))),
+        KIND_BIG => sort(items, reverse, |a, b| order_bigs(key(a), key(b))),
+        KIND_FLOAT => sort(items, reverse, |a, b| {
+            let (a, b) = (f64::from_bits(key(a)), f64::from_bits(key(b)));
+            a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
+        }),
+        KIND_STR if items.iter().all(|item| key(item) != 0) => {
+            sort(items, reverse, |a, b| raw(key(a) as *const PyStr).cmp(raw(key(b) as *const PyStr)))
+        }
+        _ => return false,
+    }
+    true
+}
+
 unsafe fn sort_list(list: *mut PyList, reverse: u8, line: i64) {
     let kind = (*list).kind;
+    if (kind & 255 != KIND_INT || reverse != 0) && edit(list, |items| sort_plain(kind, items, reverse != 0, |item| *item)) {
+        return;
+    }
     if items(list).iter().any(|item| holds_objects(kind, *item)) {
         return sort_objects(list, reverse != 0, line);
     }
@@ -2046,6 +2075,12 @@ unsafe fn sort_objects(list: *mut PyList, reverse: bool, line: i64) {
 /// methods of the program that contradict themselves.
 unsafe fn sorted_indexes(keys: *const PyList, reverse: bool, line: i64) -> Vec<usize> {
     let kind = (*keys).kind;
+    if matches!(kind & 255, KIND_INT | KIND_BIG | KIND_FLOAT | KIND_STR) {
+        let mut pairs: Vec<(u64, usize)> = items(keys).iter().copied().zip(0..).collect();
+        if sort_plain(kind, &mut pairs, reverse, |pair| pair.0) {
+            return pairs.into_iter().map(|pair| pair.1).collect();
+        }
+    }
     let keys = items(keys).to_vec();
     let mut from: Vec<usize> = (0..keys.len()).collect();
     if !keys.iter().any(|key| holds_objects(kind, *key)) {
@@ -2438,6 +2473,15 @@ pub unsafe extern "C" fn py_list_to_tuple(list: *const PyList) -> *mut PyTuple {
     let values = items(list);
     retain_values((*list).kind, values);
     tuple_of((*list).kind, values)
+}
+
+/// `tuple(list[lower:upper])`
+#[no_mangle]
+pub unsafe extern "C" fn py_list_slice_to_tuple(list: *const PyList, lower: i64, upper: i64) -> *mut PyTuple {
+    let items = items(list);
+    let part = &items[slice_bounds(lower, upper, items.len())];
+    retain_values((*list).kind, part);
+    tuple_of((*list).kind, part)
 }
 
 /// Makes a tuple of parts of others. All its items get the same kind.

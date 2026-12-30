@@ -598,10 +598,16 @@ impl<'a, 'b> Translator<'a, 'b> {
         let short = self.builder.create_block();
         self.builder.ins().brif(usual, short, &[], long, &[]);
         self.builder.switch_to_block(short);
-        let count = self.builder.ins().iadd_imm_s(count, change);
-        self.builder.ins().store(MemFlagsData::trusted(), count, object, 0);
+        let changed = self.builder.ins().iadd_imm_s(count, change);
+        self.builder.ins().store(MemFlagsData::trusted(), changed, object, 0);
         self.builder.ins().jump(next, &[]);
         self.builder.switch_to_block(long);
+        // Common for immortal texts, such as single characters.
+        let is_immortal = self.builder.ins().icmp_imm_s(IntCC::Equal, count, -1);
+        let call = self.builder.create_block();
+        self.builder.set_cold_block(call);
+        self.builder.ins().brif(is_immortal, next, &[], call, &[]);
+        self.builder.switch_to_block(call);
         self.call_runtime(function, args)?;
         self.builder.ins().jump(next, &[]);
         self.builder.switch_to_block(next);
