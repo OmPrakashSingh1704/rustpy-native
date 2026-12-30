@@ -570,3 +570,8 @@ class Counter(_Dict):
         if not self._data:
             return "Counter()"
         return "Counter({" + ", ".join([f"{key!r}: {count!r}" for key, count in self.most_common()]) + "})"
+
+
+def namedtuple(*args):
+    # The loader replaces its calls, see src/named_tuples.rs, and reports others.
+    raise TypeError("namedtuple() needs the names of the fields at compile time")

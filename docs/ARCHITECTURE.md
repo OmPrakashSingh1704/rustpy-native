@@ -94,6 +94,23 @@ in `collections` gets its own copy of the class. If objects of two copies meet, 
 one variable, the program is loaded and typed again with one copy for both places. See
 `src/copies.rs`.
 
+A named tuple becomes an ordinary class right after parsing, see `src/named_tuples.rs`. Its
+method `@tuple` returns the fields as a tuple, and the type checker calls it (`tuple_in`) where
+Python treats a named tuple as a tuple: for unpacking, slices, `+` and so on.
+
+The engine for regular expressions is `src/runtime/regex.rs`. It parses a pattern into a tree,
+makes a list of instructions from it, and runs these with a stack of what it can still try.
+If a match takes many steps, it starts to remember where it has failed (`Seen`), because it would
+fail there again; so matching does not take exponential time. A place includes the groups
+that the pattern refers to. `src/runtime/patterns.rs` and `src/library/re.py` make the module `re`
+from it. What `findall` and `split` return depends on the groups of the pattern, but types must
+be known at compile time. So `src/patterns.rs` uses the same parser to look at patterns that are
+constants, and picks a variant such as `_findall_tuples`. At run time, that checks the pattern again.
+
+Two rare things differ from CPython: a condition such as `(?(1)...)` inside group 1 is an error,
+because its result in CPython depends on what was tried before, and `match` with an `endpos`
+before `pos` always finds nothing.
+
 `src/library/_builtins.py` has functions for uses of builtins and operators that are easier
 to write in Python: `sum(items, start)`, `x in range(...)` and `a ** -b`. `replace_builtin`
 in `src/modules.rs` puts calls of them into the program. It also has the class `slice`, which

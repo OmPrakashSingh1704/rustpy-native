@@ -165,6 +165,7 @@ pub(super) fn with_builtin_classes(module: &ast::Module) -> Option<ast::Module> 
         kind: ast::StmtKind::ClassDef(ast::ClassDef {
             name: name(class),
             bases: base.iter().map(|base| (name(base), Pos::default())).collect(),
+            made_base: None,
             body: Vec::new(),
             decorators: Vec::new(),
         }),

@@ -147,6 +147,10 @@ number that needs more than 63 bits switches to a larger form by itself.
 - modules: `import` of your own files and packages, and parts of `math`, `cmath`, `random`,
   `sys`, `time`, `os` and `os.path`; `deque`, `Counter`, `defaultdict` and `OrderedDict` from
   `collections`; most of `itertools`; `datetime` with fixed time zones
+- `namedtuple` and `typing.NamedTuple` at the top level of a file, with the names of the fields written out
+- regular expressions: most of `re`, except for patterns of bytes, `\N{...}`, `Pattern.groupindex`
+  and `Match.regs`. If a pattern has several groups, `findall` needs one that is a constant.
+  Patterns that keep CPython busy for years end soon
 - text and binary files: `open`, `with`, `for line in f`, `read`, `readline`, `write`, `seek` and others
 - `print` (with `sep`, `end`, `file`, `flush`), `int`, `float`, `str`, `bool`, `abs`, `len`, `list`,
   `sorted`, `sum`, `min`, `max`, `any`, `all`, `round`, `divmod`, `pow`, `ord`, `chr`,

@@ -289,6 +289,9 @@ impl Parser<'_> {
             if matches!(self.kind(), TokenKind::Newline | TokenKind::Semicolon) {
                 // Only says something about the type, which is worked out anyway.
                 assignable(&target)?;
+                if let (ExprKind::Name(name), false, false) = (&target.kind, self.in_function, self.classes.is_empty()) {
+                    return Ok(StmtKind::Declare { name: name.clone(), annotation });
+                }
                 return Ok(StmtKind::Pass);
             }
             if !self.at(&TokenKind::Equal) {
@@ -580,11 +583,20 @@ impl Parser<'_> {
         self.advance();
         let name = self.identifier()?;
         let mut bases: Vec<(String, Pos)> = Vec::new();
+        let mut made_base = None;
         if self.eat(&TokenKind::LeftParen) {
             while !self.at(&TokenKind::RightParen) {
                 let base = self.expression()?;
                 if self.at(&TokenKind::Equal) {
                     return err(base.pos, "options of classes, such as a metaclass, are not supported yet");
+                }
+                if matches!(base.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) && made_base.is_none() {
+                    bases.push((String::new(), base.pos));
+                    made_base = Some(base);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                    continue;
                 }
                 let Some(name) = base.dotted() else { return err(base.pos, "expected the name of a base class") };
                 if bases.iter().any(|(other, _)| *other == name) {
@@ -608,7 +620,7 @@ impl Parser<'_> {
         let body = self.block();
         self.classes.pop();
         (self.in_function, self.blocks, self.loops, self.can_yield, self.in_async) = outer;
-        Ok(StmtKind::ClassDef(ClassDef { name, bases, body: body?, decorators }))
+        Ok(StmtKind::ClassDef(ClassDef { name, bases, made_base, body: body?, decorators }))
     }
 
     /// Parses decorators and the function or class after them.

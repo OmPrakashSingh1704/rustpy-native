@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("system.rs"));
 
 #[derive(Debug, PartialEq)]
 pub struct RuntimeFn {
@@ -422,6 +422,7 @@ pub enum Kind {
     Big,
     Texts,
     Floats,
+    Ints,
 }
 
 impl Kind {
@@ -436,6 +437,7 @@ impl Kind {
             Kind::Big => Type::Big,
             Kind::Texts => Type::Str.list(),
             Kind::Floats => Type::Float.list(),
+            Kind::Ints => Type::Int.list(),
         }
     }
 }
@@ -553,4 +555,24 @@ natives! {
     "os_folder"() -> Text;
     "os_has_variable"(Text) -> Truth;
     "os_variable"(Text) -> Text;
+    // Patterns and templates are numbers. -1 stands for an error.
+    "re_compile"(Text, Int) -> Int;
+    "re_template"(Int, Text) -> Int;
+    "re_error"() -> Text;
+    "re_error_place"() -> Int;
+    "re_flags"(Int) -> Int;
+    "re_groups"(Int) -> Int;
+    // The number of a group or -1, and the other way round.
+    "re_group"(Int, Text) -> Int;
+    "re_name"(Int, Int) -> Text;
+    // (pattern, text, start, end, whether only at the start: 1, or up to the end: 2)
+    "re_find"(Int, Text, Int, Int, Int) -> Ints;
+    // (pattern, text, start, end, most matches or 0)
+    "re_find_all"(Int, Text, Int, Int, Int) -> Ints;
+    "re_texts"(Int, Text, Int, Int) -> Texts;
+    // (pattern, template, text, most matches or 0)
+    "re_replace"(Int, Int, Text, Int) -> Text;
+    "re_replaced"() -> Int;
+    "re_expand"(Int, Text, Ints) -> Text;
+    "re_escape"(Text) -> Text;
 }

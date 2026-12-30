@@ -14,6 +14,7 @@
 //! That is also what `cls` is in a class method.
 
 use crate::copies;
+use crate::named_tuples::{UNHASHABLE, UNORDERED};
 use super::*;
 use std::collections::BTreeSet;
 
@@ -555,6 +556,7 @@ pub(super) fn collect<'a>(
             is_hashable: hashing(id).map_or(true, |(_, hashable)| hashable),
             can_hash: (0..raw.len()).any(|c| raw[c].order.contains(&id) && hashing(c).map_or(true, |(_, hashable)| hashable)),
             is_ordered: any("__lt__") || any("__gt__"),
+            is_named_tuple: class.order.iter().any(|c| raw[*c].methods.contains_key(TUPLE)),
             is_exception: class.order.iter().any(|c| {
                 raw[*c].pos.line == 0 && raw[*c].def.name.trim_start_matches('@') == "BaseException"
             }),
@@ -1352,6 +1354,15 @@ impl<'a> Analyzer<'a> {
             ty => return err(pos, format!("{ty} has no attribute '{name}'")),
         };
         let (object, class) = self.narrow(object, class, name)?;
+        if class.0.is_named_tuple && self.tuple_fields(class).iter().any(|field| field == name) {
+            let owner = self.find_member(class, TUPLE).expect("checked").1.key.replace(TUPLE, "__init__");
+            if self.instances[cx.instance].name != owner {
+                return err(pos, format!("can't set attribute '{name}' of a named tuple; '_replace({name}=...)' returns a changed one"));
+            }
+        }
+        if class.0.is_named_tuple && class.field(name).is_none() {
+            return err(pos, format!("'{}' has no attribute '{name}', and a named tuple cannot get new ones", class.0.name));
+        }
         let Some(field) = class.field(name) else {
             let library = self.classes[class.0.id].pos.in_library() || self.classes[class.0.id].pos.line == 0;
             if library || self.has_method(class, name) {
@@ -1865,6 +1876,38 @@ impl<'a> Analyzer<'a> {
         Ok(Expr { kind: ExprKind::New { class: class.0.id, init, args: given.values, positional, captures }, ty, pos })
     }
 
+    /// Whether a class says what an operator does with its objects.
+    pub(super) fn has_operator(&self, ty: Type, op: BinaryOp) -> bool {
+        let name = operator_name(op);
+        matches!(ty, Type::Class(class) if self.has_method(class, &format!("__{name}__")) || self.has_method(class, &format!("__r{name}__")))
+    }
+
+    /// The names of the fields of a named tuple.
+    pub(super) fn tuple_fields(&self, class: Class) -> Vec<String> {
+        let Some((_, member)) = self.find_member(class, TUPLE) else { return Vec::new() };
+        let Some(ast::StmtKind::Return(Some(value))) = self.functions[&member.key].def.body.first().map(|stmt| &stmt.kind) else {
+            return Vec::new();
+        };
+        let ast::ExprKind::Tuple(items) = &value.kind else { return Vec::new() };
+        let name = |item: &ast::Expr| if let ast::ExprKind::Attribute { name, .. } = &item.kind { Some(name.clone()) } else { None };
+        items.iter().filter_map(name).collect()
+    }
+
+    /// The method that the runtime calls instead of `__hash__` or a comparison of
+    /// a named tuple, if its fields cannot do that. It raises the error.
+    fn failing_hook(&self, class: Class, name: &str) -> Option<&'static str> {
+        if !class.0.is_named_tuple || self.find_method(class, name) != self.find_method(class, TUPLE) {
+            return None;
+        }
+        let ty = |name: String| class.field(&name).map_or(Type::Unknown, |field| self.fields[field.id].ty);
+        let mut types = self.tuple_fields(class).into_iter().map(ty);
+        match name {
+            "__hash__" => (!types.all(|ty| ty.is_hashable())).then_some(UNHASHABLE),
+            "__lt__" | "__le__" | "__gt__" | "__ge__" => (!types.all(|ty| ty == Type::None || ty.is_ordered())).then_some(UNORDERED),
+            _ => None,
+        }
+    }
+
     /// Types an arithmetic operator of which one operand is an object.
     pub(super) fn operator(&mut self, cx: &Context, left: Expr, op: BinaryOp, right: Expr, pos: Pos) -> Result<Expr> {
         if self.uses_not_implemented {
@@ -2326,11 +2369,14 @@ impl<'a> Analyzer<'a> {
                 continue;
             }
             let name = &name[..];
+            if name == "tuple" {
+                classes.extend(self.classes.iter().filter(|class| class.info.0.is_named_tuple).map(|class| class.info.0.id));
+            }
             if copies::is_copied(name) || name == "dict" {
                 let original = if name == "dict" { copies::DICT } else { name };
                 let copy = |class: &&ClassData| class.info.ancestors().any(|class| copies::original(&class.0.name) == Some(original));
                 classes.extend(self.classes.iter().filter(copy).map(|class| class.info.0.id));
-                if name != "dict" {
+                if name != "dict" && name != "tuple" {
                     continue;
                 }
             }
@@ -2373,7 +2419,10 @@ impl<'a> Analyzer<'a> {
                 if *name == "__hash__" && !self.classes[id].info.0.is_hashable {
                     continue;
                 }
-                let key = member.key;
+                let key = match self.failing_hook(self.classes[id].info, name) {
+                    Some(failing) => self.find_member(self.classes[id].info, failing).expect("it is generated too").1.key,
+                    None => member.key,
+                };
                 let pos = self.functions[&key].pos;
                 let is_comparison = matches!(*name, "__eq__" | "__lt__" | "__le__" | "__gt__" | "__ge__");
                 let mut types = vec![Type::Class(owner)];
@@ -2421,6 +2470,10 @@ impl<'a> Analyzer<'a> {
                 continue;
             }
             let family = self.family(class.info);
+            if class.methods.contains_key(TUPLE) {
+                // Nobody wrote its methods.
+                continue;
+            }
             let own = |(key, source): &(&String, &Source)| source.class == Some(class.info.0.id) && !key.contains('@');
             let mut methods: Vec<(&String, &Source)> = self.functions.iter().filter(own).collect();
             methods.sort_by_key(|(_, source)| (source.pos.line, source.pos.col));

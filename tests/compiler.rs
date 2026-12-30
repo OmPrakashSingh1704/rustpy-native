@@ -158,6 +158,7 @@ programs!(
     mixed_shapes,
     mixed_trees,
     mixed_types,
+    named_tuples,
     nested_classes,
     not_implemented,
     not_implemented_operators,
@@ -171,6 +172,9 @@ programs!(
     primes,
     property_targets,
     random_module,
+    regex,
+    regex_patterns,
+    regex_templates,
     set_arguments,
     set_objects,
     sets,
@@ -742,6 +746,67 @@ fn collection_errors() {
     assert_eq!(error(&format!("{import}print(deque([1]) < [2])\n")), "2:20 cannot compare deque with list[int]");
     assert_eq!(error(&format!("{import}d = deque([1, 2])\nprint(d[0:1])\n")), "3:8 cannot slice deque");
     assert_eq!(error("from collections import foo\n"), "1:25 'collections.foo' is not supported yet, or does not exist");
+}
+
+#[test]
+fn named_tuple_errors() {
+    let import = "from collections import namedtuple\nP = namedtuple('P', 'x y')\n";
+    let message = |rest: &str| error(&format!("{import}{rest}\n"));
+    assert_eq!(message("p = P(1, 2)\np.x = 3"), "4:1 can't set attribute 'x' of a named tuple; '_replace(x=...)' returns a changed one");
+    assert_eq!(message("p = P(1, 2)\np.z = 3"), "4:1 'P' has no attribute 'z', and a named tuple cannot get new ones");
+    assert_eq!(message("print(P(1, 2) < 5)"), "3:17 cannot compare tuple[int, int] with int");
+    for wrong in ["Q = namedtuple('Q', 'a a')", "Q = namedtuple('Q', 'a def')", "Q = namedtuple('Q', '_a')", "Q = namedtuple('Q', input())",
+        "def f():\n    Q = namedtuple('Q', 'a')\n    return Q(1)\nprint(f())", "print(namedtuple('Q', 'a')(1))", "print(P(1))", "print(P(1, 2).z)"] {
+        assert!(!message(wrong).is_empty());
+    }
+}
+
+/// CPython would need years for these.
+#[test]
+fn patterns_that_try_everything() {
+    let source = r#"import re
+print(re.match(r"(a+)+$", "a" * 5000 + "b"), re.search(r"(x+x+)+y", "x" * 200), re.match(r"(a|a)*b", "a" * 5000))
+print(re.match(r"(a?){40}a{40}", "a" * 40).span(), re.match(r"^(\w+\s?)*$", "word " * 1000 + "!"))
+print(re.match(r"(a*)*\1b", "a" * 60), re.fullmatch(r"(?:a|b|ab)*c", "ab" * 5000), re.match(r"((a|b)*?)*c", "ab" * 500))
+print(re.match(r"(?:(a)|b)*", "ab" * 200000).span(), len(re.findall("(?:a|b)*?c", "ab" * 50 + "c")))
+"#;
+    let expected = "None None None\n(0, 40) None\nNone None None\n(0, 400000) 1\n";
+    assert_eq!(run(source, true), (expected.into(), String::new(), 0));
+}
+
+/// The compiler does not know the number of groups in these.
+#[test]
+fn patterns_that_are_not_constant() {
+    let source = r#"import re
+def attempt(pattern, text):
+    try:
+        print(re.findall(pattern, text))
+    except NotImplementedError as e:
+        print(e)
+    try:
+        print(re.split(pattern, text))
+    except NotImplementedError as e:
+        print(e)
+for pattern in ["a", "(a)", "(a)(b)", "(a)|b"]:
+    attempt(pattern, "ab")
+def known(change):
+    pattern = "(a)(b)"
+    if change:
+        pattern = "c"
+    try:
+        print(re.findall(pattern, "abc"))
+    except NotImplementedError as e:
+        print(e)
+known(False)
+known(True)
+"#;
+    let constant = "is only supported if the pattern is a constant";
+    let expected = format!(
+        "['a']\n['', 'b']\n['a']\n['', 'a', 'b']\nfindall() with more than one group {constant}\n['', 'a', 'b', '']\n['a', '']\n\
+         split() with a group that is not in each match {constant}\n[('a', 'b')]\n\
+         findall() is only supported if the number of groups does not change\n"
+    );
+    assert_eq!(run(source, true), (expected, String::new(), 0));
 }
 
 /// What `emit clif` and `emit asm` print, and the demo page shows.

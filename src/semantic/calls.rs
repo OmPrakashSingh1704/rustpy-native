@@ -206,7 +206,8 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 let is_range = self.is_builtin_call(value, "range");
-                let mut first = if is_range { self.sequence(cx, value)? } else { self.expr(cx, value)? };
+                let first = if is_range { self.sequence(cx, value)? } else { self.expr(cx, value)? };
+                let mut first = self.tuple_in(cx, first)?;
                 if !matches!(first.ty, Type::Tuple(_) | Type::Row(_) | Type::List(_) | Type::Unknown | Type::Optional(_)) && !first.ty.is_mixed() && !first.ty.is_numeric() && first.ty != Type::None {
                     first = self.sequence(cx, value)?;
                 }
