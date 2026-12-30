@@ -5,7 +5,7 @@ source -> lexer -> parser -> modules -> semantic -> ir -> codegen (Cranelift) ->
 ```
 
 `rustpy emit` prints what the stages make of a program, and the
-[demo](https://omprakashsingh1704.github.io/rustpy-native/) shows the same in a browser.
+[demo](https://rustpy-native.github.io/rustpy-native/) shows the same in a browser.
 
 | Stage | Where | What it does |
 | --- | --- | --- |

@@ -2,7 +2,7 @@
 
 Reports of programs that behave differently from CPython are as welcome as code. For
 something larger, open an issue first, so that nobody does the work twice. The
-[issues labelled "limitation"](https://github.com/OmPrakashSingh1704/rustpy-native/issues?q=is%3Aissue+label%3Alimitation) list what is missing.
+[issues labelled "limitation"](https://github.com/rustpy-native/rustpy-native/issues?q=is%3Aissue+label%3Alimitation) list what is missing.
 
 ## Reporting a problem
 

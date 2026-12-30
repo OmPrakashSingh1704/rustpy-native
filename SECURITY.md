@@ -3,7 +3,7 @@
 ## Reporting a problem
 
 Please do not open a public issue. Use
-[Report a vulnerability](https://github.com/OmPrakashSingh1704/rustpy-native/security/advisories/new)
+[Report a vulnerability](https://github.com/rustpy-native/rustpy-native/security/advisories/new)
 instead, which only the maintainers can read. Give a short program that shows the problem, your
 system, and the commit.
 
