@@ -1,0 +1,80 @@
+'one\n' True
+loop two
+three four end None
+stopped
+b'one\n' b'two\n' b'thr' b'ee\nfour\n'
+'one\n' ['t', 't', 'f']
+one
+ 4 4 4 4 ''
+6 8 6
+'one\nmo'
+6 2 3 None 5
+b'o' 8 b'nxyz\x00\x00\x00'
+cut unsupported: UnsupportedOperation('truncate') ('truncate',) True True None
+cut unsupported: UnsupportedOperation('truncate') ('truncate',) True True None
+cut failed: OSError [Errno 22] Invalid argument
+<_io.BufferedWriter name='rustpy_test_objects.txt'> True wb True False
+True True text é bytes text
+b'text \xc3\xa9 bytes text'
+True
+write failed: ValueError I/O operation on closed file.
+write failed: ValueError underlying buffer has been detached
+detach failed: ValueError underlying buffer has been detached
+closed failed: ValueError underlying buffer has been detached
+<_io.BufferedWriter name='rustpy_test_objects.txt'> False 5
+before after
+read unsupported: UnsupportedOperation('not readable') ('not readable',) True True None
+readline unsupported: UnsupportedOperation('not readable') ('not readable',) True True None
+next unsupported: UnsupportedOperation('not readable') ('not readable',) True True None
+list unsupported: UnsupportedOperation('not readable') ('not readable',) True True None
+seek unsupported: UnsupportedOperation("can't do nonzero cur-relative seeks") ("can't do nonzero cur-relative seeks",) True True None
+seek unsupported: UnsupportedOperation("can't do nonzero end-relative seeks") ("can't do nonzero end-relative seeks",) True True None
+seek failed: ValueError negative seek position -1
+seek failed: ValueError invalid whence (7, should be 0, 1 or 2)
+False True True
+closed failed: ValueError I/O operation on closed file.
+closed failed: ValueError I/O operation on closed file.
+closed failed: ValueError I/O operation on closed file
+write unsupported: UnsupportedOperation('not writable') ('not writable',) True True None
+print unsupported: UnsupportedOperation('not writable') ('not writable',) True True None
+seek unsupported: UnsupportedOperation("can't do nonzero cur-relative seeks") ("can't do nonzero cur-relative seeks",) True True None
+seek unsupported: UnsupportedOperation("can't do nonzero end-relative seeks") ("can't do nonzero end-relative seeks",) True True None
+seek failed: ValueError negative seek position -1
+seek failed: ValueError invalid whence (7, should be 0, 1 or 2)
+True False True
+closed failed: ValueError I/O operation on closed file.
+closed failed: ValueError I/O operation on closed file.
+closed failed: ValueError I/O operation on closed file
+write unsupported: UnsupportedOperation('write') ('write',) True True None
+seek failed: OSError [Errno 22] Invalid argument
+seek failed: ValueError whence value 7 unsupported
+closed failed: ValueError read of closed file
+closed failed: ValueError readline of closed file
+closed failed: ValueError seek of closed file
+closed failed: ValueError I/O operation on closed file
+read unsupported: UnsupportedOperation('read') ('read',) True True None
+read unsupported: UnsupportedOperation('read') ('read',) True True None
+closed failed: ValueError write to closed file
+stdout unsupported: UnsupportedOperation('not readable') ('not readable',) True True None
+str True False True
+['1', '22']
+bytes True True False
+['1', '22']
+2 aé 2 b'\x00\xff'
+r True False x
+ ['y\n'] False
+x
+ 2 ['y\n']
+rb True False b'x\n' [b'y\n'] False
+b'x\n' 2 [b'y\n']
+<_io.BufferedReader name='rustpy_test_objects.txt'>
+rb+ True True b'x\n' [b'y\n'] False
+b'x\n' 2 [b'y\n']
+<_io.BufferedRandom name='rustpy_test_objects.txt'>
+3
+read unsupported: UnsupportedOperation('read') ('read',) True True None
+b'x\ny\nend'
+b'x\ny\nend'
+b'x' x
+to both 7
+to both 7

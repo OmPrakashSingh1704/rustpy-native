@@ -1,0 +1,130 @@
+utf-8-sig strict
+b'\xef\xbb\xbfa\xc3\xa9\xe2\x82\xac\nb\r\nc\rd'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\rde\xef\xbb\xbfZ'
+b'\xef\xbb\xbfQbc'
+b'' ''
+utf-16 strict
+b'\xff\xfea\x00\xe9\x00\xac \n\x00b\x00\r\x00\n\x00c\x00\r\x00d\x00'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\x00e\x00\xff\xfeZ\x00'
+b'\xff\xfeQ\x00b\x00c\x00'
+b'' ''
+utf-16-le strict
+b'a\x00\xe9\x00\xac \n\x00b\x00\r\x00\n\x00c\x00\r\x00d\x00'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\x00d\x00e\x00Z\x00'
+b'Q\x00b\x00c\x00'
+b'' ''
+utf-16-be strict
+b'\x00a\x00\xe9 \xac\x00\n\x00b\x00\r\x00\n\x00c\x00\r\x00d'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\r\x00d\x00e\x00Z'
+b'\x00Q\x00b\x00c'
+b'' ''
+utf-32 strict
+b'\xff\xfe\x00\x00a\x00\x00\x00\xe9\x00\x00\x00\xac \x00\x00\n\x00\x00\x00b\x00\x00\x00\r\x00\x00\x00\n\x00\x00\x00c\x00\x00\x00\r\x00\x00\x00d\x00\x00\x00'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\xfe\x00\x00Z\x00\x00\x00'
+b'\xff\xfe\x00\x00Q\x00\x00\x00b\x00\x00\x00c\x00\x00\x00'
+b'' ''
+utf-32-le strict
+b'a\x00\x00\x00\xe9\x00\x00\x00\xac \x00\x00\n\x00\x00\x00b\x00\x00\x00\r\x00\x00\x00\n\x00\x00\x00c\x00\x00\x00\r\x00\x00\x00d\x00\x00\x00'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\x00\x00\x00Z\x00\x00\x00'
+b'Q\x00\x00\x00b\x00\x00\x00c\x00\x00\x00'
+b'' ''
+utf-32-be strict
+b'\x00\x00\x00a\x00\x00\x00\xe9\x00\x00 \xac\x00\x00\x00\n\x00\x00\x00b\x00\x00\x00\r\x00\x00\x00\n\x00\x00\x00c\x00\x00\x00\r\x00\x00\x00d'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\x00\x00e\x00\x00\x00Z'
+b'\x00\x00\x00Q\x00\x00\x00b\x00\x00\x00c'
+b'' ''
+utf-8 strict
+b'a\xc3\xa9\xe2\x82\xac\nb\r\nc\rd'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\r\nc\rdeZ'
+b'Qbc'
+b'' ''
+cp1252 strict
+b'a\xe9\x80\nb\r\nc\rd'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\r\nc\rdeZ'
+b'Qbc'
+b'' ''
+iso-8859-15 strict
+b'a\xe9\xa4\nb\r\nc\rd'
+['aé€\n', 'b\n', 'c\n', 'de'] True
+'aé' '€\n' 'b\r\n' ['c\r', 'de']
+'aé€\n'
+'aé€\nb\r\nc\rde'
+b'\r\nc\rdeZ'
+b'Qbc'
+b'' ''
+no mark !! UnicodeDecodeError 'utf-16' codec can't decode bytes in position 0-1: Stream does not start with BOM
+no mark -> 'ab'
+strict !! UnicodeDecodeError 'utf-16-be' codec can't decode byte 0xd8 in position 10: truncated data
+replace -> 'a\r\nb�'
+ignore -> 'a\r\nb'
+backslashreplace -> 'a\r\nb\\xd8'
+short !! UnicodeDecodeError 'utf-16-le' codec can't decode byte 0xff in position 0: truncated data
+utf-8 !! UnicodeDecodeError 'utf-8' codec can't decode byte 0xe9 in position 3: invalid continuation byte
+utf-8 -> 'caf\\xe9 \\x81\n'
+ascii !! UnicodeDecodeError 'ascii' codec can't decode byte 0xe9 in position 3: ordinal not in range(128)
+ascii -> 'caf\\xe9 \\x81\n'
+latin-1 -> 'café \x81\n'
+latin-1 -> 'café \x81\n'
+cp1252 !! UnicodeDecodeError 'charmap' codec can't decode byte 0x81 in position 5: character maps to <undefined>
+cp1252 -> 'café \\x81\n'
+cp437 -> 'cafΘ ü\n'
+cp437 -> 'cafΘ ü\n'
+cp850 -> 'cafÚ ü\n'
+cp850 -> 'cafÚ ü\n'
+iso8859-15 -> 'café \x81\n'
+iso8859-15 -> 'café \x81\n'
+koi8-r -> 'cafИ │\n'
+koi8-r -> 'cafИ │\n'
+mac-roman -> 'cafÈ Å\n'
+mac-roman -> 'cafÈ Å\n'
+write !! UnicodeEncodeError 'ascii' codec can't encode character '\xe9' in position 3: ordinal not in range(128)
+4
+b'fine'
+b'\x80&#10003;\n'
+unknown !! LookupError unknown encoding: nope
+handler !! LookupError unknown error handler name 'nope'
+99000 216002 True
+utf-8 None ['a\n', 'b\n', 'c\n', 'd\n', '\n', '\n', '\n', 'e\n']
+utf-8 '' ['a\r\n', 'b\n', 'c\r', 'd\r', '\r\n', '\n', '\r\n', 'e\r']
+utf-8 '\n' ['a\r\n', 'b\n', 'c\rd\r\r\n', '\n', '\r\n', 'e\r']
+utf-8 '\r\n' ['a\r\n', 'b\nc\rd\r\r\n', '\n\r\n', 'e\r']
+utf-16 None ['a\n', 'b\n', 'c\n', 'd\n', '\n', '\n', '\n', 'e\n']
+utf-16 '' ['a\r\n', 'b\n', 'c\r', 'd\r', '\r\n', '\n', '\r\n', 'e\r']
+utf-16 '\n' ['a\r\n', 'b\n', 'c\rd\r\r\n', '\n', '\r\n', 'e\r']
+utf-16 '\r\n' ['a\r\n', 'b\nc\rd\r\r\n', '\n\r\n', 'e\r']

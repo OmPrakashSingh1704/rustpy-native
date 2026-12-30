@@ -1,0 +1,8 @@
+['a', '-', '1', '-', 'None', '-', '[2.5]', '\n', '\n', 'x', '', 'a', '', 'b', '\n', '1', ' ', '2', ' ', 't', ' ', 'u', '\n']
+['now', '\n', '\n', 'later', '\n'] 2
+report: standard
+report: other
+bytes ✓
+<_io.BufferedWriter name='<stdout>'> rb
+UnsupportedOperation('not readable') not readable True True
+UnsupportedOperation('not writable') not writable True True

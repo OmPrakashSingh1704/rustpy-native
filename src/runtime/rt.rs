@@ -62,12 +62,16 @@ fn flush() {
 }
 
 fn write(text: &str) {
+    write_bytes(text.as_bytes());
+}
+
+fn write_bytes(data: &[u8]) {
     static TERMINAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let mut out = OUT.lock().unwrap();
-    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(data);
     let full = out.len() >= 1 << 16;
     drop(out);
-    if full || (text.contains('\n') && *TERMINAL.get_or_init(|| system::is_terminal())) {
+    if full || (data.contains(&b'\n') && *TERMINAL.get_or_init(|| system::is_terminal())) {
         flush();
     }
 }
@@ -76,7 +80,7 @@ fn write(text: &str) {
 fn fatal(message: &str) -> ! {
     close_files();
     flush();
-    system::print_error(&format!("{message}\n"));
+    system::print_error(format!("{message}\n").as_bytes());
     system::exit(1);
 }
 
@@ -1182,7 +1186,8 @@ pub unsafe extern "C" fn py_input(prompt: *const PyStr, line: i64) -> *const PyS
     guard(|| {
         write(text(prompt));
         flush();
-        let mut bytes = file_line(0, line);
+        let (file, part) = file_line(0, line);
+        let mut bytes = file.buffer[part].to_vec();
         if bytes.is_empty() {
             fail(line, "EOFError: EOF when reading a line");
         }
@@ -5406,7 +5411,7 @@ unsafe fn aside(what: impl Fn() -> String, run: impl FnOnce()) {
     let raised = py_take_raised();
     if !raised.is_null() {
         flush();
-        system::print_error(&format!("Exception ignored in: {}\n", what()));
+        system::print_error(format!("Exception ignored in: {}\n", what()).as_bytes());
         report(raised);
         py_object_release(raised);
     }
@@ -5688,7 +5693,7 @@ pub unsafe extern "C" fn py_task_release(this: *mut PyTask) {
     }
     if !(*this).exception.is_null() && !(*this).retrieved && matches!((*this).work, Work::Coroutine(_)) {
         flush();
-        system::print_error("Task exception was never retrieved\n");
+        system::print_error(b"Task exception was never retrieved\n");
         aside(|| "a task".to_string(), || {
             report((*this).exception);
         });

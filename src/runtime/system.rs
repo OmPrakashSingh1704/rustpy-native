@@ -15,8 +15,8 @@ mod system {
         stdout.write_all(text).and_then(|_| stdout.flush())
     }
 
-    pub fn print_error(text: &str) {
-        let _ = std::io::stderr().write_all(text.as_bytes());
+    pub fn print_error(text: &[u8]) {
+        let _ = std::io::stderr().write_all(text);
     }
 
     pub fn is_terminal() -> bool {
@@ -143,7 +143,7 @@ mod system {
         Ok(())
     }
 
-    pub fn print_error(text: &str) {
+    pub fn print_error(text: &[u8]) {
         unsafe { page_print(2, text.as_ptr(), text.len()) }
     }
 

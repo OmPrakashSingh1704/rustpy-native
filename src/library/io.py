@@ -1,4 +1,4 @@
-from _io import TextIOWrapper, open
+from _io import TextIOWrapper, UnsupportedOperation, open
 
 SEEK_SET = 0
 SEEK_CUR = 1

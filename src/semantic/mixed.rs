@@ -34,6 +34,9 @@ pub(super) struct Split {
 /// or `None` if it would work there, so that the program must be rejected.
 pub(super) type Failure<'f> = &'f dyn Fn(&[Type], &CompileError) -> Option<String>;
 
+/// Stands for the types of a variable whose value is not known yet.
+const NOT_KNOWN_YET: &str = "?";
+
 /// The prefix of what is known about the types of a variable.
 fn types_fact(name: &str) -> String {
     format!("{name}?+")
@@ -142,15 +145,21 @@ impl<'a> Analyzer<'a> {
         if ty.can_be_none() { left.or_none() } else { left }
     }
 
+    /// Whether a variable has a value now whose type is not known yet.
+    pub(super) fn is_not_known_yet(&self, cx: &Context, name: &str) -> bool {
+        let fact = types_fact(cx.scoped(name)) + NOT_KNOWN_YET;
+        !self.strict && cx.flow.as_ref().is_some_and(|flow| flow.contains(&fact))
+    }
+
     /// Remembers the types of the value that a variable has now.
     pub(super) fn note_types(&self, cx: &mut Context, name: &str, ty: Type) {
         let name = cx.scoped(name).to_string();
         let Some(flow) = &mut cx.flow else { return };
         let prefix = types_fact(&name);
         flow.retain(|entry| !entry.starts_with(&prefix));
-        if ty != Type::Unknown {
-            flow.insert(Self::fact_of(&name, &ty.members()));
-        }
+        // A later round finds out what it is. Until then, the types that the
+        // variable has elsewhere say nothing.
+        flow.insert(if ty == Type::Unknown { prefix + NOT_KNOWN_YET } else { Self::fact_of(&name, &ty.members()) });
     }
 
     fn fact_of(name: &str, types: &[Type]) -> String {

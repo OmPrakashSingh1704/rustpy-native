@@ -905,6 +905,9 @@ impl<'a> Analyzer<'a> {
             self.some(&mut value, format!("TypeError: '{name}' is None"));
         }
         if let VarRef::Local(index) = var {
+            if !self.instances[cx.instance].locals[index].cell && self.is_not_known_yet(cx, name) {
+                return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
+            }
             let ty = self.narrowed(cx, name, value.ty);
             if ty != value.ty && !self.instances[cx.instance].locals[index].cell {
                 let message = Some(format!("TypeError: '{name}' is {{}}"));

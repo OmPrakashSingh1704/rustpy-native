@@ -31,7 +31,7 @@ mod unwind;
 use crate::error::{plain, with_module, CompileError, Pos, Result};
 use crate::parser::ast::{BinaryOp, CompareOp};
 use crate::runtime::{self as rt, RuntimeFn};
-use crate::semantic::library::{BINARY_FILE, FILE};
+use crate::semantic::library::{ANY_FILE, BINARY_FILE, FILE};
 use crate::semantic::typed::{self, Builtin, Clause, Expr, ExprKind, Field, FunctionKind, Iterable, Method, Passed, Pattern, Stmt, Type, VarRef, View};
 use instruction::*;
 use std::collections::HashMap;
@@ -658,7 +658,7 @@ impl<'a> Lowering<'a> {
                 let kind = self.int(kind(ty) | items);
                 self.runtime_void(&rt::CLASS_FIELD, vec![id, kind]);
             }
-            if info.name == FILE || info.name == BINARY_FILE {
+            if [FILE, BINARY_FILE, ANY_FILE].contains(&&*info.name) {
                 let handle = info.fields.iter().position(|(name, _)| name == "_handle");
                 let handle = self.int(handle.map_or(-1, |place| place as i64));
                 self.runtime_void(&rt::CLASS_FILE, vec![id, handle]);
