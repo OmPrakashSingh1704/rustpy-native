@@ -487,6 +487,20 @@ impl Type {
         }
     }
 
+    /// Containers of which nothing is known hold integers then.
+    pub fn filled(self) -> Type {
+        let item = |ty: Type| if ty == Type::Unknown { Type::Int } else { ty.filled() };
+        match self {
+            Type::List(ty) => item(*ty).list(),
+            Type::Row(ty) => item(*ty).row(),
+            Type::Set(ty) | Type::Frozen(ty) => self.set_of(item(*ty)),
+            Type::Dict(key, value) => Type::dict(item(*key), item(*value)),
+            Type::Tuple(items) => Type::tuple(items.iter().map(|ty| item(*ty)).collect()),
+            Type::Optional(inner) => inner.filled().or_none(),
+            _ => self,
+        }
+    }
+
     pub fn depth(self) -> u32 {
         match self {
             Type::Tuple(items) => 1 + items.iter().map(|item| item.depth()).max().unwrap_or(0),
@@ -967,6 +981,7 @@ pub enum Stmt {
     Unpack { pattern: Pattern, value: Expr },
     /// `del name`
     Delete { var: VarRef, name: String, checked: bool, pos: Pos },
+    DeleteAttribute { object: Expr, field: Field, name: String, pos: Pos },
     For { pattern: Pattern, iterable: Iterable, body: Vec<Stmt>, else_body: Vec<Stmt> },
     Return(Option<Expr>),
     Break,
@@ -1165,7 +1180,7 @@ pub enum ExprKind {
     Evaluated(u32),
     /// Fails if a list or dict cannot be unpacked into the parameters of a
     /// function. The rule is described at `py_check_items` in the runtime.
-    Check { value: Box<Expr>, rule: String },
+    Check { values: Vec<Expr>, rule: String },
     /// `value`, or `otherwise` if that raises an exception of the class.
     Catch { value: Box<Expr>, class: usize, otherwise: Box<Expr> },
     /// Reads an attribute. Without a `field`, or if the object does not have the

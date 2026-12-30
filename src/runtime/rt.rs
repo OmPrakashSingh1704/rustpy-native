@@ -2604,6 +2604,17 @@ pub unsafe extern "C" fn py_object_mark(object: *mut PyObject, attribute: i64) {
     *assigned_bits(object, attribute as usize) |= 1 << (attribute % 64);
 }
 
+/// Makes sure that `del` finds the attribute, and marks it as missing.
+#[no_mangle]
+pub unsafe extern "C" fn py_object_unmark(object: *mut PyObject, attribute: i64, name: *const PyStr, line: i64) {
+    guard(|| {
+        if py_object_has(object, attribute) == 0 {
+            fail(line, &format!("AttributeError: '{}' object has no attribute '{}'", class_name(object), text(name)));
+        }
+        *assigned_bits(object, attribute as usize) &= !(1 << (attribute % 64));
+    })
+}
+
 /// Comes after the module of an imported class, see `with_module` in the compiler.
 const MODULE_MARK: char = '¦';
 
@@ -3540,13 +3551,18 @@ fn missing(function: &str, what: &str, names: &[&str]) -> String {
 }
 
 /// Checks whether `*list` fits a function. The rule has the parts
-/// `function|before|least|most|names|problem`: how many arguments come before
-/// the list, how many the function takes in total, the names of all parameters,
-/// and what is wrong if there are more, unless it is just the number.
+/// `function|before|least|most|names|problem|needs`: how many arguments come
+/// before the list, how many the function takes in total, the names of all
+/// parameters, what is wrong if there are more, unless it is just the number,
+/// and the least number to show, because a dict can also give some of them.
 #[no_mangle]
 pub unsafe extern "C" fn py_check_items(list: *const PyList, rule: *const PyStr, line: i64) {
-    guard(|| {
-        let parts: Vec<&str> = text(rule).split('|').collect();
+    guard(|| check_items(list, text(rule), line))
+}
+
+unsafe fn check_items(list: *const PyList, rule: &str, line: i64) {
+    {
+        let parts: Vec<&str> = rule.split('|').collect();
         let number = |i: usize| parts[i].parse::<usize>().unwrap_or(0);
         let (function, least, most) = (parts[0], number(2), number(3));
         let got = number(1) + items(list).len();
@@ -3558,12 +3574,13 @@ pub unsafe extern "C" fn py_check_items(list: *const PyList, rule: *const PyStr,
             if !parts[5].is_empty() {
                 fail(line, &format!("TypeError: {function}() {}", parts[5]));
             }
-            let takes = if least == most { most.to_string() } else { format!("from {least} to {most}") };
-            let plural = if (least, most) == (1, 1) { "" } else { "s" };
+            let needs = number(6);
+            let takes = if needs == most { most.to_string() } else { format!("from {needs} to {most}") };
+            let plural = if (needs, most) == (1, 1) { "" } else { "s" };
             let were = if got == 1 { "was" } else { "were" };
             fail(line, &format!("TypeError: {function}() takes {takes} positional argument{plural} but {got} {were} given"));
         }
-    })
+    }
 }
 
 /// Checks whether `**dict` fits a function. The rule has the parts
@@ -3573,13 +3590,30 @@ pub unsafe extern "C" fn py_check_items(list: *const PyList, rule: *const PyStr,
 /// accepts any other name.
 #[no_mangle]
 pub unsafe extern "C" fn py_check_options(options: *const PyDict, rule: *const PyStr, line: i64) {
+    guard(|| check_options(options, text(rule), &[], line))
+}
+
+/// Checks whether `*list, **dict` fits a function. The rule has three lines:
+/// what the other two checks need, and the names of the parameters that the
+/// list can give a value, in order.
+#[no_mangle]
+pub unsafe extern "C" fn py_check_both(list: *const PyList, options: *const PyDict, rule: *const PyStr, line: i64) {
     guard(|| {
-        let parts: Vec<&str> = text(rule).split('|').collect();
+        let parts: Vec<&str> = text(rule).split('\n').collect();
+        let names: Vec<&str> = parts[2].split(',').filter(|name| !name.is_empty()).take(items(list).len()).collect();
+        check_options(options, parts[1], &names, line);
+        check_items(list, parts[0], line);
+    })
+}
+
+unsafe fn check_options(options: *const PyDict, rule: &str, given: &[&str], line: i64) {
+    {
+        let parts: Vec<&str> = rule.split('|').collect();
         let function = parts[0];
         let has = |part: usize, name: &str| parts[part].split(',').any(|known| known == name);
         let names: Vec<&str> = dict(options).live().map(|entry| text(entry.key as *const PyStr)).collect();
         for name in &names {
-            if has(4, name) {
+            if has(4, name) || given.contains(name) {
                 fail(line, &format!("TypeError: {function}() got multiple values for argument '{name}'"));
             }
             if has(5, name) {
@@ -3590,12 +3624,12 @@ pub unsafe extern "C" fn py_check_options(options: *const PyDict, rule: *const P
             }
         }
         for (part, what) in [(1, "positional"), (2, "keyword-only")] {
-            let absent: Vec<&str> = parts[part].split(',').filter(|name| !name.is_empty() && !names.contains(name)).collect();
+            let absent: Vec<&str> = parts[part].split(',').filter(|name| !name.is_empty() && !names.contains(name) && !given.contains(name)).collect();
             if !absent.is_empty() {
                 fail(line, &missing(function, what, &absent));
             }
         }
-    })
+    }
 }
 
 #[no_mangle]

@@ -330,8 +330,10 @@ impl Parser<'_> {
             assignable(&target)?;
             let mut targets = vec![target];
             while self.eat(&TokenKind::Equal) {
-                assignable(&value)?;
-                targets.push(std::mem::replace(&mut value, self.expression_list()?));
+                let next = self.expression_list()?;
+                let target = sliced_item(std::mem::replace(&mut value, next));
+                assignable(&target)?;
+                targets.push(target);
             }
             return Ok(StmtKind::Unpack { target: Expr { kind: ExprKind::Chain(targets), pos }, value });
         }
@@ -374,9 +376,10 @@ impl Parser<'_> {
                 } else {
                     let starred = p.eat(&TokenKind::Star);
                     let target = p.postfix()?;
-                    if !matches!(target.kind, ExprKind::Name(_) | ExprKind::Attribute { .. } | ExprKind::Index { .. }) {
+                    if !matches!(target.kind, ExprKind::Name(_) | ExprKind::Attribute { .. } | ExprKind::Index { .. } | ExprKind::Slice { .. }) {
                         return err(pos, "expected a name, an item or an attribute");
                     }
+                    let target = sliced_item(target);
                     targets.push(if starred { Expr { kind: ExprKind::Starred(Box::new(target)), pos } } else { target });
                 }
                 if !p.eat(&TokenKind::Comma) {
@@ -558,7 +561,7 @@ impl Parser<'_> {
         loop {
             let manager = self.expression()?;
             let target = if self.eat(&TokenKind::As) {
-                let target = self.postfix()?;
+                let target = sliced_item(self.postfix()?);
                 assignable(&target)?;
                 Some(target)
             } else {
@@ -1302,6 +1305,13 @@ fn deleted(target: Expr, out: &mut Vec<Expr>) -> Result<()> {
 
 /// Makes `base[slice(lower, upper, step)]` of `base[lower:upper:step]`.
 fn sliced_item(target: Expr) -> Expr {
+    let all = |targets: Vec<Expr>| targets.into_iter().map(sliced_item).collect();
+    let kind = match target.kind {
+        ExprKind::Tuple(targets) => ExprKind::Tuple(all(targets)),
+        ExprKind::Starred(target) => ExprKind::Starred(Box::new(sliced_item(*target))),
+        kind => kind,
+    };
+    let target = Expr { kind, pos: target.pos };
     let ExprKind::Slice { base, lower, upper, step } = target.kind else { return target };
     let pos = target.pos;
     let bound = |bound: Option<Box<Expr>>| bound.map_or(Expr { kind: ExprKind::None, pos }, |bound| *bound);

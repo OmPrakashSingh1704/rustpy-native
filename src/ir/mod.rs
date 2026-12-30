@@ -415,7 +415,7 @@ fn reaches(expr: &Expr, var: VarRef, reads: bool) -> bool {
             reaches(condition, var, reads) || reaches(then_value, var, reads) || reaches(else_value, var, reads)
         }
         // The callee can use any global.
-        ExprKind::Check { value, .. } => reaches(value, var, reads),
+        ExprKind::Check { values, .. } => any(values),
         ExprKind::CallValue { callee, args, .. } => {
             matches!(var, VarRef::Global(_)) || reaches(callee, var, reads) || any(args)
         }
@@ -1576,6 +1576,20 @@ impl<'a> Lowering<'a> {
                 self.unassign(*var);
                 let ty = self.variable_type(*var);
                 self.release((old, ty));
+            }
+            Stmt::DeleteAttribute { object, field, name, pos } => {
+                let object = self.operand(object);
+                let (slot, text, line) = (self.int(field.slot as i64), self.string(name), self.int(pos.line as i64));
+                self.runtime_void(&rt::OBJECT_UNMARK, vec![object.value.0, slot, text, line]);
+                let ty = self.program.fields[field.id].ty;
+                if ty.is_heap() {
+                    let address = self.attribute_address(object.value.0, *field);
+                    let old = self.load_item(address, ty);
+                    let src = self.define(|dst| Instruction::ConstNull { dst });
+                    self.emit(Instruction::StoreItem { address, src });
+                    self.release((old, ty));
+                }
+                self.done(object);
             }
             Stmt::Unpack { pattern, value } => {
                 let value = self.pending(pattern, value);
@@ -2837,12 +2851,17 @@ impl<'a> Lowering<'a> {
                 self.replace(*var, value);
                 self.int(0)
             }
-            ExprKind::Check { value, rule } => {
-                let operand = self.operand(value);
+            ExprKind::Check { values, rule } => {
+                let operands: Vec<Operand> = values.iter().map(|value| self.operand(value)).collect();
+                let check = match &values[..] {
+                    [_, _] => &rt::CHECK_BOTH,
+                    [Expr { ty: Type::Dict(..), .. }] => &rt::CHECK_OPTIONS,
+                    _ => &rt::CHECK_ITEMS,
+                };
                 let (rule, line) = (self.string(rule), self.int(expr.pos.line as i64));
-                let check = if let Type::Dict(..) = value.ty { &rt::CHECK_OPTIONS } else { &rt::CHECK_ITEMS };
-                self.runtime_void(check, vec![operand.value.0, rule, line]);
-                self.done(operand);
+                let args = operands.iter().map(|operand| operand.value.0).chain([rule, line]).collect();
+                self.runtime_void(check, args);
+                operands.into_iter().rev().for_each(|operand| self.done(operand));
                 self.int(0)
             }
             ExprKind::Keep { var, value } => {

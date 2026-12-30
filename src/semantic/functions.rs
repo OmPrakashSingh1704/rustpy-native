@@ -546,14 +546,14 @@ impl<'a> Analyzer<'a> {
                             *ty = self.instances[parent].locals[index].ty;
                         }
                     }
-                    let types = self.passed_types(&key, &passed, &given.values, pos)?;
+                    let types = self.passed_types(&passed, &given.values)?;
                     let keywords = self.passed_keywords(&key, &passed);
                     let Some(function) = self.specialize_in(&key, parent, types, keywords, pos)? else { continue };
                     self.pass(cx, function, &mut passed, &mut given.values);
                     Target { function, passed }
                 }
                 key => {
-                    if given.unpacked.is_some() {
+                    if given.unpacked.is_some() || given.options.is_some() {
                         return err(pos, format!("cannot unpack a list or dict into '{}' when it is used as a value", info.name));
                     }
                     if let CallableKey::Bound { name, .. } = &key {

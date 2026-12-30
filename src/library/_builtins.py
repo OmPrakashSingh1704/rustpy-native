@@ -62,6 +62,29 @@ def _merge(first, second):
     return result
 
 
+# f(**first, **second)
+def _join_options(first, second):
+    result = {}
+    result.update(first)
+    for key, value in second.items():
+        if key in result:
+            raise TypeError(f"got multiple values for keyword argument '{key}'")
+        result[key] = value
+    return result
+
+
+# range(*values)
+def _range_parts(values):
+    parts = list(values)
+    if len(parts) == 0:
+        raise TypeError("range expected at least 1 argument, got 0")
+    if len(parts) > 3:
+        raise TypeError(f"range expected at most 3 arguments, got {len(parts)}")
+    if len(parts) == 1:
+        return 0, parts[0], 1
+    return parts[0], parts[1], parts[2] if len(parts) == 3 else 1
+
+
 # {**items}
 def _copy_dict(items):
     result = {}
@@ -134,6 +157,18 @@ def _set_slice(values, items, start, stop, step):
         raise ValueError(f"attempt to assign sequence of size {len(new)} to extended slice of size {len(places)}")
     for place, value in zip(places, new):
         items[place] = value
+
+
+# items[start:stop:step] += values
+def _extend_slice(items, start, stop, step, values):
+    new = items[start:stop:step]
+    new.extend(values)
+    _set_slice(new, items, start, stop, step)
+
+
+# items[start:stop:step] *= count
+def _repeat_slice(items, start, stop, step, count):
+    _set_slice(items[start:stop:step] * count, items, start, stop, step)
 
 
 # del items[start:stop:step]
