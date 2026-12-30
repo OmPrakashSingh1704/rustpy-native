@@ -807,7 +807,8 @@ fn is_builtin(ty: Type, name: &str) -> Option<bool> {
         "list" => matches!(ty, Type::List(_)),
         "dict" => matches!(ty, Type::Dict(..)),
         "set" => matches!(ty, Type::Set(_)),
-        "tuple" => matches!(ty, Type::Tuple(_)),
+        "frozenset" => matches!(ty, Type::Frozen(_)),
+        "tuple" => ty.is_tuple(),
         _ => return None,
     })
 }
@@ -1157,7 +1158,7 @@ impl<'a> Analyzer<'a> {
             Type::Function(_) if self.classes_of(object.ty).is_some() => {
                 return self.call_member(cx, object, name, None, pos);
             }
-            Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Str => return self.bound_method(cx, object, name, pos),
+            Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Str => return self.bound_method(cx, object, name, pos),
             Type::Unknown => return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos }),
             Type::Complex if name == "real" || name == "imag" => {
                 return Ok(Self::complex_part(object, (name == "imag") as i64));

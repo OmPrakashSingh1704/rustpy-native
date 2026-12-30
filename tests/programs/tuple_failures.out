@@ -1,0 +1,20 @@
+not enough values to unpack (expected 2, got 1)
+too many values to unpack (expected 2)
+x y
+not enough values to unpack (expected 2, got 1)
+not enough values to unpack (expected at least 2, got 1)
+'<' not supported between instances of 'str' and 'int'
+tuple index out of range
+eq
+invalid literal for int() with base 10: 'x' {1}
+(1, 2) False (1, 2)
+frozenset({1, 2}) {1, 3}
+[frozenset({2}), frozenset({2, 3})]
+None False
+frozenset({0}) True
+True True
+frozenset() ()
+{1: (1,)} {'a': frozenset({1})} [frozenset(), frozenset({1})]
+False True 2 a-b
+True True True True
+True True 1 True

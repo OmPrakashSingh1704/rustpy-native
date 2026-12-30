@@ -503,10 +503,13 @@ impl<'a> Analyzer<'a> {
         self.changed |= never_returns != self.instances[instance].never_returns;
         self.instances[instance].never_returns = never_returns;
         if never_returns {
-            // Callers need some type for the result.
+            // Callers need some type for the result. If the runtime calls the
+            // method, WebAssembly insists on the one that it expects.
             let instance = &mut self.instances[instance];
-            self.changed |= instance.ret != Type::None;
-            instance.ret = Type::None;
+            let name = instance.name.rsplit('.').next().unwrap_or_default();
+            let ret = HOOKS.iter().find(|(hook, _)| *hook == name).map_or(Type::None, |(_, ret)| *ret);
+            self.changed |= instance.ret != ret;
+            instance.ret = ret;
         }
         // The types of parameters can have been widened, see `specialize`.
         let instance = &mut self.instances[instance];
@@ -738,17 +741,32 @@ impl<'a> Analyzer<'a> {
             ExprKind::Slice { base, .. } => self.refine(cx, base, ty),
             ExprKind::Index { base, .. } | ExprKind::Pop { list: base, .. } => self.refine_item(cx, base, ty),
             ExprKind::Method { method, object, args } => match method {
-                Method::ListCopy | Method::DictCopy | Method::SetCopy | Method::ListSorted | Method::ListSortedBy | Method::ListReversed => self.refine(cx, object, ty),
+                // A frozenset can be made of a set.
+                Method::SetCopy => self.refine(cx, object, object.ty.set_of(ty.item())),
+                Method::ListToTuple => self.refine(cx, object, ty.item().list()),
+                Method::ListCopy | Method::DictCopy | Method::ListSorted | Method::ListSortedBy | Method::ListReversed => self.refine(cx, object, ty),
                 Method::ListExtreme | Method::ListExtremeBy => self.refine(cx, object, ty.list()),
                 Method::TupleIndex | Method::TupleToList => {
-                    let Type::Tuple(types) = object.ty else { return };
                     let item = if *method == Method::TupleIndex { ty } else { ty.item() };
-                    self.refine(cx, object, Type::tuple(vec![item; types.len()]));
+                    let whole = match object.ty {
+                        Type::Tuple(types) => Type::tuple(vec![item; types.len()]),
+                        _ => item.row(),
+                    };
+                    self.refine(cx, object, whole);
                 }
                 Method::DictKeys => self.refine(cx, object, Type::dict(ty.item(), Type::Unknown)),
+                Method::DictPopItem => {
+                    if let Type::Tuple(&[key, value]) = ty {
+                        self.refine(cx, object, Type::dict(key, value));
+                    }
+                }
                 Method::DictValues => self.refine_item(cx, object, ty.item()),
+                Method::TupleConcat => {
+                    self.refine(cx, object, ty);
+                    self.refine(cx, &mut args[0], ty);
+                }
                 Method::SetNew => self.refine(cx, object, ty.item().list()),
-                Method::SetItems => self.refine(cx, object, ty.item().set()),
+                Method::SetItems => self.refine(cx, object, object.ty.set_of(ty.item())),
                 Method::SetPop => self.refine(cx, object, ty.set()),
                 Method::SetCombine => {
                     self.refine(cx, object, ty);
@@ -773,7 +791,7 @@ impl<'a> Analyzer<'a> {
         match container.ty {
             Type::List(_) => self.refine(cx, container, ty.list()),
             Type::Dict(..) => self.refine(cx, container, Type::dict(Type::Unknown, ty)),
-            Type::Set(_) => self.refine(cx, container, ty.set()),
+            Type::Set(_) | Type::Frozen(_) => self.refine(cx, container, container.ty.set_of(ty)),
             _ => {}
         }
     }
@@ -1140,7 +1158,7 @@ impl<'a> Analyzer<'a> {
             }
             ast::StmtKind::Unpack { target, value } => {
                 let mut typed = self.expr(cx, value)?;
-                if matches!((&target.kind, typed.ty), (ast::ExprKind::Tuple(_), Type::Class(_))) {
+                if matches!((&target.kind, typed.ty), (ast::ExprKind::Tuple(_), Type::Class(_) | Type::Set(_) | Type::Frozen(_) | Type::Dict(..))) {
                     // An object is unpacked like the list of what it yields.
                     typed = self.sequence(cx, value)?;
                 }
@@ -1292,8 +1310,10 @@ impl<'a> Analyzer<'a> {
             ("bytes", []) => Some(Type::Bytes),
             ("None", []) => Some(Type::None),
             ("list" | "List", [item]) => read(item).map(Type::list),
+            ("tuple" | "Tuple", [item, rest]) if rest.name == "..." => Some(read(item)?.row()),
             ("tuple" | "Tuple", items) => Some(Type::tuple(items.iter().map(read).collect::<Option<_>>()?)),
             ("set" | "Set", [item]) => Some(read(item)?.set()),
+            ("frozenset" | "FrozenSet", [item]) => Some(read(item)?.frozen()),
             ("dict" | "Dict", [key, value]) => Some(Type::dict(read(key)?, read(value)?)),
             ("Optional", [item]) => read(item).map(Type::or_none),
             ("Union", [first, others @ ..]) => {
@@ -1390,7 +1410,7 @@ impl<'a> Analyzer<'a> {
     fn subscript_of(&mut self, cx: &mut Context, mut base: Expr, index: &ast::Expr) -> Result<(Expr, Expr)> {
         self.some(&mut base, "TypeError: 'NoneType' object is not subscriptable");
         let index = match base.ty {
-            Type::Tuple(_) => return err(base.pos, "tuples cannot be changed"),
+            Type::Tuple(_) | Type::Row(_) => return err(base.pos, "tuples cannot be changed"),
             Type::Dict(..) => self.key(cx, &mut base, index)?,
             Type::List(_) | Type::Str | Type::Bytes => self.index(cx, index)?,
             Type::Unknown => self.expr(cx, index)?,
@@ -1402,12 +1422,15 @@ impl<'a> Analyzer<'a> {
     /// Types `base[index]` for a tuple. The item's type is only known if the
     /// index is, or if all items have the same type.
     fn tuple_item(&mut self, cx: &mut Context, base: Expr, index: &ast::Expr, pos: Pos) -> Result<Expr> {
-        let Type::Tuple(types) = base.ty else { unreachable!("checked by the caller") };
         let index = self.index(cx, index)?;
         let base = Box::new(base);
-        if let ExprKind::Int(n) = index.kind {
+        if let (Type::Tuple(types), &ExprKind::Int(n)) = (base.ty, &index.kind) {
             let at = if n < 0 { n + types.len() as i64 } else { n };
             let Some(ty) = usize::try_from(at).ok().and_then(|at| types.get(at)) else {
+                if !self.strict {
+                    // It could turn out to be one of several tuples.
+                    return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
+                }
                 return err(index.pos, format!("a tuple of {} items has no item {n}", types.len()));
             };
             return Ok(Expr { kind: ExprKind::TupleItem { base, index: at as usize }, ty: *ty, pos });
@@ -1451,12 +1474,12 @@ impl<'a> Analyzer<'a> {
     /// Makes sure that a value of type `ty` can be an item of a list or a value
     /// of a dict.
     fn item_type(&mut self, cx: &Context, container: &mut Expr, ty: Type, pos: Pos) -> Result<()> {
-        if let (Type::Set(_), Some(reason)) = (container.ty, ty.unhashable()) {
+        if let (true, Some(reason)) = (container.ty.is_set(), ty.unhashable()) {
             return err(pos, format!("{ty} cannot be in a set, because {reason}"));
         }
         let part = match container.ty {
             Type::List(_) => ty.list(),
-            Type::Set(_) => ty.set(),
+            Type::Set(_) | Type::Frozen(_) => container.ty.set_of(ty),
             Type::Dict(..) => Type::dict(Type::Unknown, ty),
             Type::Str => return err(container.pos, "strings cannot be changed"),
             Type::Bytes => return err(container.pos, "'bytes' object doesn't support item deletion"),
@@ -1616,8 +1639,11 @@ impl<'a> Analyzer<'a> {
         if !keywords.is_empty() && name != "sort" {
             return err(pos, format!("'{name}' takes no keyword arguments here"));
         }
-        if let Type::Set(_) = object.ty {
+        if object.ty.is_set() {
             return self.set_method(cx, object, name, args, pos);
+        }
+        if let (true, "count" | "index", [value]) = (object.ty.is_tuple(), name, args) {
+            return self.tuple_search(cx, *object, value, name == "index", pos);
         }
         let container = object.ty;
         let (method, args, ty) = match (container, name, args) {
@@ -1686,6 +1712,10 @@ impl<'a> Analyzer<'a> {
                 let key = self.key(cx, &mut object, key)?;
                 self.known_items(&object)?;
                 (Method::DictPop, vec![key], object.ty.item())
+            }
+            (Type::Dict(..), "popitem", []) => {
+                self.known_items(&object)?;
+                (Method::DictPopItem, vec![], Type::tuple(vec![object.ty.key(), object.ty.item()]))
             }
             (Type::Dict(..), "update", [other]) => {
                 let mut other = self.expr(cx, other)?;
@@ -1776,10 +1806,10 @@ impl<'a> Analyzer<'a> {
                     (Type::Tuple(items), None) => {
                         return err(pos, format!("cannot unpack {} values into {} targets", items.len(), targets.len()));
                     }
-                    (Type::List(item), _) => {
+                    (Type::List(item) | Type::Row(item), _) => {
                         let mut types = vec![*item; targets.len()];
                         if let Some(star) = star {
-                            types[star] = ty;
+                            types[star] = item.list();
                         }
                         types
                     }
@@ -1839,16 +1869,17 @@ impl<'a> Analyzer<'a> {
             (Pattern::Tuple(parts, _), Type::Tuple(items)) => {
                 Type::tuple(parts.iter().zip(items).map(|(p, ty)| self.pattern_type(cx, p, *ty)).collect())
             }
-            (Pattern::Tuple(parts, _), Type::List(item)) => {
+            (Pattern::Tuple(parts, _), Type::List(item) | Type::Row(item)) => {
                 let merge = |ty: Type, part: &Pattern| {
                     let known = if part.is_starred() {
-                        self.pattern_type(cx, part, source).item()
+                        self.pattern_type(cx, part, item.list()).item()
                     } else {
                         self.pattern_type(cx, part, *item)
                     };
                     ty.mix(known).unwrap_or(ty)
                 };
-                parts.iter().fold(*item, merge).list()
+                let item = parts.iter().fold(*item, merge);
+                if let Type::Row(_) = source { item.row() } else { item.list() }
             }
             _ => Type::Unknown,
         }
@@ -1936,7 +1967,7 @@ impl<'a> Analyzer<'a> {
         if matches!(object.ty, Type::Class(class) if class.0.name != library::FILE) {
             return self.object_iterable(cx, object, pos);
         }
-        if let Type::Tuple(_) = object.ty {
+        if object.ty.is_tuple() {
             object = self.tuple_to_list(object)?;
         }
         if object.ty == Type::Bytes {
@@ -1957,7 +1988,7 @@ impl<'a> Analyzer<'a> {
                 };
                 (Iterable::Dict { dict: object, keys, values }, ty)
             }
-            Type::Set(item) => (Iterable::Dict { dict: object, keys: true, values: false }, *item),
+            Type::Set(item) | Type::Frozen(item) => (Iterable::Dict { dict: object, keys: true, values: false }, *item),
             Type::Iterator(steps) => (Iterable::Iterator(object), steps.item),
             Type::View(view, key, value) => {
                 let ty = match view {
@@ -1996,6 +2027,21 @@ impl<'a> Analyzer<'a> {
         Ok(Expr { kind, ty: item.list(), pos })
     }
 
+    /// The opposite of the above. Only the type of the items is known.
+    fn list_to_tuple(list: Expr) -> Expr {
+        let (ty, pos) = (list.ty.item().row(), list.pos);
+        Expr { kind: ExprKind::Method { method: Method::ListToTuple, object: Box::new(list), args: Vec::new() }, ty, pos }
+    }
+
+    /// `tuple.index(value)` or `tuple.count(value)`
+    fn tuple_search(&mut self, cx: &mut Context, tuple: Expr, value: &ast::Expr, index: bool, pos: Pos) -> Result<Expr> {
+        let mut value = self.expr(cx, value)?;
+        let mut list = self.tuple_to_list(tuple)?;
+        self.item_value(cx, &mut list, &mut value)?;
+        let method = if index { Method::TupleFind } else { Method::ListCount };
+        Ok(Expr { pos, ..Self::method_call(method, list, vec![value], Type::Int) })
+    }
+
     /// Passes on what the loop variables say about what is yielded.
     fn refine_iterable(&mut self, cx: &Context, iterable: &mut Iterable, ty: Type) -> Result<()> {
         match iterable {
@@ -2013,7 +2059,7 @@ impl<'a> Analyzer<'a> {
                 let dict_type = match (*keys, *values, ty) {
                     (true, true, Type::Tuple(&[key, value])) => Type::dict(dict.ty.key().shaped(key), dict.ty.item().shaped(value)),
                     (true, true, _) => Type::Unknown,
-                    (true, _, item) if matches!(dict.ty, Type::Set(_)) => dict.ty.item().shaped(item).set(),
+                    (true, _, item) if dict.ty.is_set() => dict.ty.set_of(dict.ty.item().shaped(item)),
                     (true, _, key) => Type::dict(dict.ty.key().shaped(key), Type::Unknown),
                     (_, _, value) => Type::dict(Type::Unknown, dict.ty.item().shaped(value)),
                 };
@@ -2139,10 +2185,10 @@ impl<'a> Analyzer<'a> {
         }
         let ty = match object.ty {
             Type::List(_) | Type::Unknown => return Ok(object),
-            Type::Tuple(_) => return self.tuple_to_list(object),
+            Type::Tuple(_) | Type::Row(_) => return self.tuple_to_list(object),
             Type::Dict(key, _) if method == Method::DictKeys => key.list(),
             Type::Dict(_, value) => value.list(),
-            Type::Set(item) => {
+            Type::Set(item) | Type::Frozen(item) => {
                 method = Method::SetItems;
                 item.list()
             }
@@ -2217,12 +2263,15 @@ impl<'a> Analyzer<'a> {
             [] => Vec::new(),
             [ast::Expr { kind: ast::ExprKind::List(items) | ast::ExprKind::Tuple(items), .. }] => items.clone(),
             [arg] => {
-                let mut arg = self.expr(cx, arg)?;
-                self.some(&mut arg, "TypeError: 'NoneType' object is not iterable");
-                if matches!(arg.ty, Type::Tuple(_) | Type::Unknown) {
-                    return Ok(arg);
-                }
-                return err(pos, format!("tuple() of {} is not supported, because the number of items must be known", arg.ty));
+                let list = self.sequence(cx, arg)?;
+                let is_empty = matches!(&list.kind, ExprKind::List(items) if items.is_empty());
+                return Ok(match list.kind {
+                    ExprKind::Method { method: Method::TupleToList, object, .. } if !self.is_builtin_call(arg, "list") => *object,
+                    // Where a tuple is always empty, `sequence` makes a list.
+                    _ if is_empty => Expr { kind: ExprKind::Tuple(Vec::new()), ty: Type::tuple(Vec::new()), pos },
+                    _ if list.ty == Type::Unknown => list,
+                    _ => Expr { pos, ..Self::list_to_tuple(list) },
+                });
             }
             _ => return err(pos, format!("tuple() takes at most one argument, got {}", args.len())),
         };
@@ -2340,6 +2389,11 @@ impl<'a> Analyzer<'a> {
             ("dict", [arg]) => return self.dict_from(cx, arg, pos),
             ("set", []) => return self.set_from(cx, Expr { kind: ExprKind::List(Vec::new()), ty: Type::Unknown.list(), pos }, 0, pos),
             ("set", [arg]) => return self.set_of(cx, arg, pos),
+            ("frozenset", []) => {
+                let empty = Expr { kind: ExprKind::List(Vec::new()), ty: Type::Unknown.list(), pos };
+                return Ok(Self::frozen(self.set_from(cx, empty, 0, pos)?));
+            }
+            ("frozenset", [arg]) => return self.frozenset_of(cx, arg, pos),
             ("tuple", _) => return self.tuple_from(cx, args, pos),
             ("sum" | "any" | "all", [arg]) => match self.fold(cx, name, arg, pos)? {
                 Ok(fold) => return Ok(fold),
@@ -2559,7 +2613,7 @@ impl<'a> Analyzer<'a> {
                 let has_identity = |ty: Type| {
                     ty.is_nullable()
                         || ty.some() == Type::None
-                        || matches!(ty, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Iterator(_) | Type::Task(_) | Type::Unknown)
+                        || matches!(ty, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Iterator(_) | Type::Task(_) | Type::Unknown)
                 };
                 let none = left.ty == Type::None || right.ty == Type::None;
                 if !none && !(has_identity(left.ty.some()) && has_identity(right.ty.some())) {
@@ -2576,7 +2630,7 @@ impl<'a> Analyzer<'a> {
                 let mut container = container;
                 let message = "TypeError: argument of type 'NoneType' is not iterable";
                 self.some(&mut container, message);
-                let is_tuple = matches!(container.ty, Type::Tuple(_));
+                let is_tuple = container.ty.is_tuple();
                 let container = if is_tuple { self.tuple_to_list(container)? } else { container };
                 let mut container = Box::new(container);
                 self.soften(&mut container);
@@ -2632,7 +2686,7 @@ impl<'a> Analyzer<'a> {
                         typed.push((*op, right));
                         continue;
                     }
-                    if let (Type::Tuple(_), Type::Tuple(_)) = (left, right.ty.some()) {
+                    if left.is_tuple() && right.ty.some().is_tuple() {
                         // Whether the items can be compared shows when the
                         // program runs.
                         if equality || (left.is_ordered() && right.ty.is_ordered()) {
@@ -2644,9 +2698,11 @@ impl<'a> Analyzer<'a> {
                             continue;
                         }
                     }
-                    if matches!(left, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_)) && right.ty != Type::Unknown {
-                        let merged = left.merge(right.ty.some());
-                        if let Some(ty) = merged.filter(|ty| equality || ty.is_ordered() || matches!(ty, Type::Set(_))) {
+                    if (left.is_tuple() || left.is_set() || matches!(left, Type::List(_) | Type::Dict(..))) && right.ty != Type::Unknown {
+                        let other = right.ty.some();
+                        // Sets and frozensets can be compared.
+                        let merged = if left.is_set() && other.is_set() { left.item().merge(other.item()).map(|item| other.set_of(item)) } else { left.merge(other) };
+                        if let Some(ty) = merged.filter(|ty| equality || ty.is_ordered() || ty.is_set()) {
                             // An always empty list on the left has no items to
                             // compare, so only the right side is completed.
                             self.refine(cx, &mut right, ty);
@@ -2655,7 +2711,7 @@ impl<'a> Analyzer<'a> {
                             continue;
                         }
                     }
-                    let is_container = |ty: Type| matches!(ty, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_));
+                    let is_container = |ty: Type| ty.is_tuple() || ty.is_set() || matches!(ty, Type::List(_) | Type::Dict(..));
                     let comparable = left == Type::Unknown
                         || (equality && (left.is_unlike(right.ty.some()) || (is_container(left) && is_container(right.ty.some()))))
                         || right.ty == Type::Unknown
@@ -2796,7 +2852,7 @@ impl<'a> Analyzer<'a> {
         if base.ty.is_mixed() {
             return self.mixed_index(cx, base, index, pos);
         }
-        if matches!(base.ty, Type::Tuple(_)) {
+        if base.ty.is_tuple() {
             return self.tuple_item(cx, base, index, pos);
         }
         if let Type::Class(_) = base.ty {
@@ -2841,6 +2897,19 @@ impl<'a> Analyzer<'a> {
             Ok(Some(Box::new(value)))
         };
         let (lower, upper, step) = (bound(lower)?, bound(upper)?, bound(step)?);
+        let is_number = |bound: &Option<Box<Expr>>| bound.as_ref().map_or(true, |bound| matches!(bound.kind, ExprKind::Int(_)));
+        let is_known = [&lower, &upper, &step].into_iter().all(is_number);
+        if matches!(base.ty, Type::Row(_)) || matches!(base.ty, Type::Tuple(_)) && !is_known {
+            let Some(item) = base.ty.common_item() else {
+                return err(pos, format!("cannot slice {} here, because the types of its items have nothing in common", base.ty));
+            };
+            if step.is_none() {
+                return Ok(Expr { kind: ExprKind::Slice { base, lower, upper, step }, ty: item.row(), pos });
+            }
+            let base = Box::new(self.tuple_to_list(*base)?);
+            let ty = base.ty;
+            return Ok(Self::list_to_tuple(Expr { kind: ExprKind::Slice { base, lower, upper, step }, ty, pos }));
+        }
         if let Type::Tuple(types) = base.ty {
             let indexes = tuple_slice(types.len(), &lower, &upper, &step, pos)?;
             let ty = Type::tuple(indexes.iter().map(|index| types[*index]).collect());
@@ -2865,7 +2934,7 @@ impl<'a> Analyzer<'a> {
         if mixed || container.ty.is_mixed() {
             return self.mixed_contains(cx, item, container, negated, pos);
         }
-        if matches!(container.ty, Type::List(_) | Type::Dict(..) | Type::Set(_)) && item.ty != Type::None && inside.is_unlike(item.ty) {
+        if (container.ty.is_set() || matches!(container.ty, Type::List(_) | Type::Dict(..))) && item.ty != Type::None && inside.is_unlike(item.ty) {
             if let (false, Some(reason)) = (matches!(container.ty, Type::List(_)), item.ty.unhashable()) {
                 return err(item.pos, format!("{} cannot be a key, because {reason}", item.ty));
             }
@@ -2897,7 +2966,7 @@ impl<'a> Analyzer<'a> {
         // None can be looked for where it cannot be.
         let plain = match container.ty {
             Type::List(item) => !matches!(item, Type::Optional(_)),
-            Type::Dict(key, _) | Type::Set(key) => !matches!(key, Type::Optional(_)),
+            Type::Dict(key, _) | Type::Set(key) | Type::Frozen(key) => !matches!(key, Type::Optional(_)),
             _ => false,
         };
         if plain && item.ty == Type::None && !container.ty.item().is_nullable() {
@@ -2906,7 +2975,7 @@ impl<'a> Analyzer<'a> {
         let wanted = if plain { item.ty.some() } else { item.ty };
         match (wanted, container.ty) {
             (_, Type::Unknown) | (Type::Str | Type::Unknown, Type::Str) => {}
-            (_, Type::List(_) | Type::Set(_)) if wanted.merge(container.ty.item()).is_some() => {
+            (_, Type::List(_) | Type::Set(_) | Type::Frozen(_)) if wanted.merge(container.ty.item()).is_some() => {
                 self.item_type(cx, &mut container, wanted, item.pos)?;
                 self.refine(cx, &mut item, container.ty.item());
             }
@@ -2916,8 +2985,47 @@ impl<'a> Analyzer<'a> {
         Ok(Expr { kind: ExprKind::Contains { item, container, negated }, ty: Type::Bool, pos })
     }
 
+    /// `left + right` and `left * right` for tuples, if the length of the result
+    /// is not known.
+    fn tuple_binary(&mut self, cx: &Context, left: &mut Expr, op: BinaryOp, right: &mut Expr, pos: Pos) -> Result<Option<Expr>> {
+        let (a, b) = (left.ty.some(), right.ty.some());
+        let is_count = |ty| matches!(ty, Type::Int | Type::Big | Type::Bool);
+        let fits = match op {
+            BinaryOp::Add => a.is_tuple() && b.is_tuple() && (matches!(a, Type::Row(_)) || matches!(b, Type::Row(_))),
+            BinaryOp::Mul => a.is_tuple() && is_count(b) || is_count(a) && b.is_tuple(),
+            _ => false,
+        };
+        if !fits {
+            return Ok(None);
+        }
+        let mut operands = Vec::new();
+        for (operand, name) in [(left, [String::from("NoneType"), b.python_name()]), (right, [a.python_name(), "NoneType".into()])] {
+            let mut operand = std::mem::replace(operand, Expr { kind: ExprKind::None, ty: Type::None, pos });
+            self.some(&mut operand, optional::operand_error(op, false, &name[0], &name[1]));
+            operands.push(operand);
+        }
+        let mut right = operands.pop().expect("there are two");
+        if op == BinaryOp::Add {
+            let mut left = operands.remove(0);
+            let ty = Type::Unknown.row().mix(left.ty).and_then(|ty| ty.mix(right.ty));
+            let Some(ty) = ty else {
+                return err(pos, format!("unsupported operand types for +: {} and {}", left.ty, right.ty));
+            };
+            self.refine(cx, &mut left, ty);
+            self.refine(cx, &mut right, ty);
+            return Ok(Some(Expr { pos, ..Self::method_call(Method::TupleConcat, left, vec![right], ty) }));
+        }
+        if right.ty.is_tuple() {
+            right = self.tuple_to_list(right)?;
+        } else {
+            operands = vec![self.tuple_to_list(operands.remove(0))?];
+        }
+        let result = self.binary(cx, operands.remove(0), op, right, pos)?;
+        Ok(Some(Expr { pos, ..Self::list_to_tuple(result) }))
+    }
+
     fn binary(&mut self, cx: &Context, mut left: Expr, op: BinaryOp, mut right: Expr, pos: Pos) -> Result<Expr> {
-        if let (Type::Str, BinaryOp::Mod, Type::Optional(Type::Tuple(_) | Type::Dict(..))) = (left.ty.some(), op, right.ty) {
+        if let (Type::Str, BinaryOp::Mod, Type::Optional(Type::Tuple(_) | Type::Row(_) | Type::Dict(..))) = (left.ty.some(), op, right.ty) {
             return err(pos, format!("cannot format {}; check for None first", right.ty));
         }
         if left.ty.some() == Type::Str && op == BinaryOp::Mod && !right.ty.is_mixed() {
@@ -2935,8 +3043,11 @@ impl<'a> Analyzer<'a> {
         if left.ty.some() == Type::Complex || right.ty.some() == Type::Complex {
             return self.complex_binary(left, op, right, pos);
         }
-        if let (Type::Set(_), Some(code), Type::Set(_)) = (left.ty.some(), sets::operation(op), right.ty.some()) {
+        if let (true, Some(code), true) = (left.ty.some().is_set(), sets::operation(op), right.ty.some().is_set()) {
             return self.set_operation(cx, Method::SetCombine, left, op, code, right, pos);
+        }
+        if let (&ExprKind::Int(_), BinaryOp::Mul, Type::Tuple(_)) = (&left.kind, op, right.ty) {
+            std::mem::swap(&mut left, &mut right);
         }
         if let (Type::Tuple(types), BinaryOp::Mul, &ExprKind::Int(count)) = (left.ty, op, &right.kind) {
             let count = usize::try_from(count).unwrap_or(0);
@@ -2945,6 +3056,9 @@ impl<'a> Analyzer<'a> {
                 let ty = Type::tuple(indexes.iter().map(|index| types[*index]).collect());
                 return Ok(Expr { kind: ExprKind::TupleSlice { base: Box::new(left), indexes }, ty, pos });
             }
+        }
+        if let Some(result) = self.tuple_binary(cx, &mut left, op, &mut right, pos)? {
+            return Ok(result);
         }
         if op == BinaryOp::Mul {
             let (first, second) = (left.ty, right.ty);
@@ -3109,6 +3223,23 @@ impl<'a> Analyzer<'a> {
         self.specialize_in(name, None, types, None, pos)
     }
 
+    /// A function that calls itself with longer and longer tuples would need an
+    /// endless number of specializations. After some, they get tuples of any
+    /// length.
+    fn limit_lengths(&self, name: &str, types: &mut [Type]) {
+        const MAX_LENGTHS: usize = 8;
+        for (i, ty) in types.iter_mut().enumerate().filter(|(_, ty)| matches!(ty, Type::Tuple(_))) {
+            let others = self.instances.iter().filter(|instance| instance.name == name);
+            let lengths: HashSet<usize> = others
+                .filter_map(|instance| if let Type::Tuple(items) = instance.args.get(i)? { Some(items.len()) } else { None })
+                .collect();
+            let Type::Tuple(items) = ty else { continue };
+            if lengths.len() >= MAX_LENGTHS && !lengths.contains(&items.len()) {
+                *ty = ty.common_item().map_or(*ty, Type::row);
+            }
+        }
+    }
+
     /// Like [`Self::specialize`]. A function that captures variables belongs to
     /// the instance `parent` of the function around it. `keywords` are the
     /// names in `**kwargs`, if they matter.
@@ -3116,10 +3247,11 @@ impl<'a> Analyzer<'a> {
         &mut self,
         name: &str,
         parent: Option<usize>,
-        types: Vec<Type>,
+        mut types: Vec<Type>,
         keywords: Option<Vec<String>>,
         pos: Pos,
     ) -> Result<Option<usize>> {
+        self.limit_lengths(name, &mut types);
         let def = self.functions[name].def;
         if types.len() != def.params.len() {
             let count = types.len();
@@ -3300,7 +3432,7 @@ impl<'a> Analyzer<'a> {
                 arg = Box::new(bigint::widen(*arg));
                 (Builtin::Abs, Type::Big)
             }
-            ("len", Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_) | Type::View(..) | Type::Unknown) => {
+            ("len", Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Tuple(_) | Type::Row(_) | Type::View(..) | Type::Unknown) => {
                 (Builtin::Len, Type::Int)
             }
             (_, ty) => return err(pos, format!("{name}() does not support {ty} here")),
@@ -3317,7 +3449,7 @@ fn key_option(keywords: &[(String, ast::Expr)]) -> Option<&ast::Expr> {
 
 /// `format % values`
 fn percent(format: Expr, values: Expr, pos: Pos) -> Expr {
-    let values = if let Type::Tuple(_) = values.ty {
+    let values = if values.ty.is_tuple() {
         values
     } else {
         Expr { ty: Type::tuple(vec![values.ty]), pos: values.pos, kind: ExprKind::Tuple(vec![values]) }
@@ -3338,7 +3470,7 @@ fn tuple_slice(
     let number = |bound: &Option<Box<Expr>>| match bound.as_ref().map(|bound| &bound.kind) {
         None => Ok(None),
         Some(ExprKind::Int(n)) => Ok(Some(*n as i128)),
-        _ => err(pos, "the bounds of a slice of a tuple must be numbers, because they decide about its type"),
+        _ => unreachable!("checked by the caller"),
     };
     let step = number(step)?.unwrap_or(1);
     if step == 0 {
@@ -3361,7 +3493,7 @@ fn tuple_slice(
 
 const ANNOTATE: &str = "declare it, for example 'xs: list[int] = []'";
 
-const SEQUENCE_BUILTINS: &[&str] = &["list", "dict", "set", "sorted", "sum", "min", "max", "any", "all", "tuple", "reversed"];
+const SEQUENCE_BUILTINS: &[&str] = &["list", "dict", "set", "frozenset", "sorted", "sum", "min", "max", "any", "all", "tuple", "reversed"];
 
 const BUILTINS: &[&str] = &[
     "iter", "next",

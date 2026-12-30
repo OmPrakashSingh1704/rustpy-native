@@ -262,6 +262,7 @@ runtime! {
     DICT_EQUAL = "py_dict_equal"(Ptr, Ptr) -> Bool or error;
     DICT_GET = "py_dict_get"(Ptr, I64, I64) -> I64;
     DICT_POP = "py_dict_pop"(Ptr, I64, I64) -> I64 or error;
+    DICT_POP_ITEM = "py_dict_pop_item"(Ptr, Ptr, I64) -> Ptr or error;
     DICT_POP_OR = "py_dict_pop_or"(Ptr, I64, I64) -> I64;
     DICT_SET_DEFAULT = "py_dict_set_default"(Ptr, I64, I64) -> I64;
     DICT_UPDATE = "py_dict_update"(Ptr, Ptr);
@@ -299,6 +300,12 @@ runtime! {
     // The number before the line is the kind of the results.
     TUPLE_INDEX = "py_tuple_index"(Ptr, I64, I64, I64) -> I64 or error;
     TUPLE_TO_LIST = "py_tuple_to_list"(Ptr, I64, I64) -> Ptr or error;
+    TUPLE_FIND = "py_tuple_find"(Ptr, I64, I64) -> I64 or error;
+    LIST_TO_TUPLE = "py_list_to_tuple"(Ptr) -> Ptr;
+    // The number is the kind that all items get.
+    TUPLE_CONVERT = "py_tuple_convert"(Ptr, I64, I64) -> Ptr or error;
+    TUPLE_SLICE = "py_tuple_slice"(Ptr, I64, I64, I64, I64) -> Ptr or error;
+    TUPLE_CONCAT = "py_tuple_concat"(Ptr, Ptr, I64, I64) -> Ptr or error;
     TUPLE_TO_STR = "py_tuple_to_str"(Ptr) -> Ptr or error;
     TUPLE_PRINT = "py_tuple_print"(Ptr) or error;
     // Describe a class: number and name. Then the numbers of all classes it

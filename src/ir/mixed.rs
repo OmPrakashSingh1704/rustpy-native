@@ -116,7 +116,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn mixed(&mut self, value: Value, to: Type) -> Reg {
         let whole = to.members().into_iter().find(|ty| ty.is_like(value.1));
         let value = match (value.1, whole) {
-            (Type::Tuple(_), Some(ty)) => (self.convert(value, ty), ty),
+            (Type::Tuple(_) | Type::Row(_), Some(ty)) => (self.convert(value, ty), ty),
             _ => value,
         };
         let number = self.int(kind(value.1));
@@ -127,7 +127,7 @@ impl<'a> Lowering<'a> {
     /// Converts an owned mixed value to a type that includes it, where that
     /// means that a tuple in it has to look different.
     pub(super) fn remix(&mut self, value: Value, to: Type) -> Reg {
-        let differs = |(from, to): &(Type, Type)| matches!(from, Type::Tuple(_)) && from.is_like(*to) && from != to;
+        let differs = |(from, to): &(Type, Type)| from.is_tuple() && from.is_like(*to) && from != to;
         let pairs = value.1.members().into_iter().flat_map(|from| to.members().into_iter().map(move |to| (from, to)));
         let mut result = value.0;
         for (from, wanted) in pairs.filter(differs) {

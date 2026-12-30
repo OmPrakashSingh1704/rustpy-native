@@ -40,6 +40,21 @@ impl<'a> Analyzer<'a> {
         Ok(Expr { kind, ty: item.set(), pos })
     }
 
+    /// The same new set as a frozenset.
+    pub(super) fn frozen(set: Expr) -> Expr {
+        Expr { ty: if let Type::Set(item) = set.ty { item.frozen() } else { set.ty }, ..set }
+    }
+
+    /// `frozenset(...)`
+    pub(super) fn frozenset_of(&mut self, cx: &mut Context, arg: &ast::Expr, pos: Pos) -> Result<Expr> {
+        let set = self.set_of(cx, arg, pos)?;
+        Ok(match set.kind {
+            // It cannot change, so there is no need for a copy.
+            ExprKind::Method { method: Method::SetCopy, object, .. } if matches!(object.ty, Type::Frozen(_)) => *object,
+            _ => Self::frozen(set),
+        })
+    }
+
     /// `set(...)`
     pub(super) fn set_of(&mut self, cx: &mut Context, arg: &ast::Expr, pos: Pos) -> Result<Expr> {
         let list = self.sequence(cx, arg)?;
@@ -49,7 +64,7 @@ impl<'a> Analyzer<'a> {
         let is_view = matches!(&arg.kind, ast::ExprKind::MethodCall { method, .. } if method == "keys" || method == "values");
         match list.kind {
             ExprKind::Method { method: Method::SetItems, object, .. } if !self.is_builtin_call(arg, "list") => {
-                let ty = object.ty;
+                let ty = object.ty.item().set();
                 Ok(Expr { kind: ExprKind::Method { method: Method::SetCopy, object, args: Vec::new() }, ty, pos })
             }
             ExprKind::Method { method: Method::DictKeys, .. } if !is_view && !self.is_builtin_call(arg, "list") => self.set_from(cx, list, 2, pos),
@@ -77,7 +92,7 @@ impl<'a> Analyzer<'a> {
         self.item_type(cx, &mut set, common, other.pos)?;
         self.refine_item(cx, &mut other, common);
         let ty = match method {
-            Method::SetCombine => common.set(),
+            Method::SetCombine => set.ty.set_of(common),
             Method::SetCompare => Type::Bool,
             _ => Type::None,
         };
@@ -101,7 +116,7 @@ impl<'a> Analyzer<'a> {
             let ty = if method == Method::SetCombine { left.ty } else { Type::None };
             return Ok(Expr { kind: ExprKind::None, ty, pos });
         }
-        if !matches!(right.ty.some(), Type::Set(_)) {
+        if !right.ty.some().is_set() {
             return err(pos, format!("unsupported operand types for {}: {} and {}", op.symbol(), left.ty, right.ty));
         }
         let update = method == Method::SetUpdate;
@@ -119,6 +134,9 @@ impl<'a> Analyzer<'a> {
         args: &[ast::Expr],
         pos: Pos,
     ) -> Result<Expr> {
+        if matches!(set.ty, Type::Frozen(_)) && (name == "clear" || name == "pop" || name.ends_with("update") || matches!(name, "add" | "discard" | "remove")) {
+            return err(pos, format!("{} has no method '{name}'", set.ty));
+        }
         let (method, code) = match name {
             "add" | "discard" | "remove" => {
                 let [value] = args else { return err(pos, format!("{name}() takes exactly one argument, got {}", args.len())) };
@@ -140,6 +158,9 @@ impl<'a> Analyzer<'a> {
                     "clear" => (Method::SetClear, Type::None),
                     _ => (Method::SetCopy, set.ty),
                 };
+                if let ("copy", Type::Frozen(_)) = (name, set.ty) {
+                    return Ok(*set);
+                }
                 if name == "pop" {
                     self.known_items(&set)?;
                 }
@@ -172,8 +193,27 @@ impl<'a> Analyzer<'a> {
             }
             return Ok(result);
         }
+        if method == Method::SetUpdate && code != 3 && args.len() != 1 {
+            // Everything is evaluated before the set changes.
+            let mut values = vec![*set];
+            let mut lists = Vec::new();
+            for arg in args {
+                let (other, list) = self.set_operand(cx, arg)?;
+                values.push(other);
+                lists.push(list);
+            }
+            return self.shared(cx, values, pos, |s, set, others| {
+                let mut steps = Vec::new();
+                for (other, list) in others.into_iter().zip(lists) {
+                    let set = mixed::again(&set).expect("kept in a variable");
+                    steps.push(s.set_with(cx, method, set, code | list, other, pos)?);
+                }
+                steps.push(Expr { kind: ExprKind::None, ty: Type::None, pos });
+                Ok(steps)
+            });
+        }
         let [arg] = args else {
-            return err(pos, format!("{name}() is only supported with one argument, got {}", args.len()));
+            return err(pos, format!("{name}() takes exactly one argument, got {}", args.len()));
         };
         let (other, list) = self.set_operand(cx, arg)?;
         self.set_with(cx, method, *set, code | list, other, pos)

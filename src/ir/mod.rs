@@ -52,8 +52,8 @@ fn machine_type(ty: Type) -> Ty {
     match ty {
         Type::Float => Ty::F64,
         Type::Bool => Ty::Bool,
-        Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) => Ty::Ptr,
-        Type::Tuple(_) | Type::Class(_) | Type::Function(_) => Ty::Ptr,
+        Type::Big | Type::Complex | Type::Str | Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) => Ty::Ptr,
+        Type::Tuple(_) | Type::Row(_) | Type::Class(_) | Type::Function(_) => Ty::Ptr,
         Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Mixed(_) => Ty::Ptr,
         // An Unknown variable is one that is never read.
         Type::Int | Type::None | Type::Unknown => Ty::I64,
@@ -78,7 +78,8 @@ fn kind(ty: Type) -> i64 {
         Type::List(_) => 5,
         Type::Dict(..) => 6,
         Type::Set(_) => 19,
-        Type::Tuple(_) => 7,
+        Type::Frozen(_) => 24,
+        Type::Tuple(_) | Type::Row(_) => 7,
         // To the runtime, functions are objects whose attributes are what they
         // capture.
         Type::Class(_) | Type::Function(_) => 8,
@@ -106,7 +107,7 @@ fn dict_kind(ty: Type) -> i64 {
 fn contains_function(container: Type) -> &'static RuntimeFn {
     match container {
         Type::Dict(..) => &rt::DICT_CONTAINS,
-        Type::Set(_) => &rt::SET_CONTAINS,
+        Type::Set(_) | Type::Frozen(_) => &rt::SET_CONTAINS,
         _ => &rt::LIST_CONTAINS,
     }
 }
@@ -142,6 +143,7 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::ListExtreme => (&rt::LIST_EXTREME, true),
         Method::DictGet => (&rt::DICT_GET, false),
         Method::DictPop => (&rt::DICT_POP, true),
+        Method::DictPopItem => (&rt::DICT_POP_ITEM, true),
         Method::DictPopOr => (&rt::DICT_POP_OR, false),
         Method::DictSetDefault => (&rt::DICT_SET_DEFAULT, false),
         Method::DictUpdate => (&rt::DICT_UPDATE, false),
@@ -220,6 +222,9 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::StrEncode => (&rt::STR_ENCODE, true),
         Method::TupleIndex => (&rt::TUPLE_INDEX, true),
         Method::TupleToList => (&rt::TUPLE_TO_LIST, true),
+        Method::TupleConcat => (&rt::TUPLE_CONCAT, true),
+        Method::TupleFind => (&rt::TUPLE_FIND, true),
+        Method::ListToTuple => (&rt::LIST_TO_TUPLE, false),
     }
 }
 
@@ -228,8 +233,9 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
 fn argument_types(method: Method, object: Type, result: Type) -> Vec<Type> {
     let item = object.item();
     match method {
+        Method::TupleConcat => vec![result, result],
         Method::ListInsert => vec![object, Type::Unknown, item],
-        Method::ListRemove | Method::ListIndex | Method::ListCount => vec![object, item],
+        Method::ListRemove | Method::ListIndex | Method::ListCount | Method::TupleFind => vec![object, item],
         Method::SetAdd | Method::SetDiscard | Method::SetRemove => vec![object, item],
         Method::DictGet | Method::DictPopOr => vec![object, object.key(), result],
         Method::DictSetDefault => vec![object, object.key(), item],
@@ -476,7 +482,7 @@ fn circular(program: &typed::Program) -> Vec<bool> {
                 out.extend(family.map(|(id, _)| id));
             }
             Type::Function(all) => out.extend(all.0.iter().map(|info| program.classes.len() + info.id)),
-            Type::List(item) | Type::Set(item) | Type::Optional(item) => collect(*item, program, out),
+            Type::List(item) | Type::Set(item) | Type::Frozen(item) | Type::Row(item) | Type::Optional(item) => collect(*item, program, out),
             Type::Dict(key, value) => {
                 collect(*key, program, out);
                 collect(*value, program, out);
@@ -956,8 +962,8 @@ impl<'a> Lowering<'a> {
             Type::Str | Type::Bytes | Type::Complex => self.runtime_void(&rt::RELEASE, vec![value]),
             Type::List(_) => self.runtime_void(&rt::LIST_RELEASE, vec![value]),
             Type::Dict(..) => self.runtime_void(&rt::DICT_RELEASE, vec![value]),
-            Type::Set(_) => self.runtime_void(&rt::SET_RELEASE, vec![value]),
-            Type::Tuple(_) => self.runtime_void(&rt::TUPLE_RELEASE, vec![value]),
+            Type::Set(_) | Type::Frozen(_) => self.runtime_void(&rt::SET_RELEASE, vec![value]),
+            Type::Tuple(_) | Type::Row(_) => self.runtime_void(&rt::TUPLE_RELEASE, vec![value]),
             Type::Class(_) | Type::Function(_) => self.runtime_void(&rt::OBJECT_RELEASE, vec![value]),
             Type::View(..) => self.runtime_void(&rt::DICT_RELEASE, vec![value]),
             Type::Iterator(_) | Type::Coroutine(_) => self.runtime_void(&rt::GENERATOR_RELEASE, vec![value]),
@@ -1354,7 +1360,7 @@ impl<'a> Lowering<'a> {
 
     /// A conversion that does not affect who owns a value.
     fn convert_simple(&mut self, value: Value, to: Type) -> Reg {
-        if let (Type::Tuple(_), false) = (value.1.some(), value.1 == to) { value.0 } else { self.convert(value, to) }
+        if let (true, false) = (value.1.some().is_tuple(), value.1 == to) { value.0 } else { self.convert(value, to) }
     }
 
     /// Evaluates the index or key of a list, dict or string.
@@ -1739,6 +1745,13 @@ impl<'a> Lowering<'a> {
                 let inside = self.not_none(value, "TypeError: cannot unpack non-iterable NoneType object", *pos);
                 self.store_pattern(pattern, Pending::Value(inside));
             }
+            (Pattern::Tuple(_, pos), Pending::Value(value)) if matches!(value.1, Type::Row(_)) => {
+                let (kind, line) = (self.int(kind(value.1.item())), self.int(pos.line as i64));
+                let list = self.runtime(&rt::TUPLE_TO_LIST, vec![value.0, kind, line]);
+                self.unhold(value.0);
+                self.release(value);
+                self.store_pattern(pattern, Pending::Value((list, value.1.item().list())));
+            }
             (Pattern::Tuple(parts, pos), pending) if parts.iter().any(Pattern::is_starred) => {
                 self.at = *pos;
                 let value = self.finish(pending);
@@ -2067,7 +2080,7 @@ impl<'a> Lowering<'a> {
             }
             CursorKind::Dict { object, len, pos, ty, .. } => {
                 let from = self.load(cursor.next);
-                let next = if let Type::Set(_) = ty { &rt::SET_NEXT } else { &rt::DICT_NEXT };
+                let next = if ty.is_set() { &rt::SET_NEXT } else { &rt::DICT_NEXT };
                 cursor.at = self.runtime_line(next, vec![object, from, len], pos);
                 compare(self, CompareOp::Ge, cursor.at, zero)
             }
@@ -2121,7 +2134,7 @@ impl<'a> Lowering<'a> {
                 let one = self.int(1);
                 advance(self, cursor.at, one);
                 let mut parts = Vec::new();
-                let key = if let Type::Set(_) = ty { &rt::SET_ENTRY } else { &rt::DICT_ENTRY_KEY };
+                let key = if ty.is_set() { &rt::SET_ENTRY } else { &rt::DICT_ENTRY_KEY };
                 for (used, function, ty) in
                     [(*keys, key, ty.key()), (*values, &rt::DICT_ENTRY_VALUE, ty.item())]
                 {
@@ -2406,7 +2419,7 @@ impl<'a> Lowering<'a> {
                 let rhs = self.int(1);
                 self.define(|dst| Instruction::IntCompare { dst, op: CompareOp::Ne, lhs: value, rhs })
             }
-            Type::Int | Type::Unknown | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_) | Type::View(..) => {
+            Type::Int | Type::Unknown | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Tuple(_) | Type::Row(_) | Type::View(..) => {
                 let lhs = if ty.is_heap() { self.list_len(value) } else { value };
                 let rhs = self.int(0);
                 self.define(|dst| Instruction::IntCompare { dst, op: CompareOp::Ne, lhs, rhs })
@@ -2605,7 +2618,8 @@ impl<'a> Lowering<'a> {
             }
             ExprKind::Slice { base, lower, upper, step } => {
                 let later: Vec<&Expr> = lower.iter().chain(upper).chain(step).map(|e| &**e).collect();
-                let list = self.operand_before(base, &later);
+                let is_tuple = expr.ty.is_tuple();
+                let list = if is_tuple { self.operand_as(false, base, expr.ty, &later) } else { self.operand_before(base, &later) };
                 // Which end an omitted bound stands for depends on the step.
                 let omitted = lower.is_none() as i64 + 2 * upper.is_none() as i64;
                 let lower = self.int_or(lower, 0);
@@ -2616,6 +2630,9 @@ impl<'a> Lowering<'a> {
                     let omitted = self.int(omitted);
                     let function = if is_str { &rt::STR_SLICE_STEP } else { &rt::LIST_SLICE_STEP };
                     self.runtime_line(function, vec![list.value.0, lower, upper, step, omitted], expr.pos)
+                } else if is_tuple {
+                    let kind = self.int(kind(expr.ty.item()));
+                    self.runtime_line(&rt::TUPLE_SLICE, vec![list.value.0, lower, upper, kind], expr.pos)
                 } else {
                     let function = if is_str { &rt::STR_SLICE } else { &rt::LIST_SLICE };
                     self.runtime(function, vec![list.value.0, lower, upper])
@@ -2668,7 +2685,7 @@ impl<'a> Lowering<'a> {
             ExprKind::Contains { item, container, negated } => {
                 let hooks = calls_hooks(expr);
                 let wanted = match container.ty {
-                    Type::Dict(key, _) | Type::Set(key) => *key,
+                    Type::Dict(key, _) | Type::Set(key) | Type::Frozen(key) => *key,
                     Type::List(item) => *item,
                     _ => item.ty,
                 };
@@ -3018,7 +3035,11 @@ impl<'a> Lowering<'a> {
         }
         match method {
             Method::TupleIndex => regs.push(self.int(kind(expr.ty))),
-            Method::TupleToList => regs.push(self.int(kind(expr.ty.item()))),
+            Method::DictPopItem => {
+                let kinds = [object.ty.key(), object.ty.item()].map(|ty| (regs[0], ty));
+                regs.push(self.string(&tuple_kinds(&kinds)));
+            }
+            Method::TupleConcat | Method::TupleToList => regs.push(self.int(kind(expr.ty.item()))),
             _ => {}
         }
         if needs_line {
@@ -3057,7 +3078,7 @@ impl<'a> Lowering<'a> {
             self.print(inside);
             return self.enter(end);
         }
-        if let Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Bytes | Type::Big | Type::Complex | Type::Mixed(_) = ty {
+        if let Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..) | Type::Bytes | Type::Big | Type::Complex | Type::Frozen(_) | Type::Mixed(_) = ty {
             let text = self.builtin(Builtin::Str, (value, ty), Pos::default());
             self.runtime_void(&rt::PRINT_STR, vec![text]);
             return self.release((text, Type::Str));
@@ -3071,7 +3092,7 @@ impl<'a> Lowering<'a> {
             Type::List(_) => (&rt::LIST_PRINT, value),
             Type::Dict(..) => (&rt::DICT_PRINT, value),
             Type::Set(_) => (&rt::SET_PRINT, value),
-            Type::Tuple(_) => (&rt::TUPLE_PRINT, value),
+            Type::Tuple(_) | Type::Row(_) => (&rt::TUPLE_PRINT, value),
             Type::Class(_) | Type::Function(_) => (&rt::OBJECT_PRINT, value),
             Type::None => (&rt::PRINT_STR, self.string("None")),
             _ => unreachable!("handled above"),
@@ -3132,7 +3153,7 @@ impl<'a> Lowering<'a> {
             (Builtin::TypeName, Type::Class(_)) => self.runtime(&rt::OBJECT_TYPE_NAME, vec![value.0]),
             (Builtin::TypeName, Type::Iterator(_)) => self.runtime(&rt::GENERATOR_TYPE_NAME, vec![value.0]),
             (Builtin::Len, Type::View(..)) => self.list_len(value.0),
-            (Builtin::Str | Builtin::Repr, Type::Complex | Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..)) => {
+            (Builtin::Str | Builtin::Repr, Type::Complex | Type::Frozen(_) | Type::Iterator(_) | Type::Coroutine(_) | Type::Task(_) | Type::View(..)) => {
                 let kind = self.int(kind(value.1));
                 self.runtime(&rt::VALUE_REPR, vec![value.0, kind])
             }
@@ -3146,13 +3167,13 @@ impl<'a> Lowering<'a> {
             (Builtin::Big | Builtin::Narrow | Builtin::Clamp | Builtin::Index, _) => unreachable!("handled above"),
             (Builtin::Float, _) => self.to_float(value),
             (Builtin::Str | Builtin::Repr, Type::Bytes) => self.runtime(&rt::BYTES_REPR, vec![value.0]),
-            (Builtin::Len, Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Tuple(_)) => self.list_len(value.0),
+            (Builtin::Len, Type::Bytes | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Tuple(_) | Type::Row(_)) => self.list_len(value.0),
             (Builtin::Repr, Type::Str) => self.runtime(&rt::STR_REPR, vec![value.0]),
             (Builtin::Repr, Type::Class(_) | Type::Function(_)) => self.runtime(&rt::OBJECT_REPR, vec![value.0]),
             (Builtin::Str, Type::Class(_) | Type::Function(_)) => self.runtime(&rt::OBJECT_TO_STR, vec![value.0]),
             (Builtin::Len, Type::Class(_)) => self.runtime_line(&rt::OBJECT_LEN, vec![value.0], pos),
             (Builtin::Repr, _) => self.builtin(Builtin::Str, value, pos),
-            (Builtin::Str, Type::Tuple(_)) => self.runtime(&rt::TUPLE_TO_STR, vec![value.0]),
+            (Builtin::Str, Type::Tuple(_) | Type::Row(_)) => self.runtime(&rt::TUPLE_TO_STR, vec![value.0]),
             (Builtin::Str, Type::List(_)) => self.runtime(&rt::LIST_TO_STR, vec![value.0]),
             (Builtin::Str, Type::Dict(..)) => self.runtime(&rt::DICT_TO_STR, vec![value.0]),
             (Builtin::Str, Type::Set(_)) => self.runtime(&rt::SET_TO_STR, vec![value.0]),
@@ -3332,13 +3353,13 @@ impl<'a> Lowering<'a> {
                 let same = self.same_object(left, right);
                 if op == CompareOp::Ne { self.not(same) } else { same }
             }
-            (Type::List(_) | Type::Tuple(_), _) if !matches!(op, CompareOp::Eq | CompareOp::Ne) => {
-                let is_tuple = matches!(left.1, Type::Tuple(_));
+            (Type::List(_) | Type::Tuple(_) | Type::Row(_), _) if !matches!(op, CompareOp::Eq | CompareOp::Ne) => {
+                let is_tuple = left.1.is_tuple();
                 let function = if is_tuple { &rt::TUPLE_COMPARE } else { &rt::LIST_COMPARE };
                 let (op, line) = (self.int(op as i64), self.int(self.line as i64));
                 self.runtime(function, vec![left.0, right.0, op, line])
             }
-            (Type::Set(_), _) => {
+            (Type::Set(_) | Type::Frozen(_), _) => {
                 let code = match op {
                     CompareOp::Eq | CompareOp::Ne => 5,
                     CompareOp::Le => 0,
@@ -3351,10 +3372,10 @@ impl<'a> Lowering<'a> {
                 self.check_key(left.1);
                 if op == CompareOp::Ne { self.not(result) } else { result }
             }
-            (Type::List(_) | Type::Dict(..) | Type::Tuple(_), _) => {
+            (Type::List(_) | Type::Dict(..) | Type::Tuple(_) | Type::Row(_), _) => {
                 let function = match left.1 {
                     Type::Dict(..) => &rt::DICT_EQUAL,
-                    Type::Tuple(_) => &rt::TUPLE_EQUAL,
+                    Type::Tuple(_) | Type::Row(_) => &rt::TUPLE_EQUAL,
                     _ => &rt::LIST_EQUAL,
                 };
                 let equal = self.runtime(function, vec![left.0, right.0]);

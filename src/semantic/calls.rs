@@ -205,7 +205,10 @@ impl<'a> Analyzer<'a> {
                     }
                     continue;
                 }
-                let first = self.expr(cx, value)?;
+                let mut first = self.expr(cx, value)?;
+                if let Type::Row(_) = first.ty {
+                    first = self.tuple_to_list(first)?;
+                }
                 let types = match first.ty {
                     Type::Tuple(types) => types,
                     Type::Unknown => return Ok(None),

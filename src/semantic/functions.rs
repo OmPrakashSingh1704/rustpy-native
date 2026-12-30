@@ -44,16 +44,18 @@ const MAX_INSTANCES: usize = 20_000;
 /// Builtins that only work when they are called by name.
 const NOT_VALUES: &[&str] = &["range", "enumerate", "zip", "map", "filter", "reversed", "isinstance", "super", "iter", "next", "type", "issubclass"];
 
-const BUILTIN_TYPES: &[&str] = &["str", "list", "dict", "set", "tuple", "int", "float", "bool", "bytes", "complex"];
+const BUILTIN_TYPES: &[&str] = &["str", "list", "dict", "set", "frozenset", "tuple", "int", "float", "bool", "bytes", "complex"];
 
 const LIST_METHODS: &[&str] =
     &["append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse", "sort"];
-const DICT_METHODS: &[&str] = &["clear", "copy", "get", "pop", "setdefault", "update"];
+const DICT_METHODS: &[&str] = &["clear", "copy", "get", "pop", "popitem", "setdefault", "update"];
 const SET_METHODS: &[&str] = &[
     "add", "clear", "copy", "difference", "difference_update", "discard", "intersection", "intersection_update",
     "isdisjoint", "issubset", "issuperset", "pop", "remove", "symmetric_difference", "symmetric_difference_update",
     "union", "update",
 ];
+const FROZENSET_METHODS: &[&str] =
+    &["copy", "difference", "intersection", "isdisjoint", "issubset", "issuperset", "symmetric_difference", "union"];
 const STR_METHODS: &[&str] = &[
     "capitalize", "casefold", "center", "count", "endswith", "expandtabs", "find", "format", "format_map", "index", "isalnum",
     "isalpha", "isascii", "isdecimal", "isdigit", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip",
@@ -370,6 +372,7 @@ impl<'a> Analyzer<'a> {
             Type::List(_) => LIST_METHODS,
             Type::Dict(..) => DICT_METHODS,
             Type::Set(_) => SET_METHODS,
+            Type::Frozen(_) => FROZENSET_METHODS,
             Type::Str => STR_METHODS,
             _ => return err(pos, format!("{} has no attribute '{name}'", object.ty)),
         };
@@ -381,6 +384,7 @@ impl<'a> Analyzer<'a> {
             Type::List(_) => format!("built-in method {name} of list object at"),
             Type::Dict(..) => format!("built-in method {name} of dict object at"),
             Type::Set(_) => format!("built-in method {name} of set object at"),
+            Type::Frozen(_) => format!("built-in method {name} of frozenset object at"),
             _ => format!("built-in method {name} of str object at"),
         };
         let key = CallableKey::Bound { name: name.into(), instance: cx.instance, pos };
@@ -650,7 +654,7 @@ impl<'a> Analyzer<'a> {
         fn functions(ty: Type, out: &mut Vec<usize>) {
             match ty {
                 Type::Function(all) => out.extend(all.0.iter().map(|info| info.id)),
-                Type::List(item) => functions(*item, out),
+                Type::List(item) | Type::Row(item) => functions(*item, out),
                 Type::Dict(key, value) => {
                     functions(*key, out);
                     functions(*value, out);
