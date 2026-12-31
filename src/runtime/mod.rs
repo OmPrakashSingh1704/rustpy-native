@@ -558,6 +558,10 @@ natives! {
     "date_to_days"(Int, Int, Int) -> Int;
     "date_to_us"(Int, Int, Int, Int, Int, Int, Int) -> Int;
     "date_from_days"(Int) -> Int;
+    "datetime_from_us"(Int) -> Int;
+    // Adds days, seconds and microseconds to a date and time.
+    "datetime_add"(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) -> Int;
+    "is_datetime"(Int, Int, Int, Int, Int, Int, Int) -> Truth;
     "time_from_us"(Int) -> Int;
     "sys_argv"() -> Texts;
     "sys_platform"() -> Text;
@@ -594,6 +598,8 @@ natives! {
     // Patterns and templates are numbers. -1 stands for an error.
     "re_compile"(Text, Int) -> Int;
     "count_items"(Entries, Values) -> Truth;
+    // Makes the next permutation, for itertools. (the items, what is left to do at each place)
+    "permute"(Values, Values) -> Truth;
     "json_read"(Text) -> Json;
     "json_problem"() -> Text;
     "json_problem_place"() -> Int;

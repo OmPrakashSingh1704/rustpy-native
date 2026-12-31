@@ -352,6 +352,7 @@ mod heap {
             free(s);
             return new;
         }
+        forget_positions(s);
         let new = realloc(s as *mut u8, old, layout(capacity).size()) as *mut PyStr;
         if new.is_null() {
             handle_alloc_error(layout(capacity));
@@ -362,6 +363,7 @@ mod heap {
 
     #[cfg(not(rustpy_check))]
     pub unsafe fn free(s: *mut PyStr) {
+        forget_positions(s);
         free_block(s as *mut u8, layout((*s).capacity).size());
     }
 
@@ -370,6 +372,7 @@ mod heap {
     #[cfg(rustpy_check)]
     pub unsafe fn free(s: *mut PyStr) {
         let _ = dealloc as unsafe fn(*mut u8, Layout);
+        forget_positions(s);
         (*s).refs = DEAD;
         LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -760,7 +763,72 @@ pub unsafe extern "C" fn py_str_index(s: *const PyStr, index: i64, line: i64) ->
     }
     let index = index as usize;
     let ascii = chars == text.len();
-    char_str(if ascii { text.as_bytes()[index] as char } else { text.chars().nth(index).unwrap() })
+    char_str(if ascii { text.as_bytes()[index] as char } else { text[char_offset(s, index)..].chars().next().unwrap() })
+}
+
+/// Where characters begin in the texts that were read by index last. Characters take one
+/// to four bytes, so finding one means counting from the start, except in ASCII texts.
+struct Positions {
+    /// Only for comparing. `forget_positions` clears it when the text is freed or moves.
+    text: *const PyStr,
+    /// The offset of every [`Positions::STEP`]th character.
+    offsets: Vec<usize>,
+}
+
+impl Positions {
+    const STEP: usize = 16;
+}
+
+/// Four, because programs that compare texts read several in turns.
+struct LastTexts(std::cell::UnsafeCell<([Positions; 4], usize)>);
+// Only the thread that runs the program uses strings.
+unsafe impl Sync for LastTexts {}
+static LAST_TEXTS: LastTexts = {
+    const NONE: Positions = Positions { text: std::ptr::null(), offsets: Vec::new() };
+    LastTexts(std::cell::UnsafeCell::new(([NONE; 4], 0)))
+};
+
+/// The byte offset of a character, or the length of the text for the end.
+unsafe fn char_offset(s: *const PyStr, index: usize) -> usize {
+    let (text, chars) = (text(s), (*s).chars);
+    if chars == text.len() {
+        return index.min(chars);
+    }
+    if index >= chars {
+        return text.len();
+    }
+    let walk = |start: usize, count: usize| text[start..].char_indices().nth(count).map_or(text.len(), |(i, _)| start + i);
+    if index < 2 * Positions::STEP {
+        return walk(0, index);
+    }
+    let (last, next) = &mut *LAST_TEXTS.0.get();
+    let known = last.iter().position(|positions| positions.text == s).unwrap_or_else(|| {
+        let oldest = *next;
+        *next = (oldest + 1) % last.len();
+        last[oldest].text = s;
+        last[oldest].offsets.clear();
+        oldest
+    });
+    let offsets = &mut last[known].offsets;
+    // A text can only grow at its end, so the offsets found earlier stay right.
+    while offsets.len() <= index / Positions::STEP {
+        let next = offsets.last().map_or(0, |start| walk(*start, Positions::STEP));
+        offsets.push(next);
+    }
+    walk(offsets[index / Positions::STEP], index % Positions::STEP)
+}
+
+/// For a text that is freed or moves.
+#[inline(always)]
+unsafe fn forget_positions(s: *const PyStr) {
+    // Others are never in the table.
+    if (*s).chars != (*s).len {
+        for positions in &mut (*LAST_TEXTS.0.get()).0 {
+            if positions.text == s {
+                *positions = Positions { text: std::ptr::null(), offsets: Vec::new() };
+            }
+        }
+    }
 }
 
 /// Resolves the bounds of a slice. An empty one may have them in any order.
@@ -777,8 +845,7 @@ pub unsafe extern "C" fn py_str_slice(s: *const PyStr, lower: i64, upper: i64) -
     if chars == text.len() {
         return new_str(&text[range]);
     }
-    let offset = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i);
-    new_str(&text[offset(range.start)..offset(range.end)])
+    new_str(&text[char_offset(s, range.start)..char_offset(s, range.end)])
 }
 
 /// The positions that a slice with a step takes. `omitted` tells which bounds
@@ -853,6 +920,11 @@ fn str_list<'a>(parts: impl Iterator<Item = &'a str>) -> *mut PyList {
 pub unsafe extern "C" fn py_str_split(s: *const PyStr, most: i64, from_right: u8) -> *mut PyList {
     let mut rest = text(s);
     if most < 0 {
+        if (*s).chars == rest.len() {
+            let space = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r' | 0x1c..=0x1f);
+            let parts = rest.as_bytes().split(space).filter(|part| !part.is_empty());
+            return new_list(KIND_STR, parts.map(|part| new_ascii(std::str::from_utf8_unchecked(part)) as u64).collect());
+        }
         return str_list(rest.split(is_space).filter(|part| !part.is_empty()));
     }
     let mut parts = Vec::new();
@@ -944,9 +1016,17 @@ pub unsafe extern "C" fn py_str_join(separator: *const PyStr, parts: *const PyLi
     }
     let size: usize = parts.iter().map(|part| text(*part as *const PyStr).len() + between.len()).sum();
     let result = heap::allocate(size);
+    // Most separators are a single byte, which takes no call to copy.
+    let single = if let [byte] = between.as_bytes() { Some(*byte) } else { None };
     for (i, part) in parts.iter().enumerate() {
         if i > 0 {
-            push(result, between, (*separator).chars);
+            if let Some(byte) = single {
+                *bytes(result).add((*result).len) = byte;
+                (*result).len += 1;
+                (*result).chars += 1;
+            } else {
+                push(result, between, (*separator).chars);
+            }
         }
         let part = *part as *const PyStr;
         push(result, text(part), (*part).chars);
@@ -2586,6 +2666,8 @@ struct ClassData {
     special: Special,
     /// The kinds of the attributes.
     fields: Vec<i64>,
+    /// The positions and kinds of those that have to be released.
+    owning: Vec<(usize, i64)>,
     /// The attribute with the number or text that an object counts as, for the
     /// members of an `IntEnum` or `StrEnum`.
     counts_as: Option<usize>,
@@ -2625,6 +2707,7 @@ pub unsafe extern "C" fn py_class_define(id: i64, name: *const PyStr) {
         is_tracked: false,
         special,
         fields: Vec::new(),
+        owning: Vec::new(),
         counts_as: None,
         hooks: [None; 10],
     };
@@ -2652,7 +2735,11 @@ pub unsafe extern "C" fn py_class_flags(id: i64, flags: i64) {
 
 #[no_mangle]
 pub unsafe extern "C" fn py_class_field(id: i64, kind: i64) {
-    (&mut *CLASSES.0.get())[id as usize].fields.push(kind);
+    let class = &mut (&mut *CLASSES.0.get())[id as usize];
+    if !matches!(kind & 255, KIND_INT | KIND_FLOAT | KIND_BOOL | KIND_NONE) {
+        class.owning.push((class.fields.len(), kind));
+    }
+    class.fields.push(kind);
 }
 
 #[no_mangle]
@@ -2789,12 +2876,12 @@ pub unsafe extern "C" fn py_object_release(object: *mut PyObject) {
 
 unsafe fn free_object(object: *mut PyObject) {
     close_with(object);
-    let ClassData { fields, is_tracked, .. } = class_data((*object).class);
+    let ClassData { fields, owning, is_tracked, .. } = class_data((*object).class);
     if *is_tracked {
         untrack(object);
     }
-    for (i, kind) in fields.iter().enumerate() {
-        release_values(*kind, [&*attributes(object).add(i)]);
+    for (i, kind) in owning {
+        release_values(*kind, [&*attributes(object).add(*i)]);
     }
     #[cfg(not(rustpy_check))]
     {
@@ -4084,6 +4171,9 @@ impl PySet {
 
     /// Like [`Self::spot`], as [`PyDict::find_kind`] is like `find`.
     unsafe fn spot_kind<const SAME: bool>(this: *const PySet, hash: u64, from: i64, key: u64) -> Spot {
+        // Small integers are equal if their words are, and never equal to large ones.
+        let is_plain = (*this).kind == KIND_INT && (SAME || from == KIND_INT)
+            || (*this).kind == KIND_BIG && (SAME || from == KIND_BIG) && is_small(key);
         loop {
             let (size, kind) = ((*this).table.len(), (*this).kind);
             let mut removed = None;
@@ -4098,7 +4188,7 @@ impl PySet {
                 if place.hash != hash {
                     return None;
                 }
-                if kind == KIND_INT && (SAME || from == KIND_INT) {
+                if is_plain {
                     return (place.key == key).then_some(Spot::Found(at));
                 }
                 let equal = if SAME { values_equal(kind, place.key, key) } else { kinds_equal(kind, place.key, from, key) };
@@ -4489,9 +4579,15 @@ unsafe fn combine_sets(this: *const PySet, other: *const PySet, code: i64) -> *m
             let swap = is_set && set(other).len > set(this).len;
             let (large, small) = if swap { (other, this) } else { (this, other) };
             let result = Unfinished(new_set(set(this).kind));
+            // Each item of a set is there once, but comparing objects can do anything.
+            let is_new = is_set && !keys_call(set(this).kind);
             each_item(small, code, |place| {
                 if PySet::find(large, place.hash, place.key).is_some() {
-                    PySet::add(result.0, place.hash, place.key);
+                    if is_new {
+                        set_mut(result.0).put_new(place);
+                    } else {
+                        PySet::add(result.0, place.hash, place.key);
+                    }
                 }
                 true
             });

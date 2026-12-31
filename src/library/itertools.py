@@ -295,21 +295,8 @@ def _permutations(pool, r):
         return
     cycles = list(range(n, n - r, -1))
     yield tuple(pool[:r])
-    while True:
-        i = r - 1
-        while i >= 0:
-            cycles[i] -= 1
-            if cycles[i] == 0:
-                pool.append(pool.pop(i))
-                cycles[i] = n - i
-            else:
-                j = n - cycles[i]
-                pool[i], pool[j] = pool[j], pool[i]
-                yield tuple(pool[:r])
-                break
-            i -= 1
-        else:
-            return
+    while __permute(pool, cycles):
+        yield tuple(pool[:r])
 
 
 def combinations(iterable, r):
