@@ -84,6 +84,12 @@ try:
 except (KeyError, shapes.errors.AreaError) as e:
     print("again", e)
 print(1 <= randint(1, 3) <= 3, mine.twice(21))
+from dataclasses import replace
+for changes in [{"size": 3}, {"color": 1}]:
+    try:
+        print(replace(shapes.errors.Report(1, "a"), **changes))
+    except TypeError as e:
+        print(e)
 
 if __name__ == "__main__":
     print("the main program")

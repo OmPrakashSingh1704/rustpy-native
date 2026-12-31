@@ -73,6 +73,70 @@ def _join_options(first, second):
     return result
 
 
+# print(*texts, file=file, **options), with the checks in the order of CPython
+def _print_options(texts, options, file, has_file):
+    if has_file and "file" in options:
+        raise TypeError("print() got multiple values for keyword argument 'file'")
+    for name in options:
+        if name != "sep" and name != "end" and name != "file" and name != "flush":
+            raise TypeError(f"print() got an unexpected keyword argument '{name}'")
+    # Stays None if no value can be one, so that a file needs no flush() then.
+    flush = None
+    if "flush" in options:
+        value = options["flush"]
+        if isinstance(value, (bool, int)):
+            flush = bool(value)
+        elif value is not None:
+            raise NotImplementedError("print() needs a bool as 'flush' here")
+    # Python only finds out that a value has no write() when it writes.
+    no_write = ""
+    if "file" in options:
+        value = options["file"]
+        if value is None:
+            pass
+        elif isinstance(value, (str, bytes, bool, int, float, list, tuple, dict, set)):
+            no_write = type(value).__name__
+        else:
+            file = value
+    sep = " "
+    if "sep" in options:
+        value = options["sep"]
+        if isinstance(value, str):
+            sep = value
+        elif value is not None:
+            raise TypeError(f"sep must be None or a string, not {type(value).__name__}")
+    end = "\n"
+    if "end" in options:
+        value = options["end"]
+        if isinstance(value, str):
+            end = value
+        elif value is not None:
+            raise TypeError(f"end must be None or a string, not {type(value).__name__}")
+    if no_write:
+        raise AttributeError(f"'{no_write}' object has no attribute 'write'")
+    # Each text is written on its own, as Python does.
+    if flush is None:
+        print(*texts, sep=sep, end=end, file=file)
+    else:
+        print(*texts, sep=sep, end=end, file=file, flush=flush)
+
+
+# What dataclasses.replace(x, **options) and x._replace(**options) change.
+# `fields` and `taken` are names with commas between them.
+def _new_fields(options, fields, taken, class_name):
+    function = "dataclasses.replace()" if class_name else "_replace()"
+    result = {}
+    for name, value in options.items():
+        if name in taken.split(","):
+            raise TypeError(f"{function} got multiple values for keyword argument '{name}'")
+        if name not in fields.split(","):
+            if class_name:
+                raise TypeError(f"{class_name}.__init__() got an unexpected keyword argument '{name}'")
+            raise TypeError(f"Got unexpected field names: ['{name}']")
+        result[name] = value
+    return result
+
+
 # range(*values)
 def _range_parts(values):
     parts = list(values)
@@ -114,6 +178,116 @@ def _smallest(values):
     items = list(values)
     _check_several(items, "min")
     return min(items)
+
+
+# max(*values, key=key) and min(*values, key=key)
+def _largest_by(values, key):
+    items = list(values)
+    _check_several(items, "max")
+    return max(items, key=key)
+
+
+def _smallest_by(values, key):
+    items = list(values)
+    _check_several(items, "min")
+    return min(items, key=key)
+
+
+# pow(*values)
+def _pow_values(*values):
+    if len(values) == 2:
+        return pow(values[0], values[1])
+    if len(values) == 3:
+        return pow(values[0], values[1], values[2])
+    if len(values) < 2:
+        raise TypeError(f"pow() missing required argument '{'exp' if values else 'base'}' (pos {len(values) + 1})")
+    raise TypeError(f"pow() takes at most 3 arguments ({len(values)} given)")
+
+
+# divmod(*values)
+def _divmod_values(*values):
+    if len(values) != 2:
+        raise TypeError(f"divmod expected 2 arguments, got {len(values)}")
+    return divmod(values[0], values[1])
+
+
+# The value for a builtin that takes one, as in len(*values)
+def _only(name, *values):
+    if len(values) != 1:
+        if name in ["sorted", "reversed"]:
+            raise TypeError(f"{name} expected 1 argument, got {len(values)}")
+        raise TypeError(f"{name}() takes exactly one argument ({len(values)} given)")
+    return values[0]
+
+
+# sum(*values)
+def _sum_values(*values):
+    if len(values) == 0:
+        raise TypeError("sum() takes at least 1 positional argument (0 given)")
+    if len(values) > 2:
+        raise TypeError(f"sum() takes at most 2 arguments ({len(values)} given)")
+    if len(values) == 2:
+        # All values of a list have the same type. So if there is only one, as in
+        # sum(*[[1, 2]]), this must also compile for a list as the start.
+        start = values[1]
+        if isinstance(start, (list, tuple)):
+            return _add_sequences(values[0], start)
+        if isinstance(start, (dict, set, frozenset)):
+            raise TypeError(f"unsupported operand type(s) for +: '{type(start).__name__}'")
+        return _sum(values[0], start)
+    return sum(values[0])
+
+
+def _add_sequences(items, total):
+    for item in items:
+        if isinstance(total, list) and isinstance(item, list):
+            total = total + item
+        elif isinstance(total, tuple) and isinstance(item, tuple):
+            total = total + item
+        else:
+            kind = type(total).__name__
+            raise TypeError(f'can only concatenate {kind} (not "{type(item).__name__}") to {kind}')
+    return total
+
+
+# enumerate(*values)
+def _enumerate_values(*values):
+    if len(values) == 0:
+        raise TypeError("enumerate() missing required argument 'iterable'")
+    if len(values) > 2:
+        raise TypeError(f"enumerate() takes at most 2 arguments ({len(values)} given)")
+    if len(values) == 2:
+        start = values[1]
+        if isinstance(start, int):
+            return enumerate(values[0], start)
+        raise TypeError(f"'{type(start).__name__}' object cannot be interpreted as an integer")
+    return enumerate(values[0])
+
+
+# list(*values) and so on, where there can be no value
+def _list_values(*values):
+    _check_at_most_one(values, "list")
+    return list(values[0]) if values else []
+
+
+def _tuple_values(*values):
+    _check_at_most_one(values, "tuple")
+    return tuple(values[0]) if values else ()
+
+
+def _set_values(*values):
+    _check_at_most_one(values, "set")
+    return set(values[0]) if values else set()
+
+
+def _frozenset_values(*values):
+    _check_at_most_one(values, "frozenset")
+    return frozenset(values[0]) if values else frozenset()
+
+
+def _check_at_most_one(values, name):
+    if len(values) > 1:
+        raise TypeError(f"{name} expected at most 1 argument, got {len(values)}")
 
 
 def _check_several(values, name):

@@ -1,0 +1,22 @@
+TypeError print() got an unexpected keyword argument 'x'
+TypeError sep must be None or a string, not int
+TypeError end must be None or a string, not float
+AttributeError 'int' object has no attribute 'write'
+TypeError sep must be None or a string, not int
+TypeError sep must be None or a string, not int
+TypeError print() got an unexpected keyword argument 'x'
+a b
+a b
+write 'a'
+write '+'
+write 'b'
+write '\n'
+flushed
+write 'a'
+write ' '
+write 'b'
+write '!\n'
+write 'a'
+write ''
+write 'b'
+write '\n'

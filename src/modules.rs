@@ -55,6 +55,25 @@ const TYPING: &[&str] = &["typing", "__future__"];
 /// arguments there can be before them.
 const DICT_CLASSES: &[(&str, usize)] = &[("Counter¦collections", 0), ("OrderedDict¦collections", 0), ("defaultdict¦collections", 1)];
 
+/// Builtins that accept unpacked arguments, and the functions of `_builtins` that
+/// take their place. Those without one need exactly one value.
+const UNPACKING: &[(&str, Option<&str>)] = &[
+    ("pow", Some("_pow_values")),
+    ("divmod", Some("_divmod_values")),
+    ("sum", Some("_sum_values")),
+    ("enumerate", Some("_enumerate_values")),
+    ("list", Some("_list_values")),
+    ("tuple", Some("_tuple_values")),
+    ("set", Some("_set_values")),
+    ("frozenset", Some("_frozenset_values")),
+    ("sorted", None),
+    ("reversed", None),
+    ("len", None),
+    ("any", None),
+    ("all", None),
+    ("abs", None),
+];
+
 /// Its functions are builtins of the compiler, so there is no file for it.
 const ASYNCIO: &str = "asyncio";
 
@@ -1290,12 +1309,43 @@ impl<'l, 'a> Resolver<'l, 'a> {
                     false => parts.into_iter().fold(first, |all, part| Expr { kind: call("_merge", vec![all, part]), pos }).kind,
                 };
             }
-            ExprKind::Call { function, args, keywords } if keywords.is_empty() && matches!(&args[..], [Expr { kind: ExprKind::Starred(_), .. }]) => {
-                let replacements = [("zip", "_zip_rows"), ("max", "_largest"), ("min", "_smallest")];
-                if let Some((_, new)) = replacements.iter().find(|(name, _)| is_builtin(function, name)) {
-                    let Some(Expr { kind: ExprKind::Starred(values), .. }) = args.pop() else { unreachable!("checked before") };
-                    expr.kind = call(new, vec![*values]);
+            ExprKind::Call { function, args, keywords } if is_builtin(function, "zip") && keywords.is_empty() && matches!(&args[..], [Expr { kind: ExprKind::Starred(_), .. }]) => {
+                let Some(Expr { kind: ExprKind::Starred(rows), .. }) = args.pop() else { unreachable!("checked before") };
+                expr.kind = call("_zip_rows", vec![*rows]);
+            }
+            ExprKind::Call { function, args, keywords } if UNPACKING.iter().any(|(name, _)| is_builtin(function, name)) && !is_plain(args) => {
+                let (_, new) = UNPACKING.iter().find(|(name, _)| name == function).expect("just checked");
+                match new {
+                    Some(new) if keywords.is_empty() => expr.kind = call(new, std::mem::take(args)),
+                    _ => {
+                        args.insert(0, Expr { kind: ExprKind::Str(function.clone()), pos });
+                        *args = vec![Expr { kind: call("_only", std::mem::take(args)), pos }];
+                        // Such as `sum(value, start=1)`.
+                        self.replace_builtin(expr);
+                    }
                 }
+            }
+            ExprKind::Call { function, args, keywords } if ["max", "min"].iter().any(|name| is_builtin(function, name)) && !is_plain(args) => {
+                let key = match &mut keywords[..] {
+                    [] => None,
+                    [(name, _)] if name == "key" => keywords.pop().map(|(_, key)| key).filter(|key| key.kind != ExprKind::None),
+                    // Python does not allow a default with several values.
+                    _ => return,
+                };
+                let mut values = std::mem::take(args);
+                let values = match values.pop() {
+                    Some(Expr { kind: ExprKind::Starred(all), .. }) if values.is_empty() => *all,
+                    last => {
+                        values.extend(last);
+                        Expr { kind: ExprKind::List(values), pos }
+                    }
+                };
+                expr.kind = match (function == "max", key) {
+                    (true, None) => call("_largest", vec![values]),
+                    (false, None) => call("_smallest", vec![values]),
+                    (true, Some(key)) => call("_largest_by", vec![values, key]),
+                    (false, Some(key)) => call("_smallest_by", vec![values, key]),
+                };
             }
             ExprKind::Call { function, args, keywords } if is_builtin(function, "sum") && is_plain(args) => {
                 let start = match (&args[..], &mut keywords[..]) {

@@ -1,0 +1,9 @@
+24 6.25 6
+made once
+made once
+(2, 1) 343 (3.0, 1.5) (-4, 1)
+pow 3 2 (2, 1)
+515377520732011331036461129765621272702107522001 (142857142857142857142857142857, 1)
+TypeError pow() missing required argument 'exp' (pos 2)
+TypeError pow() takes at most 3 arguments (4 given)
+ZeroDivisionError integer division or modulo by zero

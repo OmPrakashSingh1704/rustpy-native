@@ -1,0 +1,36 @@
+1-a
+
+1-2-3!
+1+2
+1-2?
+1 2!
+1-2
+a|
+b
+a b|
+LOG 1 2
+LOG-1-b
+LOG-3!
+LOG 4
+LOG-5
+LOG 6
+['1-2', '3 4.']
+str str
+str-str-str
+format
+sep must be None or a string, not int
+print() got an unexpected keyword argument 'color'
+'str' object has no attribute 'write'
+print() got multiple values for keyword argument 'file'
+Item(size=5, name='a', tags=[1, 2, 3], weight=1.5) 6 A 6 3.0
+Item(size=1, name='a', tags=[1, 2, 3], weight=1.5) Item(size=5, name='b', tags=[1, 2, 3], weight=1.5) Item(size=1, name='a', tags=[1, 2, 3], weight=2.5) Item(size=5, name='c', tags=[1, 2, 3], weight=1.5)
+Item(size=7, name='d', tags=[1, 2, 3], weight=1.5)
+Item.__init__() got an unexpected keyword argument 'color'
+dataclasses.replace() got multiple values for keyword argument 'size'
+Point(x=3, y=2) Point(x=3, y=4) Point(x=1, y=2) True
+value 1
+value 3
+value {'x': 4}
+Point(x=4, y=3)
+Pair(a=5, b=2) Pair(a=5, b=3) Pair(a=1, b=8)
+Got unexpected field names: ['cd']
