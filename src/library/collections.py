@@ -628,7 +628,9 @@ class ChainMap:
 
     def _keys(self):
         # In the order of CPython: those of the last dict first. keys() also
-        # works where the dicts are of several classes.
+        # works where the dicts are of several classes. Loops in this class go
+        # through this dict, not through iter(self), which would be a generator,
+        # and a generator makes the whole program check for exceptions.
         keys = {}
         for mapping in reversed(self.maps):
             for key in mapping.keys():
@@ -689,7 +691,7 @@ class ChainMap:
 
     def update(self, other, /):
         if isinstance(other, ChainMap):
-            for key in other:
+            for key in other._keys():
                 self.maps[0][key] = other[key]
         else:
             self.maps[0].update(other)
@@ -710,7 +712,7 @@ class ChainMap:
 
     def _dict(self):
         found = {}
-        for key in self:
+        for key in self._keys():
             found[key] = self[key]
         return found
 
@@ -770,10 +772,10 @@ class _ChainValues:
         return len(self._chain)
 
     def __iter__(self):
-        return iter([self._chain[key] for key in self._chain])
+        return iter([self._chain[key] for key in self._chain._keys()])
 
     def __contains__(self, value):
-        for key in self._chain:
+        for key in self._chain._keys():
             if self._chain[key] == value:
                 return True
         return False
@@ -790,7 +792,7 @@ class _ChainItems:
         return len(self._chain)
 
     def __iter__(self):
-        return iter([(key, self._chain[key]) for key in self._chain])
+        return iter([(key, self._chain[key]) for key in self._chain._keys()])
 
     def __contains__(self, item):
         key, value = item
