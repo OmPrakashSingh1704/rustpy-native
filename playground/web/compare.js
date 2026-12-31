@@ -1,4 +1,4 @@
-// Measures a program with rustpy and with CPython, both as WebAssembly in this
+// Measures a program with natrix and with CPython, both as WebAssembly in this
 // browser. The page ends this worker to stop a measurement.
 import { MEASURE, RUNS, TIME, typical } from "./measure.js";
 import { run } from "./run.js";

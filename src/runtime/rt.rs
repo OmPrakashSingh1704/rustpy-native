@@ -40,7 +40,7 @@ fn run_program() -> i32 {
             py_object_release(raised);
         }
         release_postponed();
-        #[cfg(rustpy_check)]
+        #[cfg(natrix_check)]
         collect_circles();
     }
     close_files();
@@ -54,14 +54,14 @@ static OUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 fn flush() {
     let mut out = OUT.lock().unwrap();
-    #[cfg(rustpy_module)]
+    #[cfg(natrix_module)]
     {
         // Python code can run now, and use this again.
         let text = std::mem::take(&mut *out);
         drop(out);
         python::print(&text);
     }
-    #[cfg(not(rustpy_module))]
+    #[cfg(not(natrix_module))]
     {
         if system::print(&out).is_err() {
             // Nobody is reading any more, for example after `| head`.
@@ -257,7 +257,7 @@ pub struct PyStr {
 
 const IMMORTAL: i64 = -1;
 /// Marks a freed string in checked builds.
-#[cfg(rustpy_check)]
+#[cfg(natrix_check)]
 const DEAD: i64 = i64::MIN;
 const HEADER: usize = size_of::<PyStr>();
 
@@ -315,7 +315,7 @@ mod heap {
         }
     }
 
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     pub unsafe fn free_block(block: *mut u8, size: usize) {
         let class = size / STEP;
         if class <= CLASSES {
@@ -334,7 +334,7 @@ mod heap {
         unsafe {
             let block = allocate_block(size) as *mut PyStr;
             block.write(PyStr { refs: 1, len: 0, capacity: size - HEADER, chars: 0 });
-            #[cfg(rustpy_check)]
+            #[cfg(natrix_check)]
             LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             block
         }
@@ -344,7 +344,7 @@ mod heap {
     pub unsafe fn grow(s: *mut PyStr, capacity: usize) -> *mut PyStr {
         let old = layout((*s).capacity);
         // Checked builds always move, to expose stale pointers.
-        if old.size() <= STEP * CLASSES || cfg!(rustpy_check) {
+        if old.size() <= STEP * CLASSES || cfg!(natrix_check) {
             let new = allocate(capacity);
             std::ptr::copy_nonoverlapping(bytes(s), bytes(new), (*s).len);
             (*new).len = (*s).len;
@@ -361,7 +361,7 @@ mod heap {
         new
     }
 
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     pub unsafe fn free(s: *mut PyStr) {
         forget_positions(s);
         free_block(s as *mut u8, layout((*s).capacity).size());
@@ -369,7 +369,7 @@ mod heap {
 
     /// Checked builds keep freed strings, marked as dead, so that any later
     /// use is noticed.
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     pub unsafe fn free(s: *mut PyStr) {
         let _ = dealloc as unsafe fn(*mut u8, Layout);
         forget_positions(s);
@@ -378,10 +378,10 @@ mod heap {
     }
 }
 
-#[cfg(rustpy_check)]
+#[cfg(natrix_check)]
 static LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
-#[cfg(rustpy_check)]
+#[cfg(natrix_check)]
 fn check_leaks() {
     let live = LIVE.load(std::sync::atomic::Ordering::Relaxed);
     if live != 0 {
@@ -389,12 +389,12 @@ fn check_leaks() {
     }
 }
 
-#[cfg(not(rustpy_check))]
+#[cfg(not(natrix_check))]
 fn check_leaks() {}
 
 /// Works for all objects, since each starts with its reference count.
 unsafe fn check_alive<T>(_object: *const T) {
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     if matches!(*(_object as *const i64), DEAD | 0) {
         fatal("reference counting bug: a freed object was used");
     }
@@ -1789,7 +1789,7 @@ unsafe fn edit<R>(list: *mut PyList, change: impl FnOnce(&mut Vec<u64>) -> R) ->
 
 /// Takes ownership of the items.
 fn new_list(kind: i64, items: Vec<u64>) -> *mut PyList {
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut items = std::mem::ManuallyDrop::new(items);
     let (len, capacity) = (items.len(), items.capacity());
@@ -1814,9 +1814,9 @@ pub unsafe extern "C" fn py_list_release(list: *mut PyList) {
     let kind = (*list).kind;
     let items = Vec::from_raw_parts((*list).items, (*list).len, (*list).capacity);
     release_values(kind, &items);
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     drop(Box::from_raw(list));
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     {
         // Kept, marked as dead and without items, so that later use is noticed.
         (*list).refs = DEAD;
@@ -2429,7 +2429,7 @@ pub unsafe extern "C" fn py_tuple_new(kinds: *const PyStr, len: i64) -> *mut PyT
 }
 
 unsafe fn new_tuple(kinds: *const u8, len: i64) -> *mut PyTuple {
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tuple = heap::allocate_block(tuple_size(len as usize)) as *mut PyTuple;
     tuple.write(PyTuple {
@@ -2457,9 +2457,9 @@ pub unsafe extern "C" fn py_tuple_release(tuple: *mut PyTuple) {
     for (i, item) in std::slice::from_raw_parts(tuple.add(1) as *const u64, len).iter().enumerate() {
         release_values(tuple_kind(tuple, i), [item]);
     }
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     heap::free_block(tuple as *mut u8, tuple_size(len));
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     {
         // Kept, marked as dead and empty, so that later use is noticed.
         (*tuple).refs = DEAD;
@@ -2818,7 +2818,7 @@ unsafe fn attributes(object: *mut PyObject) -> *mut u64 {
 
 #[no_mangle]
 pub unsafe extern "C" fn py_object_new(class: i64) -> *mut PyObject {
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let class = class as usize;
     let data = class_data(class);
@@ -2883,12 +2883,12 @@ unsafe fn free_object(object: *mut PyObject) {
     for (i, kind) in owning {
         release_values(*kind, [&*attributes(object).add(*i)]);
     }
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     {
         let hidden = if *is_tracked { HIDDEN } else { 0 };
         heap::free_block((object as *mut u8).sub(hidden), object_size(fields.len()) + hidden);
     }
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     {
         // Kept and marked as dead, so that later use is noticed.
         (*object).refs = DEAD;
@@ -3671,7 +3671,7 @@ unsafe fn dict_mut<'a>(dict: *mut PyDict) -> &'a mut PyDict {
 }
 
 fn new_dict(kind: i64, len: usize, entries: Vec<Entry>, first: usize, table: Vec<u32>) -> *mut PyDict {
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Box::into_raw(Box::new(PyDict { refs: 1, len, kind, entries, first, table }))
 }
@@ -3703,9 +3703,9 @@ pub unsafe extern "C" fn py_dict_release(this: *mut PyDict) {
     }
     let kind = (*this).kind;
     release_entries(kind, &std::mem::take(&mut (*this).entries));
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     drop(Box::from_raw(this));
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     {
         // Kept, marked as dead and empty, so that later use is noticed.
         (*this).refs = DEAD;
@@ -4327,7 +4327,7 @@ unsafe fn set_mut<'a>(set: *mut PySet) -> &'a mut PySet {
 }
 
 fn new_set(kind: i64) -> *mut PySet {
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Box::into_raw(Box::new(PySet { refs: 1, len: 0, kind, table: vec![FREE_PLACE; 8], fill: 0, finger: 0 }))
 }
@@ -4384,9 +4384,9 @@ pub unsafe extern "C" fn py_set_release(this: *mut PySet) {
     (*this).refs -= 1;
     if (*this).refs == 0 {
         release_places((*this).kind, &std::mem::take(&mut (*this).table));
-        #[cfg(not(rustpy_check))]
+        #[cfg(not(natrix_check))]
         drop(Box::from_raw(this));
-        #[cfg(rustpy_check)]
+        #[cfg(natrix_check)]
         {
             // Kept, marked as dead, so that later use is noticed.
             (*this).refs = DEAD;
@@ -5681,7 +5681,7 @@ pub unsafe extern "C" fn py_generator_new(
     result_kind: i64,
     is_coroutine: u8,
 ) -> *mut PyGenerator {
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let this = heap::allocate_block(generator_size(places as usize)) as *mut PyGenerator;
     this.write(PyGenerator {
@@ -5881,9 +5881,9 @@ pub unsafe extern "C" fn py_generator_release(this: *mut PyGenerator) {
     (*this).refs = 1;
     drop_values(this);
     (*this).refs = 0;
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     heap::free_block(this as *mut u8, generator_size((*this).len));
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     {
         (*this).refs = DEAD;
         LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -6080,7 +6080,7 @@ unsafe fn event_loop(line: i64) -> Option<&'static mut EventLoop> {
 }
 
 unsafe fn new_task(work: Work, result_kind: i64) -> *mut PyTask {
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Box::into_raw(Box::new(PyTask {
         refs: 1,
@@ -6133,9 +6133,9 @@ pub unsafe extern "C" fn py_task_release(this: *mut PyTask) {
     if (*this).done {
         release_values((*this).result_kind, [&(*this).result]);
     }
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     drop(Box::from_raw(this));
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     {
         (*this).refs = DEAD;
         LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);

@@ -4,7 +4,7 @@ import io
 import os
 import sys
 
-path = "rustpy_test_objects.txt"
+path = "natrix_test_objects.txt"
 
 
 def attempt(label, action):

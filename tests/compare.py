@@ -19,7 +19,7 @@ if sys.argv[1:]:
     paths = [path for path in paths if path.stem in sys.argv[1:]]
 subprocess.run(["cargo", "build", "--release"], cwd=root, check=True)
 target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
-compiler = target / "release" / ("rustpy.exe" if os.name == "nt" else "rustpy")
+compiler = target / "release" / ("natrix.exe" if os.name == "nt" else "natrix")
 
 
 def output(*command):
@@ -31,9 +31,9 @@ def output(*command):
 
 def differences(path):
     expected, found = output(sys.executable, str(path)), output(str(compiler), "run", str(path))
-    lines = [f"  line {i}\n    CPython: {a}\n    rustpy:  {b}" for i, (a, b) in enumerate(zip(expected, found), 1) if a != b]
+    lines = [f"  line {i}\n    CPython: {a}\n    natrix:  {b}" for i, (a, b) in enumerate(zip(expected, found), 1) if a != b]
     if len(expected) != len(found):
-        lines.append(f"  CPython prints {len(expected)} lines, rustpy {len(found)}")
+        lines.append(f"  CPython prints {len(expected)} lines, natrix {len(found)}")
     return lines
 
 

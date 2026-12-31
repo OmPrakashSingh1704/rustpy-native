@@ -1,22 +1,19 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
-    <img src="docs/logo-light.png" alt="RustPy" width="320">
-  </picture>
+  <img src="docs/logo.png" alt="Natrix" width="360">
 </p>
 
-# rustpy-native
+# Natrix
 
-[![CI](https://github.com/rustpy-native/rustpy-native/actions/workflows/ci.yml/badge.svg)](https://github.com/rustpy-native/rustpy-native/actions/workflows/ci.yml)
+[![CI](https://github.com/natrix-lang/natrix-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/natrix-lang/natrix-lang/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
 An ahead-of-time compiler, written in Rust, from a subset of Python to native
 executables. The executables need neither Python nor Rust to run.
 
-**[Try the demo](https://rustpy-native.github.io/rustpy-native/)**: type Python, run it, compare its speed with
+**[Try the demo](https://natrix-lang.github.io/natrix-lang/)**: type Python, run it, compare its speed with
 CPython, and see every stage of the compiler, down to machine code. All of it happens in your browser, where programs can do
 everything but use files. For the real thing without installing anything,
-[open a Codespace](https://codespaces.new/rustpy-native/rustpy-native).
+[open a Codespace](https://codespaces.new/natrix-lang/natrix-lang).
 
 ```python
 # examples/primes.py
@@ -40,7 +37,7 @@ print(sum(p * p for p in take(100, primes())))
 ```
 
 ```console
-$ rustpy build examples/primes.py -o primes
+$ natrix build examples/primes.py -o primes
 $ ./primes
 2 3 5 7 11 13 17 19 23 29 31 37
 8384727
@@ -52,7 +49,7 @@ different types, as in `[1, "a", 2.5]`; only such values carry their type along 
 program runs, which makes them slower. What the compiler accepts behaves as in CPython, which the tests
 check. What it does not support is an error that points at the source, not a
 different result; the few differences are listed in the
-[issues labelled "limitation"](https://github.com/rustpy-native/rustpy-native/issues?q=is%3Aissue+label%3Alimitation).
+[issues labelled "limitation"](https://github.com/natrix-lang/natrix-lang/issues?q=is%3Aissue+label%3Alimitation).
 
 > [!NOTE]
 > This is a young project. It compiles programs that use plain Python and small parts
@@ -62,7 +59,7 @@ different result; the few differences are listed in the
 
 ## Speed
 
-| Program | CPython 3.13 | rustpy | Faster |
+| Program | CPython 3.13 | natrix | Faster |
 | --- | ---: | ---: | ---: |
 | `mandelbrot`: arithmetic with floats | 534 ms | 22 ms | 24x |
 | `methods`: calling a method 3 million times | 530 ms | 32 ms | 17x |
@@ -84,7 +81,7 @@ You need [Rust](https://rustup.rs), also to *use* the compiler: `rustc` links th
 programs.
 
 ```
-cargo install --git https://github.com/rustpy-native/rustpy-native rustpy-native
+cargo install --git https://github.com/natrix-lang/natrix-lang natrix-lang
 ```
 
 On Windows, install the Visual Studio C++ Build Tools as well, or use the toolchain
@@ -93,10 +90,10 @@ that brings its own linker: `rustup default stable-x86_64-pc-windows-gnu`.
 ## Use
 
 ```
-rustpy build FILE.py [-o OUTPUT]         compile to an executable
-rustpy build --module FILE.py            compile to a module that CPython can import
-rustpy run FILE.py [ARGUMENT...]         compile and run
-rustpy emit tokens|ast|ir|clif|asm FILE.py   print a stage of the compiler
+natrix build FILE.py [-o OUTPUT]         compile to an executable
+natrix build --module FILE.py            compile to a module that CPython can import
+natrix run FILE.py [ARGUMENT...]         compile and run
+natrix emit tokens|ast|ir|clif|asm FILE.py   print a stage of the compiler
 ```
 
 The first build takes a few seconds longer, because it compiles the runtime library.
@@ -116,7 +113,7 @@ def distance(a: str, b: str) -> int:
 ```
 
 ```console
-$ rustpy build --module matching.py
+$ natrix build --module matching.py
 $ python -c "import matching; print(matching.distance('kitten', 'sitting'))"
 3
 ```
@@ -221,7 +218,7 @@ with FastAPI.
 ## Documentation
 
 - [How the compiler works](docs/ARCHITECTURE.md)
-- [What is missing or different](https://github.com/rustpy-native/rustpy-native/issues?q=is%3Aissue+label%3Alimitation), by topic
+- [What is missing or different](https://github.com/natrix-lang/natrix-lang/issues?q=is%3Aissue+label%3Alimitation), by topic
 - [How to contribute](CONTRIBUTING.md)
 - [Changes](CHANGELOG.md)
 

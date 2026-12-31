@@ -2,8 +2,8 @@
 //!
 //! The `.out` files next to `tests/programs/*.py` were written by CPython.
 
-use rustpy_native::driver::{build_files, compile_files, compile_to_ir, TempDir};
-use rustpy_native::modules::Sources;
+use natrix_lang::driver::{build_files, compile_files, compile_to_ir, TempDir};
+use natrix_lang::modules::Sources;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -931,7 +931,7 @@ known(True)
 #[test]
 fn listings() {
     let (module, _) = compile_to_ir("def twice(n):\n    return n + n\nprint(twice(4))").unwrap();
-    let (_, listing) = rustpy_native::codegen::compile(&module, true).unwrap();
+    let (_, listing) = natrix_lang::codegen::compile(&module, true).unwrap();
     for text in [&listing.clif, &listing.asm] {
         assert!(text.contains("; twice\n"), "{text}");
     }
@@ -940,7 +940,7 @@ fn listings() {
 
 #[test]
 fn functions_for_python() {
-    use rustpy_native::python::exports;
+    use natrix_lang::python::exports;
     let notes = |text: &str| exports("m", text).unwrap().notes.into_iter().map(|(pos, note)| format!("{} {note}", pos.line)).collect::<Vec<_>>();
     let known = "def f(x: int): return x\n";
     assert_eq!(notes(known), Vec::<String>::new());

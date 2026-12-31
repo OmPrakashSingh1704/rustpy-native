@@ -1,17 +1,17 @@
-use rustpy_native::driver::{self, BuildError, TempDir};
-use rustpy_native::error::CompileError;
-use rustpy_native::modules::Sources;
-use rustpy_native::{codegen, lexer, parser};
+use natrix_lang::driver::{self, BuildError, TempDir};
+use natrix_lang::error::CompileError;
+use natrix_lang::modules::Sources;
+use natrix_lang::{codegen, lexer, parser};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 const USAGE: &str = "\
 Usage:
-    rustpy build FILE.py [-o OUTPUT]             compile to a native executable
-    rustpy build --module FILE.py [-o OUTPUT]    compile to a module that Python can import
-    rustpy run [--check] FILE.py [ARGUMENT...]   compile and run; --check verifies
+    natrix build FILE.py [-o OUTPUT]             compile to a native executable
+    natrix build --module FILE.py [-o OUTPUT]    compile to a module that Python can import
+    natrix run [--check] FILE.py [ARGUMENT...]   compile and run; --check verifies
                                                  reference counting
-    rustpy emit tokens|ast|ir|clif|asm FILE.py   print an intermediate stage";
+    natrix emit tokens|ast|ir|clif|asm FILE.py   print an intermediate stage";
 
 fn main() -> ExitCode {
     // Syntax trees are walked recursively, so allow for deep ones.

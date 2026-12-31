@@ -4,8 +4,8 @@
 source -> lexer -> parser -> modules -> semantic -> ir -> codegen (Cranelift) -> driver (link with runtime) -> executable
 ```
 
-`rustpy emit` prints what the stages make of a program, and the
-[demo](https://rustpy-native.github.io/rustpy-native/) shows the same in a browser.
+`natrix emit` prints what the stages make of a program, and the
+[demo](https://natrix-lang.github.io/natrix-lang/) shows the same in a browser.
 
 | Stage | Where | What it does |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ source -> lexer -> parser -> modules -> semantic -> ir -> codegen (Cranelift) ->
 | Runtime | `src/runtime` | Strings, lists, dicts, files, errors and so on, written in Rust with the standard library only. |
 
 The runtime is not a dependency but text inside the compiler. `rustc` compiles it on the
-first build, and the result is kept in `rustpy-runtime` next to the compiler's executable.
+first build, and the result is kept in `natrix-runtime` next to the compiler's executable.
 The table in `src/runtime/mod.rs` tells the code generator the signature of each function,
 and must match the functions themselves.
 
@@ -202,7 +202,7 @@ error ends them.
 
 ## Modules for CPython
 
-`rustpy build --module` compiles a small program that imports the file, so all stages work as
+`natrix build --module` compiles a small program that imports the file, so all stages work as
 usual. `src/python.rs` writes this program as Python code: for each function that CPython can
 call, one that converts the arguments as the annotations say, calls it, and converts the
 result as its type says. `src/library/_python.py` has the functions for that. The function
@@ -234,7 +234,7 @@ Pointers have 32 bits in WebAssembly, so the places of fields differ; the runtim
 they are where the code generator expects them. `playground/web/run.js` joins a program and the
 runtime, which share one memory. A worker runs it, and the page ends the worker to stop it.
 
-After each run, `playground/web/compare.js` measures the program with rustpy and with CPython,
+After each run, `playground/web/compare.js` measures the program with natrix and with CPython,
 which comes from [Pyodide](https://pyodide.org) on the jsDelivr CDN. Both are WebAssembly, so
 the comparison is fair, but its numbers are not those of native programs. If someone asks for
 it, the page also loads [RustPython](https://rustpython.github.io), an interpreter written in

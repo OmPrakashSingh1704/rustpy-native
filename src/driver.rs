@@ -129,7 +129,7 @@ fn runtime_library(temp: &Path, check: bool, module: bool) -> std::result::Resul
     let text = if module { [runtime::SOURCE, runtime::PYTHON_SOURCE].concat() } else { runtime::SOURCE.into() };
     (&text, version, check).hash(&mut hasher);
     let name = format!("libruntime-{:016x}.rlib", hasher.finish());
-    let cache = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("rustpy-runtime")));
+    let cache = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("natrix-runtime")));
     let cached = cache.as_ref().map(|dir| dir.join(&name));
     if let Some(path) = cached.as_ref().filter(|path| path.exists()) {
         return Ok(path.clone());
@@ -141,7 +141,7 @@ fn runtime_library(temp: &Path, check: bool, module: bool) -> std::result::Resul
     rustc(|c| {
         // With one codegen unit, linking `start` brings in every function.
         c.args(["--crate-name=runtime", "--crate-type=rlib", "-Copt-level=2", "-Ccodegen-units=1"]);
-        c.args(check.then_some("--cfg=rustpy_check")).args(module.then_some("--cfg=rustpy_module")).arg("-o").arg(&library).arg(&source);
+        c.args(check.then_some("--cfg=natrix_check")).args(module.then_some("--cfg=natrix_module")).arg("-o").arg(&library).arg(&source);
     })?;
     if let (Some(dir), Some(path)) = (cache, cached) {
         // Renaming makes the file appear at once, complete. Failing to keep it
@@ -181,7 +181,7 @@ impl TempDir {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let count = COUNTER.fetch_add(1, Ordering::Relaxed);
         let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("rustpy-{}-{time}-{count}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("natrix-{}-{time}-{count}", std::process::id()));
         // Fails if the path exists, so nobody else's directory is used.
         std::fs::create_dir(&path)?;
         Ok(TempDir(path))

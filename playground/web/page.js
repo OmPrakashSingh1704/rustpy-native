@@ -215,7 +215,7 @@ function showBars() {
   }
 }
 
-/// Says how fast rustpy is, compared with the others that are measured.
+/// Says how fast natrix is, compared with the others that are measured.
 function verdict() {
   const { native } = measured, faster = [], others = [];
   const times = (ratio) => `${ratio < 9.95 ? ratio.toFixed(1) : Math.round(ratio)}×`;
@@ -227,10 +227,10 @@ function verdict() {
     const least = other.unfinished || native.time < LEAST ? "at least " : "";
     if (b / a >= clear) faster.push(`${least}${times(b / a)} faster than ${name}`);
     else if (other.unfinished) continue;
-    else if (a / b >= clear) others.push(`${name} is ${times(a / b)} faster than rustpy.`);
-    else others.push(`rustpy and ${name} take about the same time.`);
+    else if (a / b >= clear) others.push(`${name} is ${times(a / b)} faster than natrix.`);
+    else others.push(`natrix and ${name} take about the same time.`);
   }
-  if (faster.length) others.unshift(`rustpy is ${faster.join(" and ")}.`);
+  if (faster.length) others.unshift(`natrix is ${faster.join(" and ")}.`);
   return others.join(" ") || "Too short to compare. Try a program with more to do, such as a loop.";
 }
 
@@ -251,7 +251,7 @@ function watch(name, label) {
 
 /// Says how a result came about. `note` is about the last one.
 function conclude(note = "") {
-  const runs = [["rustpy", measured.native], ["CPython", measured.python], ["RustPython", measured.third]]
+  const runs = [["natrix", measured.native], ["CPython", measured.python], ["RustPython", measured.third]]
     .filter(([, found]) => found?.runs).map(([name, { runs }]) => `${runs === 1 ? "1 run" : `${runs} runs`} of ${name}`);
   const list = `${runs.slice(0, -1).join(", ")} and ${runs.at(-1)}`;
   $("speed-text").textContent = `${verdict()} Measured in ${list}.${note}`;
@@ -263,7 +263,7 @@ function showComparison(data) {
   const different = " They printed different things, as programs with random numbers or times do.";
   if (data.stage === "native") {
     measuring = comparer;
-    text.textContent = "Measuring rustpy…";
+    text.textContent = "Measuring natrix…";
   } else if (data.stage === "python") {
     measured = { native: data.native };
     showBars();

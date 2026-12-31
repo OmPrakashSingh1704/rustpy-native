@@ -4,7 +4,7 @@
 
 CPython is the one that runs this script; RustPython is downloaded. All three run
 `tests/speed/features.py`, which has a function for each feature, and the programs in
-`benchmarks`. This fails if rustpy is not the fastest in one of them, or if the results
+`benchmarks`. This fails if natrix is not the fastest in one of them, or if the results
 differ. Close the programs that keep your computer busy, as they make all times longer.
 """
 import concurrent.futures
@@ -28,7 +28,7 @@ PROGRAMS = sorted(path for path in (root / "benchmarks").glob("*.py") if path.na
 # other work of the computer can make a run slower, but nothing makes one faster.
 ROUNDS, MOST_ROUNDS = 3, 12
 # RustPython has a fast library for big integers, and neither is clearly ahead. Here,
-# rustpy may take a little longer, by this factor.
+# natrix may take a little longer, by this factor.
 ABOUT_EQUAL = {("big_integer_powers", "RustPython"): 1.5, ("big_integer_to_text", "RustPython"): 1.5}
 
 # The version that the demo page has, too.
@@ -81,7 +81,7 @@ def run(command, folder, environment):
 
 def main():
     subprocess.run(["cargo", "build", "--release", "--locked"], cwd=root, check=True)
-    compiler = target / "release" / ("rustpy.exe" if os.name == "nt" else "rustpy")
+    compiler = target / "release" / ("natrix.exe" if os.name == "nt" else "natrix")
     interpreter, library = rustpython()
     plain = {**os.environ, "PYTHONUTF8": "1"}
     with tempfile.TemporaryDirectory() as folder:
@@ -96,7 +96,7 @@ def main():
             executables = dict(zip(paths, [first, *pool.map(build, paths[1:])]))
         python = f"CPython {platform.python_version()}"
         commands = {
-            "rustpy": (lambda path: [executables[path]], plain),
+            "natrix": (lambda path: [executables[path]], plain),
             "CPython": (lambda path: [sys.executable, path], plain),
             "RustPython": (lambda path: [interpreter, path], {**plain, "RUSTPYTHONPATH": str(library)}),
         }
@@ -114,12 +114,12 @@ def main():
             return [feature for feature, _, _ in found]
 
         def is_faster(feature, other):
-            return best[feature, "rustpy"] < best[feature, other] * ABOUT_EQUAL.get((feature, other), 1)
+            return best[feature, "natrix"] < best[feature, other] * ABOUT_EQUAL.get((feature, other), 1)
 
-        print(f"\n{'Milliseconds':26}{'rustpy':>10}{python:>16}{'RustPython':>12}")
+        print(f"\n{'Milliseconds':26}{'natrix':>10}{python:>16}{'RustPython':>12}")
         problems = []
         for path in paths:
-            features = measure(path, "rustpy")
+            features = measure(path, "natrix")
             for name in ("CPython", "RustPython"):
                 if measure(path, name) != features:
                     sys.exit(f"{path.name} does not measure the same with {name}")
@@ -127,7 +127,7 @@ def main():
                 slower = {name for name in ("CPython", "RustPython") for feature in features if not is_faster(feature, name)}
                 if round >= ROUNDS and not slower:
                     break
-                measure(path, "rustpy")
+                measure(path, "natrix")
                 if round < ROUNDS:
                     measure(path, "CPython")
                 # The others get another chance too, where it matters.
@@ -137,14 +137,14 @@ def main():
                 times = [best[feature, name] for name in commands]
                 print(f"{feature:26}{times[0]:10.3f}{times[1]:16.3f}{times[2]:12.3f}", flush=True)
                 for name in ("CPython", "RustPython"):
-                    if results[feature, name] != results[feature, "rustpy"]:
+                    if results[feature, name] != results[feature, "natrix"]:
                         problems.append(f"{feature}: {name} has another result")
                     if not is_faster(feature, name):
-                        problems.append(f"{feature}: {best[feature, 'rustpy'] / best[feature, name]:.2f} times as long as {name}")
+                        problems.append(f"{feature}: {best[feature, 'natrix'] / best[feature, name]:.2f} times as long as {name}")
     if problems:
-        sys.exit("\nrustpy is not the fastest, or wrong:\n  " + "\n  ".join(problems))
+        sys.exit("\nnatrix is not the fastest, or wrong:\n  " + "\n  ".join(problems))
     measured = len({feature for feature, _ in best})
-    print(f"\nrustpy is faster than {python} in all {measured}, and than RustPython in {measured - len(ABOUT_EQUAL)}")
+    print(f"\nnatrix is faster than {python} in all {measured}, and than RustPython in {measured - len(ABOUT_EQUAL)}")
     print("About equal to RustPython: " + ", ".join(feature for feature, _ in ABOUT_EQUAL))
 
 

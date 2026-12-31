@@ -35,7 +35,7 @@ pub extern "C" fn py_mixed_new(kind: i64, value: u64) -> *mut PyMixed {
     if kind == KIND_OBJECT && value == 0 {
         return std::ptr::null_mut();
     }
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mixed = heap::allocate_block(size_of::<PyMixed>()) as *mut PyMixed;
     unsafe { mixed.write(PyMixed { refs: 1, kind: kind as usize, gap: Default::default(), value }) };
@@ -98,9 +98,9 @@ pub unsafe extern "C" fn py_mixed_release(mixed: *mut PyMixed) {
             }
         }
     }
-    #[cfg(not(rustpy_check))]
+    #[cfg(not(natrix_check))]
     heap::free_block(mixed as *mut u8, size_of::<PyMixed>());
-    #[cfg(rustpy_check)]
+    #[cfg(natrix_check)]
     {
         // Kept, so that later use is noticed.
         (*mixed).refs = DEAD;

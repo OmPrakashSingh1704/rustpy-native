@@ -1,7 +1,7 @@
 import os
 import sys
 
-folder = "rustpy_test_files"
+folder = "natrix_test_files"
 if not os.path.exists(folder):
     os.mkdir(folder)
 path = os.path.join(folder, "notes.txt")
@@ -134,7 +134,7 @@ print(os.path.exists(folder))
 print(os.path.basename("a/b/c.txt"), os.path.dirname("a/b/c.txt"), os.path.split("x"), os.path.split("/x"))
 print(os.path.splitext("dir.d/file.tar.gz"), os.path.splitext(".bashrc"), os.path.splitext("dir.d/file"), os.path.splitext("..a.b"))
 print(os.path.isabs("a"), os.path.join("a", "/b"), os.path.join("a/", "b"), os.path.join("", "b"))
-print(os.getenv("RUSTPY SURELY NOT SET", "default"), os.getcwd() != "", len(sys.argv))
+print(os.getenv("NATRIX SURELY NOT SET", "default"), os.getcwd() != "", len(sys.argv))
 
 # The attributes of the errors
 try:

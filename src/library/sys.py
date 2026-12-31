@@ -3,7 +3,7 @@ from _io import TextIOWrapper
 argv = __sys_argv()
 platform = __sys_platform()
 maxsize = 9223372036854775807
-version = "3.13.0 (rustpy-native)"
+version = "3.13.0 (natrix-lang)"
 version_info = (3, 13, 0)
 byteorder = "little"
 

@@ -1,4 +1,4 @@
-23 rustpy_test_files/notes.txt w False
+23 natrix_test_files/notes.txt w False
 True
 "first line\nsecond line\nthird\ngrün ✓\nprinted-1-2.5!\n\n[1, 2] {'a': 1}\n" 68 True
 1 first line

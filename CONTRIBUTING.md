@@ -2,11 +2,11 @@
 
 Reports of programs that behave differently from CPython are as welcome as code. For
 something larger, open an issue first, so that nobody does the work twice. The
-[issues labelled "limitation"](https://github.com/rustpy-native/rustpy-native/issues?q=is%3Aissue+label%3Alimitation) list what is missing.
+[issues labelled "limitation"](https://github.com/natrix-lang/natrix-lang/issues?q=is%3Aissue+label%3Alimitation) list what is missing.
 
 ## Reporting a problem
 
-Reduce the program to a few lines, and give what CPython prints, what `rustpy` prints, and
+Reduce the program to a few lines, and give what CPython prints, what `natrix` prints, and
 your system. The most serious problems are wrong results without an error, and crashes.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md) says. Everyone who takes part
@@ -46,11 +46,11 @@ messages that stop a program are tested in `tests/compiler.rs` itself.
 
 - **Never a silently wrong result.** If something cannot work as in CPython, reject it at
   compile time, or raise an error when the program runs.
-- **No leaks.** `rustpy run --check FILE.py` fails if an object is used after it was freed, or
+- **No leaks.** `natrix run --check FILE.py` fails if an object is used after it was freed, or
   is never freed.
 - **No cost for programs that do not use a feature.** `python benchmarks/run.py` compares with
   CPython.
 - **Faster than CPython and RustPython.** `python tests/speed.py` measures every kind of feature
-  with all three, and fails if rustpy is not the fastest. For a new feature, add a function to
+  with all three, and fails if natrix is not the fastest. For a new feature, add a function to
   `tests/speed/features.py`.
 - The runtime uses only Rust's standard library.

@@ -1,6 +1,6 @@
 """Finds the names that are closest to a text, also with typing errors.
 
-    rustpy build --module matching.py
+    natrix build --module matching.py
 """
 
 

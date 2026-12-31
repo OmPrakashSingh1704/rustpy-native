@@ -11,7 +11,7 @@ const expected = JSON.parse(readFileSync(0, "utf8"));
 const examples = JSON.parse(readFileSync(join(folder, "examples.js"), "utf8").replace(/^const EXAMPLES = |;\s*$/g, ""));
 const runtimeBytes = readFileSync(join(folder, "runtime.wasm"));
 const runtime = await WebAssembly.compile(runtimeBytes);
-const { instance } = await WebAssembly.instantiate(readFileSync(join(folder, "rustpy.wasm")), {});
+const { instance } = await WebAssembly.instantiate(readFileSync(join(folder, "natrix.wasm")), {});
 const { memory, reserve, use_runtime, compile, result, program } = instance.exports;
 
 function put(bytes) {

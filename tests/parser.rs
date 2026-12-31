@@ -1,6 +1,6 @@
-use rustpy_native::error::Result;
-use rustpy_native::lexer::tokenize;
-use rustpy_native::parser::{ast::*, parse};
+use natrix_lang::error::Result;
+use natrix_lang::lexer::tokenize;
+use natrix_lang::parser::{ast::*, parse};
 
 fn parse_source(source: &str) -> Result<Module> {
     parse(&tokenize(source)?)
