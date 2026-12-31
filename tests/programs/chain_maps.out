@@ -1,0 +1,27 @@
+ada red m None round
+3 ['color', 'user', 'size'] True False True False
+ChainMap({'user': 'ada'}, {'color': 'red', 'user': 'guest', 'size': 'm'})
+KeysView(ChainMap({'user': 'ada'}, {'color': 'red', 'user': 'guest', 'size': 'm'})) ['red', 'ada', 'm'] [('color', 'red'), ('user', 'ada'), ('size', 'm')]
+ValuesView(ChainMap({'user': 'ada'}, {'color': 'red', 'user': 'guest', 'size': 'm'})) ItemsView(ChainMap({'user': 'ada'}, {'color': 'red', 'user': 'guest', 'size': 'm'}))
+3 True True True False
+[{'user': 'ada', 'color': 'blue'}, {'color': 'red', 'user': 'guest', 'size': 'm'}] red
+red [{'user': 'ada'}, {'color': 'red', 'user': 'guest', 'size': 'm'}]
+KeyError "Key not found in the first mapping: 'size'"
+KeyError 'shape'
+ada none [{}, {'color': 'red', 'user': 'guest', 'size': 'm'}]
+KeyError "Key not found in the first mapping: 'user'"
+KeyError 'No keys found in the first mapping.'
+m round [{'shape': 'round'}, {'color': 'red', 'user': 'guest', 'size': 'm'}]
+ChainMap({'color': 'green'}, {'shape': 'round'}, {'color': 'red', 'user': 'guest', 'size': 'm'}) ChainMap({'shape': 'round'}, {'color': 'red', 'user': 'guest', 'size': 'm'}) green red
+bob True 3
+ChainMap({'shape': 'round', 'user': 'eve'}, {'color': 'red', 'user': 'guest', 'size': 'm'}) ChainMap({'shape': 'round'}, {'color': 'red', 'user': 'guest', 'size': 'm'}) True
+ChainMap({'shape': 'round', 'user': 'joe', 'color': 'black'}, {'color': 'red', 'user': 'guest', 'size': 'm'}) True True
+ChainMap({'shape': 'round', 'user': 'joe', 'color': 'black', 'size': 's'}, {'color': 'red', 'user': 'guest', 'size': 'm'}) {'shape': 'round', 'user': 'joe', 'color': 'black'}
+ChainMap({}, {'color': 'red', 'user': 'guest', 'size': 'm'}) 3 ChainMap({})
+b 2
+a 1
+['a', 'b', 'c'] ['2', '1']
+{'cd': '2', 'ab': '1'} {'color': 'red', 'user': 'guest', 'size': 'm', 'xy': 'z'}
+{'no': 'NO', 'on': 'ON'}
+3 [1, 2, 3] ItemsView(ChainMap({'x': 1}, {'y': 2, 'x': 5})) {'y': 2, 'x': 1} ChainMap({'z': 9}, {'x': 1}, {'y': 2, 'x': 5})
+2 [] ChainMap({'y': 2, 'x': 5}) True

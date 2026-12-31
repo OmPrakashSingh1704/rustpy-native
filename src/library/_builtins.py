@@ -167,6 +167,14 @@ def _zip_rows(rows):
     return result
 
 
+# dict(mapping) of an object with keys(), such as a ChainMap
+def _dict_of_mapping(mapping):
+    found = {}
+    for key in mapping.keys():
+        found[key] = mapping[key]
+    return found
+
+
 # max(*values) and min(*values)
 def _largest(values):
     items = list(values)

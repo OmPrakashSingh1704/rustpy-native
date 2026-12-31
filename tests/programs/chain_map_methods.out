@@ -1,0 +1,6 @@
+1 5 1 ChainMap({'n': 0}, {}, {'b': 2})
+TypeError pop expected at most 2 arguments, got 3
+0 ChainMap(Counter({'a': 1, 'b': 1})) True
+TypeError unsupported operand type(s) for |: 'ChainMap' and 'list'
+ChainMap({'a': 1, 'b': 2, 'c': 3})
+Settings({'a': 1}, {'b': 2})

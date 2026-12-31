@@ -1,0 +1,4 @@
+[] [] [defaultdict(<class 'list'>, {'k': [], 'new': []}), {'k': [1]}] 2 ['k', 'new']
+[defaultdict(<class 'list'>, {'k': [], 'new': [5]}), {'k': [1]}] None False
+[2] [1]
+KeyError 'z'
