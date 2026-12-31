@@ -116,6 +116,37 @@ def _smallest(values):
     return min(items)
 
 
+# max(*values, key=key) and min(*values, key=key)
+def _largest_by(values, key):
+    items = list(values)
+    _check_several(items, "max")
+    return max(items, key=key)
+
+
+def _smallest_by(values, key):
+    items = list(values)
+    _check_several(items, "min")
+    return min(items, key=key)
+
+
+# pow(*values)
+def _pow_values(*values):
+    if len(values) == 2:
+        return pow(values[0], values[1])
+    if len(values) == 3:
+        return pow(values[0], values[1], values[2])
+    if len(values) < 2:
+        raise TypeError(f"pow() missing required argument '{'exp' if values else 'base'}' (pos {len(values) + 1})")
+    raise TypeError(f"pow() takes at most 3 arguments ({len(values)} given)")
+
+
+# divmod(*values)
+def _divmod_values(*values):
+    if len(values) != 2:
+        raise TypeError(f"divmod expected 2 arguments, got {len(values)}")
+    return divmod(values[0], values[1])
+
+
 def _check_several(values, name):
     if len(values) == 0:
         raise TypeError(name + " expected at least 1 argument, got 0")

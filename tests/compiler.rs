@@ -241,6 +241,7 @@ programs!(
     tuples_of_text,
     unpacked_arguments,
     unpacked_both,
+    unpacked_builtins,
     unpacked_ranges,
     unpacked_values,
     unpacking,
