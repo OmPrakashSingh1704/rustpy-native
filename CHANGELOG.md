@@ -10,7 +10,7 @@ The first public version.
 - Functions with all kinds of parameters, closures, lambdas and decorators
 - Classes with multiple inheritance, properties and special methods
 - Exceptions, `with`, generators, `async` and `await`
-- Imports of your own files, and parts of `math`, `random`, `sys`, `time`, `os`, `io` and `asyncio`
+- Imports of your own files, `math`, and parts of `random`, `sys`, `time`, `os`, `io` and `asyncio`
 - `deque`, `Counter`, `defaultdict` and `OrderedDict` from `collections`, most of `itertools`, and `datetime`
 - `namedtuple` and `typing.NamedTuple`
 - `dataclasses`, `enum`, `abc`, and most of `functools`

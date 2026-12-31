@@ -64,6 +64,10 @@ impl<'a> Analyzer<'a> {
                     let value = std::mem::replace(arg, Expr { kind: ExprKind::None, ty: Type::None, pos });
                     *arg = Expr { pos: value.pos, kind: ExprKind::Builtin { builtin, arg: Box::new(value) }, ty: wanted };
                 }
+                (Type::Big, Type::Int | Type::Bool) => {
+                    let value = std::mem::replace(arg, Expr { kind: ExprKind::None, ty: Type::None, pos });
+                    *arg = super::bigint::widen(value);
+                }
                 (wanted, ty) if wanted.merge(ty) == Some(wanted) => {}
                 (wanted, ty) => return err(arg.pos, format!("this must be {wanted}, not {ty}")),
             }

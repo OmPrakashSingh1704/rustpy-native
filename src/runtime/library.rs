@@ -222,6 +222,334 @@ pub unsafe extern "C" fn py_math_norm(list: *const PyList, _line: i64) -> f64 {
     (root + rest / (2.0 * root)) * back
 }
 
+math_functions! {
+    py_math_erf system_erf c"erf" erf, true;
+    py_math_erfc system_erfc c"erfc" erfc, true;
+}
+
+/// The error function, for systems that do not bring one.
+fn erf(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    let size = x.abs();
+    if size < 1.5 {
+        // Its power series, from the smallest part on.
+        let sum = (1..=25).rev().fold(0.0, |sum, i| 2.0 + x * x * sum / (i as f64 + 0.5));
+        return sum * x * (-x * x).exp() / std::f64::consts::PI.sqrt();
+    }
+    (1.0 - erfc(size)).copysign(x)
+}
+
+/// `1 - erf(x)`, but exact also where that is almost 0.
+fn erfc(x: f64) -> f64 {
+    if x.is_nan() || x.abs() < 1.5 {
+        return 1.0 - erf(x);
+    }
+    let (size, square) = (x.abs(), x * x);
+    let mut result = 0.0;
+    if size < 30.0 {
+        // A continued fraction.
+        let (mut a, mut step) = (0.0, 0.5);
+        let (mut p, mut last_p, mut q, mut last_q) = (1.0, 0.0, step + square, 1.0);
+        for _ in 0..50 {
+            a += step;
+            step += 2.0;
+            let b = step + square;
+            (p, last_p) = (b * p - a * last_p, p);
+            (q, last_q) = (b * q - a * last_q, q);
+        }
+        result = p / q * size * (-square).exp() / std::f64::consts::PI.sqrt();
+    }
+    if x > 0.0 { result } else { 2.0 - result }
+}
+
+/// `sin(pi * x)`, exact also near integers.
+fn sin_pi(x: f64) -> f64 {
+    use std::f64::consts::PI;
+    let y = x.abs() % 2.0;
+    let result = match (2.0 * y).round() as i64 {
+        0 => system_sin(PI * y),
+        1 => system_cos(PI * (y - 0.5)),
+        2 => system_sin(PI * (1.0 - y)),
+        3 => -system_cos(PI * (y - 1.5)),
+        _ => system_sin(PI * (y - 2.0)),
+    };
+    1f64.copysign(x) * result
+}
+
+// The gamma function as in CPython, with the approximation of Lanczos.
+const LANCZOS_G: f64 = 6.024680040776729583740234375;
+const LANCZOS_ABOVE: [f64; 13] = [
+    23531376880.410759688572007674451636754734846804940,
+    42919803642.649098768957899047001988850926355848959,
+    35711959237.355668049440185451547166705960488635843,
+    17921034426.037209699919755754458931112671403265390,
+    6039542586.3520280050642916443072979210699388420708,
+    1439720407.3117216736632230727949123939715485786772,
+    248874557.86205415651146038641322942321632125127801,
+    31426415.585400194380614231628318205362874684987640,
+    2876370.6289353724412254090516208496135991145378768,
+    186056.26539522349504029498971604569928220784236328,
+    8071.6720023658162106380029022722506138218516325024,
+    210.82427775157934587250973392071336271166969580291,
+    2.5066282746310002701649081771338373386264310793408,
+];
+const LANCZOS_BELOW: [f64; 13] = [
+    0.0, 39916800.0, 120543840.0, 150917976.0, 105258076.0, 45995730.0, 13339535.0, 2637558.0, 357423.0, 32670.0,
+    1925.0, 66.0, 1.0,
+];
+
+fn lanczos_sum(x: f64) -> f64 {
+    let (mut above, mut below) = (0.0, 0.0);
+    if x < 5.0 {
+        for i in (0..13).rev() {
+            above = above * x + LANCZOS_ABOVE[i];
+            below = below * x + LANCZOS_BELOW[i];
+        }
+    } else {
+        // The other way round, large numbers do not overflow.
+        for i in 0..13 {
+            above = above / x + LANCZOS_ABOVE[i];
+            below = below / x + LANCZOS_BELOW[i];
+        }
+    }
+    above / below
+}
+
+/// NaN or infinite where there is no result.
+fn gamma(x: f64) -> f64 {
+    if !x.is_finite() {
+        return if x == f64::NEG_INFINITY { f64::NAN } else { x };
+    }
+    if x == x.floor() && x != 0.0 {
+        if x < 0.0 {
+            return f64::NAN;
+        }
+        if x <= 23.0 {
+            // These products are exact.
+            return (2..x as i64).map(|i| i as f64).product();
+        }
+    }
+    let size = x.abs();
+    if size < 1e-20 {
+        return 1.0 / x;
+    }
+    if size > 200.0 {
+        return if x < 0.0 { 0.0 / sin_pi(x) } else { f64::INFINITY };
+    }
+    let half = LANCZOS_G - 0.5;
+    let y = size + half;
+    // The error of this sum.
+    let error = if size > half { y - size - half } else { y - half - size };
+    let correction = error * LANCZOS_G / y;
+    // In two steps where one could overflow.
+    let (power, twice) = if size < 140.0 { (pow(y, size - 0.5), false) } else { (pow(y, size / 2.0 - 0.25), true) };
+    if x < 0.0 {
+        let mut result = -std::f64::consts::PI / sin_pi(size) / size * system_exp(y) / lanczos_sum(size);
+        result -= correction * result;
+        result /= power;
+        if twice { result / power } else { result }
+    } else {
+        let mut result = lanczos_sum(size) / system_exp(y);
+        result += correction * result;
+        result *= power;
+        if twice { result * power } else { result }
+    }
+}
+
+/// The logarithm of the size of `gamma(x)`.
+fn log_gamma(x: f64) -> f64 {
+    if !x.is_finite() {
+        return if x.is_nan() { x } else { f64::INFINITY };
+    }
+    if x == x.floor() && x <= 2.0 {
+        return if x <= 0.0 { f64::INFINITY } else { 0.0 };
+    }
+    let size = x.abs();
+    if size < 1e-20 {
+        return -system_ln(size);
+    }
+    let mut result = system_ln(lanczos_sum(size)) - LANCZOS_G;
+    result += (size - 0.5) * (system_ln(size + LANCZOS_G - 0.5) - 1.0);
+    if x < 0.0 {
+        const LOG_PI: f64 = 1.144729885849400174143427351353058711647;
+        result = LOG_PI - system_ln(sin_pi(size).abs()) - system_ln(size) - result;
+    }
+    result
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_gamma(x: f64, line: i64) -> f64 {
+    math_result(gamma(x), x.is_finite(), x.is_nan(), x != 0.0, line)
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_lgamma(x: f64, line: i64) -> f64 {
+    math_result(log_gamma(x), x.is_finite(), x.is_nan(), x > 0.0, line)
+}
+
+/// `x * y + z`, rounded only once.
+#[no_mangle]
+pub extern "C" fn py_math_fma(x: f64, y: f64, z: f64, line: i64) -> f64 {
+    type Function = extern "C" fn(f64, f64, f64) -> f64;
+    static FOUND: std::sync::OnceLock<Option<Function>> = std::sync::OnceLock::new();
+    let found = FOUND.get_or_init(|| unsafe {
+        std::mem::transmute::<*mut std::ffi::c_void, Option<Function>>(system_function(c"fma"))
+    });
+    let result = found.map_or_else(|| x.mul_add(y, z), |found| found(x, y, z));
+    if result.is_nan() && !x.is_nan() && !y.is_nan() && !z.is_nan() {
+        return raise(line, "ValueError: invalid operation in fma");
+    }
+    if result.is_infinite() && x.is_finite() && y.is_finite() && z.is_finite() {
+        return raise(line, "OverflowError: overflow in fma");
+    }
+    result
+}
+
+/// The distance to the nearest multiple of `y`, or to the even one of two.
+#[no_mangle]
+pub extern "C" fn py_math_remainder(x: f64, y: f64, line: i64) -> f64 {
+    let any_nan = x.is_nan() || y.is_nan();
+    if any_nan || x.is_infinite() || y == 0.0 {
+        return math_result(f64::NAN, x.is_finite(), any_nan, false, line);
+    }
+    if y.is_infinite() {
+        return x;
+    }
+    // All of this is exact.
+    let (size, step) = (x.abs(), y.abs());
+    let rest = size % step;
+    let other = step - rest;
+    let result = match rest.partial_cmp(&other) {
+        Some(Ordering::Less) => rest,
+        Some(Ordering::Greater) => -other,
+        _ => rest - 2.0 * (0.5 * (size - rest) % step),
+    };
+    1f64.copysign(x) * result
+}
+
+/// `2 ** exponent`, for exponents from -1022 to 1023.
+fn power_of_two(exponent: i64) -> f64 {
+    f64::from_bits(((exponent + 1023) as u64) << 52)
+}
+
+/// Splits a number into one from 0.5 to 1 and an exponent of 2.
+fn split_float(x: f64) -> (f64, i64) {
+    if x == 0.0 || !x.is_finite() {
+        return (x, 0);
+    }
+    // The smallest numbers have no exponent of their own.
+    let (x, moved) = if x.is_subnormal() { (x * power_of_two(54), 54) } else { (x, 0) };
+    let exponent = (x.to_bits() >> 52 & 0x7FF) as i64 - 1022;
+    (x * power_of_two(-exponent / 2) * power_of_two(-exponent - -exponent / 2), exponent - moved)
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_mantissa(x: f64, _line: i64) -> f64 {
+    split_float(x).0
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_exponent(x: f64, _line: i64) -> i64 {
+    split_float(x).1
+}
+
+/// `x * 2 ** exponent`, rounded only once.
+#[no_mangle]
+pub unsafe extern "C" fn py_math_ldexp(x: f64, exponent: u64, line: i64) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    let limit = if big(exponent).negative { -10_000 } else { 10_000 };
+    let exponent = big_as_int(exponent).unwrap_or(limit).clamp(-10_000, 10_000);
+    let (part, own) = split_float(x);
+    match own + exponent {
+        1025.. => raise(line, "OverflowError: math range error"),
+        // Only the last step can round.
+        total @ -1021..=1024 => part * 2.0 * power_of_two(total - 1),
+        total @ -1080..=-1022 => part * power_of_two(-1021) * power_of_two(total + 1021),
+        _ => 0f64.copysign(x),
+    }
+}
+
+/// The number that is `steps` floats after `x` on the way to `y`.
+fn next_after(x: f64, y: f64, steps: u64) -> f64 {
+    if steps == 0 || x.is_nan() {
+        return x;
+    }
+    if y.is_nan() {
+        return y;
+    }
+    const SIGN: u64 = 1 << 63;
+    // Without the sign, the bits of floats have the same order as the floats.
+    let (from, to) = (x.to_bits(), y.to_bits());
+    let (size, wanted) = (from & !SIGN, to & !SIGN);
+    if (from ^ to) & SIGN != 0 {
+        return match steps {
+            _ if size + wanted <= steps => y,
+            _ if size < steps => f64::from_bits(to & SIGN | (steps - size)),
+            _ => f64::from_bits(from - steps),
+        };
+    }
+    match size.abs_diff(wanted) {
+        distance if distance < steps => y,
+        _ if size > wanted => f64::from_bits(from - steps),
+        0 => x,
+        _ => f64::from_bits(from + steps),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn py_math_next(x: f64, y: f64, _line: i64) -> f64 {
+    let next = next_after(x, y, 1);
+    // Unlike with `steps=1`, a zero keeps the sign of `x`.
+    if next == 0.0 && x != 0.0 { next.copysign(x) } else { next }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_math_next_steps(x: f64, y: f64, steps: u64, line: i64) -> f64 {
+    let steps = big(steps);
+    if steps.negative {
+        return raise(line, "ValueError: steps must be a non-negative integer");
+    }
+    let steps = if steps.digits.len() > 1 { u64::MAX } else { steps.digits.first().map_or(0, |digit| *digit) };
+    next_after(x, y, steps)
+}
+
+/// The value of the last digit of a float.
+#[no_mangle]
+pub extern "C" fn py_math_ulp(x: f64, _line: i64) -> f64 {
+    let x = x.abs();
+    if x == f64::MAX {
+        return x - next_after(x, 0.0, 1);
+    }
+    if x.is_finite() { next_after(x, f64::INFINITY, 1) - x } else { x }
+}
+
+/// Adds the products of two lists to `start`, with three times the usual precision.
+#[no_mangle]
+pub unsafe extern "C" fn py_math_sumprod(start: f64, a: *const PyList, b: *const PyList, _line: i64) -> f64 {
+    let mut pairs = items(a).iter().zip(items(b)).map(|(x, y)| (f64::from_bits(*x), f64::from_bits(*y)));
+    let (mut high, mut low, mut tiny) = (0.0, 0.0, 0.0);
+    let mut last = 0.0;
+    for (x, y) in pairs.by_ref() {
+        let product = x * y;
+        let (sum, error) = two_sum(high, product);
+        if !sum.is_finite() {
+            last = product;
+            break;
+        }
+        // `mul_add` gives the error of the product exactly.
+        let (rest, first) = two_sum(low, x.mul_add(y, -product));
+        let (rest, second) = two_sum(rest, error);
+        (high, low, tiny) = (sum, rest, tiny + first + second);
+    }
+    let (sum, error) = two_sum(low, high);
+    // From the first result that is not finite on, CPython adds as usual.
+    pairs.fold(start + (tiny + error + sum) + last, |sum, (x, y)| sum + x * y)
+}
+
 #[no_mangle]
 pub extern "C" fn py_math_floor(x: f64, line: i64) -> u64 {
     py_float_to_big(x.floor(), line)
