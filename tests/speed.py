@@ -12,7 +12,7 @@ import hashlib
 import os
 import pathlib
 import platform
-import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -24,9 +24,13 @@ root = pathlib.Path(__file__).resolve().parent.parent
 target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
 FEATURES = root / "tests" / "speed" / "features.py"
 PROGRAMS = sorted(path for path in (root / "benchmarks").glob("*.py") if path.name != "run.py")
-# Everything is measured this often. What is not faster then is measured again, because
-# other work of the computer can make a run slower, but nothing makes one faster.
-ROUNDS, MOST_ROUNDS = 3, 12
+# Natrix and the others run in turns. Each turn gives a ratio of two times that were
+# measured right after each other, and the middle one of all turns counts. So it does not
+# matter if the computer is slower for a while, or if a single run is disturbed.
+TURNS = {"features": 11}  # The benchmarks are far from close, and take longer.
+FEW_TURNS = 3
+# RustPython takes long. Only where it is close, it gets more than one turn.
+CLOSE, TURNS_IF_CLOSE = 0.7, 5
 # RustPython has a fast library for big integers, and neither is clearly ahead. Here,
 # natrix may take a little longer, by this factor.
 ABOUT_EQUAL = {("big_integer_powers", "RustPython"): 1.5, ("big_integer_to_text", "RustPython"): 1.5}
@@ -43,7 +47,7 @@ RUSTPYTHON = {
 
 def download(name, expected, folder):
     path = folder / name
-    if not path.exists():
+    if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
         with urllib.request.urlopen(RELEASE + name, timeout=300) as answer:
             data = answer.read()
         if hashlib.sha256(data).hexdigest() != expected:
@@ -52,8 +56,8 @@ def download(name, expected, folder):
     return path
 
 
-def rustpython():
-    """The path of RustPython and that of its library."""
+def rustpython(library):
+    """The path of RustPython. Unpacks its library into a folder."""
     system = platform.system(), platform.machine()
     if system not in RUSTPYTHON:
         sys.exit(f"RustPython has no download for {' '.join(system)}")
@@ -61,13 +65,10 @@ def rustpython():
     folder.mkdir(parents=True, exist_ok=True)
     program = download(*RUSTPYTHON[system], folder)
     program.chmod(0o755)
-    if not (folder / "Lib").exists():
-        unpacked = folder / "unpacked"
-        shutil.rmtree(unpacked, ignore_errors=True)
-        with zipfile.ZipFile(download(*LIBRARY, folder)) as archive:
-            archive.extractall(unpacked)
-        (unpacked / "Lib").rename(folder / "Lib")
-    return program, folder / "Lib"
+    # Not kept in `target`: the cache of CI tidies that up, and would leave a part of it.
+    with zipfile.ZipFile(download(*LIBRARY, folder)) as archive:
+        archive.extractall(library, [name for name in archive.namelist() if "/test/" not in name])
+    return program
 
 
 def run(command, folder, environment):
@@ -82,9 +83,10 @@ def run(command, folder, environment):
 def main():
     subprocess.run(["cargo", "build", "--release", "--locked"], cwd=root, check=True)
     compiler = target / "release" / ("natrix.exe" if os.name == "nt" else "natrix")
-    interpreter, library = rustpython()
     plain = {**os.environ, "PYTHONUTF8": "1"}
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as unpacked:
+        interpreter, library = rustpython(unpacked), pathlib.Path(unpacked, "Lib")
+
         def build(path):
             executable = pathlib.Path(folder, path.stem + ".exe")
             subprocess.run([compiler, "build", path, "-o", executable], check=True)
@@ -100,50 +102,52 @@ def main():
             "CPython": (lambda path: [sys.executable, path], plain),
             "RustPython": (lambda path: [interpreter, path], {**plain, "RUSTPYTHONPATH": str(library)}),
         }
-        best, results = {}, {}
+        results = {}
 
         def measure(path, name):
+            """The times by feature."""
             command, environment = commands[name]
             output, took = run(command(path), folder, environment)
-            found = [(path.stem, output, took)]
+            times = {path.stem: took}
+            found = {path.stem: output}
             if path == FEATURES:
-                found = [(line[0], line[1], float(line[2])) for line in map(str.split, output.splitlines())]
-            for feature, result, took in found:
-                best[feature, name] = min(took, best.get((feature, name), took))
-                results[feature, name] = result
-            return [feature for feature, _, _ in found]
+                lines = [line.split() for line in output.splitlines()]
+                times = {feature: float(time) for feature, _, time in lines}
+                found = {feature: result for feature, result, _ in lines}
+            results.update({(feature, name): result for feature, result in found.items()})
+            return times
 
-        def is_faster(feature, other):
-            return best[feature, "natrix"] < best[feature, other] * ABOUT_EQUAL.get((feature, other), 1)
+        def compare(path, other, turns):
+            """The best times of both, and the ratios of all turns, by feature."""
+            best, ratios = {}, {}
+            for _ in range(turns):
+                ours, theirs = measure(path, "natrix"), measure(path, other)
+                if ours.keys() != theirs.keys():
+                    sys.exit(f"{path.name} does not measure the same with {other}")
+                for feature in ours:
+                    pair = ours[feature], theirs[feature]
+                    best[feature] = tuple(map(min, pair, best.get(feature, pair)))
+                    ratios.setdefault(feature, []).append(pair[0] / pair[1])
+            return best, {feature: statistics.median(found) for feature, found in ratios.items()}
 
-        print(f"\n{'Milliseconds':26}{'natrix':>10}{python:>16}{'RustPython':>12}")
-        problems = []
+        print(f"\n{'Milliseconds':26}{'natrix':>10}{python:>16}{'RustPython':>12}{'ratios':>13}")
+        problems, measured = [], 0
         for path in paths:
-            features = measure(path, "natrix")
-            for name in ("CPython", "RustPython"):
-                if measure(path, name) != features:
-                    sys.exit(f"{path.name} does not measure the same with {name}")
-            for round in range(1, MOST_ROUNDS):
-                slower = {name for name in ("CPython", "RustPython") for feature in features if not is_faster(feature, name)}
-                if round >= ROUNDS and not slower:
-                    break
-                measure(path, "natrix")
-                if round < ROUNDS:
-                    measure(path, "CPython")
-                # The others get another chance too, where it matters.
-                for name in slower - ({"CPython"} if round < ROUNDS else set()):
-                    measure(path, name)
-            for feature in features:
-                times = [best[feature, name] for name in commands]
-                print(f"{feature:26}{times[0]:10.3f}{times[1]:16.3f}{times[2]:12.3f}", flush=True)
-                for name in ("CPython", "RustPython"):
+            best, ratios = compare(path, "CPython", TURNS.get(path.stem, FEW_TURNS))
+            slow_best, slow_ratios = compare(path, "RustPython", 1)
+            if max(slow_ratios.values()) > CLOSE:
+                slow_best, slow_ratios = compare(path, "RustPython", TURNS_IF_CLOSE)
+            for feature, (ours, theirs) in best.items():
+                measured += 1
+                print(f"{feature:26}{ours:10.3f}{theirs:16.3f}{slow_best[feature][1]:12.3f}"
+                      f"{ratios[feature]:7.2f}{slow_ratios[feature]:6.2f}", flush=True)
+                for name, ratio in (("CPython", ratios[feature]), ("RustPython", slow_ratios[feature])):
                     if results[feature, name] != results[feature, "natrix"]:
                         problems.append(f"{feature}: {name} has another result")
-                    if not is_faster(feature, name):
-                        problems.append(f"{feature}: {best[feature, 'natrix'] / best[feature, name]:.2f} times as long as {name}")
+                    if ratio >= ABOUT_EQUAL.get((feature, name), 1):
+                        problems.append(f"{feature}: {ratio:.2f} times as long as {name}")
     if problems:
         sys.exit("\nnatrix is not the fastest, or wrong:\n  " + "\n  ".join(problems))
-    measured = len({feature for feature, _ in best})
     print(f"\nnatrix is faster than {python} in all {measured}, and than RustPython in {measured - len(ABOUT_EQUAL)}")
     print("About equal to RustPython: " + ", ".join(feature for feature, _ in ABOUT_EQUAL))
 
