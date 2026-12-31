@@ -275,6 +275,16 @@ def _print_end_flush(file, end, flush):
         file.flush()
 
 
+# separator.join(parts) for bytes, where parts can be None
+def _bytes_parts(parts):
+    found = []
+    for i, part in enumerate(parts):
+        if part is None:
+            raise TypeError(f"sequence item {i}: expected a bytes-like object, NoneType found")
+        found.append(part)
+    return found
+
+
 # separator.join(parts), where not all parts have to be texts
 def _texts(parts):
     texts = []

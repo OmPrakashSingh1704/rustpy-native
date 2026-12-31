@@ -94,6 +94,7 @@ programs!(
     bound_methods,
     builtin_values,
     bytes,
+    bytes_join_none,
     captured_defaults,
     captured_deletion,
     changed_targets,

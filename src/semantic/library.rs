@@ -288,6 +288,10 @@ impl<'a> Analyzer<'a> {
                 }
                 if of == Type::Bytes {
                     if let Type::List(Type::Optional(_)) = parts.ty {
+                        parts = self.call(cx, &format!("_bytes_parts{MODULE_MARK}_builtins"), std::slice::from_ref(ast), &[], pos)?;
+                        self.refine(cx, &mut parts, of.list());
+                    }
+                    if let Type::List(Type::Optional(_)) = parts.ty {
                         return err(parts.pos, "join() of bytes that can be None is not supported yet");
                     }
                     parts = Self::as_bytes(Expr { ty: Type::Bytes.list(), ..parts });

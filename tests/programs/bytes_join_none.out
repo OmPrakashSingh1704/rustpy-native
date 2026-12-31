@@ -1,0 +1,7 @@
+b'x,-,yz' b'x-yz'
+b'x+yz'
+b'yz x'
+b'x/yz'
+TypeError: sequence item 1: expected a bytes-like object, NoneType found
+TypeError: sequence item 0: expected a bytes-like object, NoneType found
+b''
