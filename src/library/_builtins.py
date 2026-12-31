@@ -73,43 +73,52 @@ def _join_options(first, second):
     return result
 
 
-# print(*texts, file=file, **options)
+# print(*texts, file=file, **options), with the checks in the order of CPython
 def _print_options(texts, options, file, has_file):
-    sep = " "
-    end = "\n"
+    if has_file and "file" in options:
+        raise TypeError("print() got multiple values for keyword argument 'file'")
+    for name in options:
+        if name != "sep" and name != "end" and name != "file" and name != "flush":
+            raise TypeError(f"print() got an unexpected keyword argument '{name}'")
     # Stays None if no value can be one, so that a file needs no flush() then.
     flush = None
-    for name, value in options.items():
-        if name == "sep":
-            if isinstance(value, str):
-                sep = value
-            elif value is not None:
-                raise TypeError(f"sep must be None or a string, not {type(value).__name__}")
-        elif name == "end":
-            if isinstance(value, str):
-                end = value
-            elif value is not None:
-                raise TypeError(f"end must be None or a string, not {type(value).__name__}")
-        elif name == "flush":
-            if isinstance(value, (bool, int)):
-                flush = bool(value)
-            elif value is not None:
-                raise NotImplementedError("print() needs a bool as 'flush' here")
-        elif name == "file":
-            if has_file:
-                raise TypeError("print() got multiple values for keyword argument 'file'")
-            if value is None:
-                pass
-            elif isinstance(value, (str, bytes, bool, int, float, list, tuple, dict, set)):
-                raise AttributeError(f"'{type(value).__name__}' object has no attribute 'write'")
-            else:
-                file = value
+    if "flush" in options:
+        value = options["flush"]
+        if isinstance(value, (bool, int)):
+            flush = bool(value)
+        elif value is not None:
+            raise NotImplementedError("print() needs a bool as 'flush' here")
+    # Python only finds out that a value has no write() when it writes.
+    no_write = ""
+    if "file" in options:
+        value = options["file"]
+        if value is None:
+            pass
+        elif isinstance(value, (str, bytes, bool, int, float, list, tuple, dict, set)):
+            no_write = type(value).__name__
         else:
-            raise TypeError(f"print() got an unexpected keyword argument '{name}'")
+            file = value
+    sep = " "
+    if "sep" in options:
+        value = options["sep"]
+        if isinstance(value, str):
+            sep = value
+        elif value is not None:
+            raise TypeError(f"sep must be None or a string, not {type(value).__name__}")
+    end = "\n"
+    if "end" in options:
+        value = options["end"]
+        if isinstance(value, str):
+            end = value
+        elif value is not None:
+            raise TypeError(f"end must be None or a string, not {type(value).__name__}")
+    if no_write:
+        raise AttributeError(f"'{no_write}' object has no attribute 'write'")
+    # Each text is written on its own, as Python does.
     if flush is None:
-        print(sep.join(texts), end=end, file=file)
+        print(*texts, sep=sep, end=end, file=file)
     else:
-        print(sep.join(texts), end=end, file=file, flush=flush)
+        print(*texts, sep=sep, end=end, file=file, flush=flush)
 
 
 # What dataclasses.replace(x, **options) and x._replace(**options) change.

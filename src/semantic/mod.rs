@@ -3943,6 +3943,9 @@ impl<'a> Analyzer<'a> {
                 return self.recode(cx, Expr { ty: Type::Bytes, ..data }, name, options, keywords);
             }
         }
+        if let Some(call) = self.unpacked_numbers(cx, name, args, keywords, pos)? {
+            return Ok(call);
+        }
         if !self.functions.contains_key(name) {
             if name == "print" && keywords.iter().any(|(name, _)| name == "**") {
                 return self.print_options(cx, args, keywords, pos);

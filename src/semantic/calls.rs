@@ -769,6 +769,39 @@ impl<'a> Analyzer<'a> {
         self.expr(cx, &call("_print_options", vec![texts, options, file, has_file]))
     }
 
+    /// Types `pow(*values)` and `divmod(*values)` as the builtin itself, with the
+    /// items of tuples whose lengths fit it, as CPython passes them. Otherwise,
+    /// such as for a list, `_pow_values` and `_divmod_values` count them.
+    pub(super) fn unpacked_numbers(
+        &mut self,
+        cx: &mut Context,
+        name: &str,
+        args: &[ast::Expr],
+        keywords: &[(String, ast::Expr)],
+        pos: Pos,
+    ) -> Result<Option<Expr>> {
+        let helpers: [(&str, &str, &[usize]); 2] = [("_pow_values", "pow", &[2, 3]), ("_divmod_values", "divmod", &[2])];
+        let Some((_, builtin, counts)) = helpers.iter().find(|(helper, ..)| name == format!("{helper}{MODULE_MARK}_builtins")) else {
+            return Ok(None);
+        };
+        if !keywords.is_empty() {
+            return Ok(None);
+        }
+        let lengths = self.starred_lengths(cx, args);
+        let count = |(arg, len): (&ast::Expr, &Option<usize>)| if matches!(arg.kind, ast::ExprKind::Starred(_)) { *len } else { Some(1) };
+        let count: Option<usize> = args.iter().zip(&lengths).map(count).sum();
+        if !count.is_some_and(|count| counts.contains(&count)) {
+            return Ok(None);
+        }
+        let given = self.given(cx, args, &[])?.expect("the types are known");
+        if given.values.iter().any(|value| value.ty.is_mixed()) {
+            return Ok(None);
+        }
+        // The builtin only looks at how many arguments there are.
+        let shape: Vec<ast::Expr> = given.values.iter().map(|value| ast::Expr { kind: ast::ExprKind::None, pos: value.pos }).collect();
+        self.builtin(cx, builtin, &shape, given.values, &[], pos).map(Some)
+    }
+
     /// Types `print(*values)`.
     pub(super) fn print_starred(
         &mut self,
