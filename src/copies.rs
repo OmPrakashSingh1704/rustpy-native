@@ -11,8 +11,18 @@ use crate::error::{Pos, MODULE_MARK};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-const COPIED: &[&str] =
-    &["deque¦collections", "_Dict¦collections", "Counter¦collections", "OrderedDict¦collections", "defaultdict¦collections", "cache¦functools"];
+const COPIED: &[&str] = &[
+    "deque¦collections",
+    "_Dict¦collections",
+    "Counter¦collections",
+    "OrderedDict¦collections",
+    "defaultdict¦collections",
+    "ChainMap¦collections",
+    "_ChainKeys¦collections",
+    "_ChainValues¦collections",
+    "_ChainItems¦collections",
+    "cache¦functools",
+];
 
 /// The base class of those that are also dicts in Python.
 pub const DICT: &str = "_Dict¦collections";

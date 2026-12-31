@@ -2846,6 +2846,21 @@ impl<'a> Analyzer<'a> {
                 return Ok(Expr { kind: ExprKind::Method { method: Method::DictCopy, object, args: Vec::new() }, ty, pos });
             }
         }
+        // As in CPython, an object with `keys` is a mapping, not pairs.
+        if let Ok(Type::Class(class)) = self.type_of(cx, arg) {
+            if self.has_method(class, "keys") {
+                let ast::ExprKind::Name(_) = arg.kind else {
+                    return self.call(cx, &format!("_dict_of_mapping{MODULE_MARK}_builtins"), std::slice::from_ref(arg), &[], pos);
+                };
+                // {key: arg[key] for key in arg.keys()}, without a function in
+                // between, which would join copies of classes such as ChainMap.
+                let key = ast::Expr { kind: ast::ExprKind::Name("key¦".into()), pos };
+                let keys = ast::ExprKind::MethodCall { object: Box::new(arg.clone()), method: "keys".into(), args: Vec::new(), keywords: Vec::new() };
+                let clause = ast::Clause { target: key.clone(), iterable: ast::Expr { kind: keys, pos }, conditions: Vec::new() };
+                let value = ast::Expr { kind: ast::ExprKind::Index { base: Box::new(arg.clone()), index: Box::new(key.clone()) }, pos };
+                return self.comprehension(cx, &key, Some(&value), &[clause], pos);
+            }
+        }
         // The same as {k: v for k, v in ...}.
         let name = |name: &str| ast::Expr { kind: ast::ExprKind::Name(name.into()), pos };
         let target = ast::Expr { kind: ast::ExprKind::Tuple(vec![name("k"), name("v")]), pos };

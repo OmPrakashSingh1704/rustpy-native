@@ -578,3 +578,198 @@ class Counter(_Dict):
 def namedtuple(*args):
     # The loader replaces its calls, see src/named_tuples.rs, and reports others.
     raise TypeError("namedtuple() needs the names of the fields at compile time")
+
+
+class ChainMap:
+    # Several dicts as one: lookups go through them in order, and changes go to
+    # the first one.
+    def __init__(self, *maps):
+        if len(maps) == 0:
+            self.maps = [{}]
+        else:
+            self.maps = list(maps)
+
+    def __getitem__(self, key):
+        for mapping in self.maps:
+            if key in mapping:
+                return mapping[key]
+            # As in CPython, these give a value for a missing key too.
+            if isinstance(mapping, Counter):
+                return mapping[key]
+            if isinstance(mapping, defaultdict):
+                if mapping.default_factory is not None:
+                    return mapping[key]
+        raise KeyError(key)
+
+    def get(self, key, default=None, /):
+        for mapping in self.maps:
+            if key in mapping:
+                return mapping[key]
+        return default
+
+    def __contains__(self, key):
+        for mapping in self.maps:
+            if key in mapping:
+                return True
+        return False
+
+    def _keys(self):
+        # In the order of CPython: those of the last dict first. keys() also
+        # works where the dicts are of several classes.
+        keys = {}
+        for mapping in reversed(self.maps):
+            for key in mapping.keys():
+                keys[key] = None
+        return keys
+
+    def __len__(self):
+        return len(self._keys())
+
+    def __iter__(self):
+        return iter(self._keys())
+
+    def __bool__(self):
+        for mapping in self.maps:
+            if mapping:
+                return True
+        return False
+
+    def keys(self):
+        return _ChainKeys(self)
+
+    def values(self):
+        return _ChainValues(self)
+
+    def items(self):
+        return _ChainItems(self)
+
+    def __setitem__(self, key, value):
+        self.maps[0][key] = value
+
+    def __delitem__(self, key):
+        if key not in self.maps[0]:
+            raise KeyError(f"Key not found in the first mapping: {key!r}")
+        del self.maps[0][key]
+
+    def pop(self, key, /, *default):
+        if key in self.maps[0]:
+            return self.maps[0].pop(key)
+        if len(default) > 0:
+            return default[0]
+        raise KeyError(f"Key not found in the first mapping: {key!r}")
+
+    def popitem(self):
+        if not self.maps[0]:
+            raise KeyError("No keys found in the first mapping.")
+        return self.maps[0].popitem()
+
+    def setdefault(self, key, default=None, /):
+        if key in self:
+            return self[key]
+        self.maps[0][key] = default
+        return default
+
+    def clear(self):
+        self.maps[0].clear()
+
+    def update(self, other, /):
+        if isinstance(other, ChainMap):
+            for key in other:
+                self.maps[0][key] = other[key]
+        else:
+            self.maps[0].update(other)
+
+    def new_child(self, m=None, /):
+        if m is None:
+            return ChainMap({}, *self.maps)
+        return ChainMap(m, *self.maps)
+
+    @property
+    def parents(self):
+        return ChainMap(*self.maps[1:])
+
+    def copy(self):
+        return ChainMap(self.maps[0].copy(), *self.maps[1:])
+
+    __copy__ = copy
+
+    def _dict(self):
+        found = {}
+        for key in self:
+            found[key] = self[key]
+        return found
+
+    def __eq__(self, other):
+        if isinstance(other, ChainMap):
+            return self._dict() == other._dict()
+        elif isinstance(other, dict):
+            return self._dict() == other
+        else:
+            return False
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
+    def __or__(self, other):
+        new = self.copy()
+        new.update(other)
+        return new
+
+    def __repr__(self):
+        return "ChainMap(" + ", ".join([repr(mapping) for mapping in self.maps]) + ")"
+
+
+class _ChainKeys:
+    def __init__(self, chain):
+        self._chain = chain
+
+    def __len__(self):
+        return len(self._chain)
+
+    def __iter__(self):
+        return iter(self._chain)
+
+    def __contains__(self, key):
+        return key in self._chain
+
+    def __repr__(self):
+        return f"KeysView({self._chain!r})"
+
+
+class _ChainValues:
+    def __init__(self, chain):
+        self._chain = chain
+
+    def __len__(self):
+        return len(self._chain)
+
+    def __iter__(self):
+        return iter([self._chain[key] for key in self._chain])
+
+    def __contains__(self, value):
+        for key in self._chain:
+            if self._chain[key] == value:
+                return True
+        return False
+
+    def __repr__(self):
+        return f"ValuesView({self._chain!r})"
+
+
+class _ChainItems:
+    def __init__(self, chain):
+        self._chain = chain
+
+    def __len__(self):
+        return len(self._chain)
+
+    def __iter__(self):
+        return iter([(key, self._chain[key]) for key in self._chain])
+
+    def __contains__(self, item):
+        key, value = item
+        return key in self._chain and self._chain[key] == value
+
+    def __repr__(self):
+        return f"ItemsView({self._chain!r})"
