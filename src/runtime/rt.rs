@@ -380,7 +380,14 @@ mod heap {
 
     #[cfg(not(rustpy_check))]
     pub unsafe fn free(s: *mut PyStr) {
-        free_block(s as *mut u8, layout(room(s)).size());
+        // A capacity that is a hash is too large for a layout, so only that rare
+        // case needs to compute the capacity, in place of the check in `layout`.
+        let capacity = (*s).capacity;
+        let size = match capacity.checked_add(HEADER).and_then(|size| Layout::from_size_align(size, 8).ok()) {
+            Some(layout) => layout.size(),
+            None => layout(room(s)).size(),
+        };
+        free_block(s as *mut u8, size);
     }
 
     /// Checked builds keep freed strings, marked as dead, so that any later
@@ -497,11 +504,15 @@ pub unsafe extern "C" fn py_str_append(a: *mut PyStr, b: *const PyStr) -> *const
     let len = left.len() + right.len();
     if (*a).refs == 1 {
         let mut target = a;
-        let capacity = heap::room(a);
-        if len > capacity {
-            target = heap::grow(a, len.max(capacity.saturating_mul(2)));
-        } else {
-            (*a).capacity = capacity;
+        // A capacity that is a hash, see `hash_key`, is negative as a signed
+        // number, so it also goes this way, and the string forgets the hash.
+        if len as isize > (*a).capacity as isize {
+            let capacity = heap::room(a);
+            if len > capacity {
+                target = heap::grow(a, len.max(capacity.saturating_mul(2)));
+            } else {
+                (*a).capacity = capacity;
+            }
         }
         push(target, right, right_chars);
         return target;
@@ -520,9 +531,16 @@ pub unsafe extern "C" fn py_str_append_int(s: *mut PyStr, n: i64) -> *const PySt
     let mut buffer = [0; 20];
     let digits = int_repr(n, &mut buffer);
     let len = (*s).len + digits.len();
-    let capacity = heap::room(s);
-    let target = if len > capacity { heap::grow(s, len.saturating_mul(2)) } else { s };
-    (*target).capacity = heap::room(target);
+    let mut target = s;
+    // As in `py_str_append`.
+    if len as isize > (*s).capacity as isize {
+        let capacity = heap::room(s);
+        if len > capacity {
+            target = heap::grow(s, len.saturating_mul(2));
+        } else {
+            (*s).capacity = capacity;
+        }
+    }
     push(target, digits, digits.len());
     target
 }
