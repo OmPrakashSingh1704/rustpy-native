@@ -52,6 +52,14 @@ def cosh(x, /):
     return __math_cosh(x)
 
 
+def erf(x, /):
+    return __math_erf(x)
+
+
+def erfc(x, /):
+    return __math_erfc(x)
+
+
 def exp(x, /):
     return __math_exp(x)
 
@@ -68,12 +76,28 @@ def fabs(x, /):
     return __math_fabs(x)
 
 
+def fma(x, y, z, /):
+    return __math_fma(x, y, z)
+
+
 def fmod(x, y, /):
     return __math_fmod(x, y)
 
 
+def gamma(x, /):
+    return __math_gamma(x)
+
+
 def isqrt(n, /):
     return __math_isqrt(n)
+
+
+def ldexp(x, i, /):
+    return __math_ldexp(x, i)
+
+
+def lgamma(x, /):
+    return __math_lgamma(x)
 
 
 def log10(x, /):
@@ -90,6 +114,10 @@ def log2(x, /):
 
 def pow(x, y, /):
     return __math_pow(x, y)
+
+
+def remainder(x, y, /):
+    return __math_remainder(x, y)
 
 
 def sin(x, /):
@@ -110,6 +138,10 @@ def tan(x, /):
 
 def tanh(x, /):
     return __math_tanh(x)
+
+
+def ulp(x, /):
+    return __math_ulp(x)
 
 
 def log(x, base=None, /):
@@ -151,6 +183,16 @@ def modf(x, /):
     return part, copysign(fabs(x) - fabs(part), x)
 
 
+def frexp(x, /):
+    return __math_mantissa(x), __math_exponent(x)
+
+
+def nextafter(x, y, /, *, steps=None):
+    if steps is None:
+        return __math_next(x, y)
+    return __math_next_steps(x, y, steps)
+
+
 def isnan(x, /):
     return x != x
 
@@ -174,8 +216,17 @@ def isclose(a, b, *, rel_tol=1e-09, abs_tol=0.0):
     return difference <= fabs(rel_tol * b) or difference <= fabs(rel_tol * a) or difference <= abs_tol
 
 
-def hypot(x=0.0, y=0.0, z=0.0, w=0.0, /):
-    return __math_norm([float(x), float(y), float(z), float(w)])
+def hypot(x=0.0, y=0.0, z=0.0, w=0.0, /, *more):
+    # Up to four numbers need no loop. Zeros do not change the result.
+    # float() would accept text. The checks only remain in code for text.
+    if isinstance(x, str) or isinstance(y, str) or isinstance(z, str) or isinstance(w, str):
+        raise TypeError("must be real number, not str")
+    if isinstance(x, bytes) or isinstance(y, bytes) or isinstance(z, bytes) or isinstance(w, bytes):
+        raise TypeError("must be real number, not bytes")
+    first = [float(x), float(y), float(z), float(w)]
+    if len(more) == 0:
+        return __math_norm(first)
+    return __math_norm(first + [__math_fabs(c) for c in more])
 
 
 def dist(p, q, /):
@@ -186,6 +237,44 @@ def dist(p, q, /):
 
 def fsum(seq, /):
     return __math_fsum([float(x) for x in seq])
+
+
+def sumprod(p, q, /):
+    first = list(p)
+    second = list(q)
+    if len(first) != len(second):
+        raise ValueError("Inputs are not the same length")
+    plain = sum([a * b for a, b in zip(first, second)])
+    if isinstance(plain, float):
+        return _sumprod_floats(first, second)
+    return plain
+
+
+def _sumprod_floats(p, q):
+    # As CPython: exact for integers at the start, precise for the floats after them,
+    # and as usual from the first pair without a float on, or after large integers.
+    total = 0
+    xs = []
+    ys = []
+    step = 0
+    for a, b in zip(p, q):
+        floats = isinstance(a, float) or isinstance(b, float)
+        if step == 0 and (floats or isinstance(a, bool) or isinstance(b, bool)):
+            step = 1
+        if step == 1 and not floats:
+            step = 2
+            if xs:
+                total = __math_sumprod(float(total), xs, ys)
+        if step == 1:
+            xs.append(float(a))
+            ys.append(float(b))
+        else:
+            total += a * b
+            if step == 0 and (max(a, b, a * b, total) >= 2 ** 63 or min(a, b, a * b, total) < -2 ** 63):
+                step = 2
+    if step == 1:
+        total = __math_sumprod(float(total), xs, ys)
+    return float(total)
 
 
 def prod(iterable, /, *, start=1):

@@ -180,6 +180,7 @@ programs!(
     local_classes_more,
     logic,
     many_attributes,
+    math_floats,
     math_module,
     members,
     methods,

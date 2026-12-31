@@ -190,7 +190,7 @@ with FastAPI.
   `__float__`, `__index__`, `__bytes__`, `__abs__`, `__round__`, `__divmod__`, `__neg__`, `__pos__`,
   `__invert__`, and `+ - * / // % ** @ & | ^ << >>` with their reflected and
   in-place forms; they can return `NotImplemented`
-- modules: `import` of your own files and packages, and parts of `math`, `cmath`, `random`,
+- modules: `import` of your own files and packages; `math` and `cmath`; parts of `random`,
   `sys`, `time`, `os` and `os.path`; `deque`, `Counter`, `defaultdict` and `OrderedDict` from
   `collections`; most of `itertools`; `datetime` with fixed time zones
 - `namedtuple` and `typing.NamedTuple` at the top level of a file, with the names of the fields written out

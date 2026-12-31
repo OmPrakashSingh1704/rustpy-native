@@ -1,0 +1,48 @@
+-0.999593047983 1.99959304798 -0.945308720483 -0.0562437164977
+-0.520499877813 1.52049987781 -3.54490770181 1.26551212348
+0 1 0.328626759459 0.671373240541 2.99156898769 1.09579799482
+0.966105146475 0.0338948535247 0.886226925453 -0.120782237635
+0.999999984583 1.54172579003e-08 6 1.79175946923
+1 0 2.08588519276e+27 62.9049908289
+1 0 4.6610726271e+261 602.513954871
+24.0 1.1240007277776077e+21 inf 0.0 inf 1.0 2.0
+5.551115123125783e-17 -inf 10.0 nan
+-0.5 1.0 1.0 -0.0 1.0 5e-324
+(0.53125, 4) (-0.6, -1) (0.0, 0) (0.5, -1073) (-inf, 0) (0.9999999999999999, 1024)
+8.0 5e-324 1e-323 0.0 -0.0 0.0 8.98846567431158e+307 6.0
+1.0000000000000002 -5e-324 0.0 0.0 -0.0 5.0 nan 1.0
+1.0000000000000007 inf 2.2250738585072014e-308 1.5e-323
+2.220446049250313e-16 5e-324 1.9073486328125e-06 1.99584030953472e+292 inf nan
+7.416198487095663 2.23606797749979 14.2828568570857 [5.0, 13.0]
+11 0.1 9.5 10000000000000000000000000000000000000000
+0 2 8j 8
+inf 1.0 0.0
+2.3 6.3
+1.6 -7.7e+300
+-9.223372036854776e+18 9.223372036854776e+18
+ValueError math domain error
+ValueError math domain error
+ValueError math domain error
+ValueError math domain error
+ValueError math domain error
+True
+OverflowError math range error
+True
+OverflowError math range error
+True
+OverflowError math range error
+OverflowError math range error
+-0.0
+False
+ValueError invalid operation in fma
+OverflowError overflow in fma
+ValueError math domain error
+ValueError math domain error
+OverflowError math range error
+OverflowError math range error
+ValueError steps must be a non-negative integer
+ValueError steps must be a non-negative integer
+ValueError Inputs are not the same length
+OverflowError int too large to convert to float
+TypeError must be real number, not str
+TypeError must be real number, not bytes
