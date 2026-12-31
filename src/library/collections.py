@@ -601,7 +601,20 @@ class ChainMap:
                     return mapping[key]
         raise KeyError(key)
 
-    def get(self, key, default=None, /):
+    def _has(self, key):
+        # Whether self[key] gives a value, as it does for a missing key of a
+        # Counter. CPython finds out by trying it.
+        for mapping in self.maps:
+            if key in mapping:
+                return True
+            if isinstance(mapping, Counter):
+                return True
+            if isinstance(mapping, defaultdict):
+                if mapping.default_factory is not None:
+                    return True
+        return False
+
+    def get(self, key, default=None):
         for mapping in self.maps:
             if key in mapping:
                 return mapping[key]
@@ -651,7 +664,9 @@ class ChainMap:
             raise KeyError(f"Key not found in the first mapping: {key!r}")
         del self.maps[0][key]
 
-    def pop(self, key, /, *default):
+    def pop(self, key, *default):
+        if len(default) > 1:
+            raise TypeError(f"pop expected at most 2 arguments, got {len(default) + 1}")
         if key in self.maps[0]:
             return self.maps[0].pop(key)
         if len(default) > 0:
@@ -663,8 +678,8 @@ class ChainMap:
             raise KeyError("No keys found in the first mapping.")
         return self.maps[0].popitem()
 
-    def setdefault(self, key, default=None, /):
-        if key in self:
+    def setdefault(self, key, default=None):
+        if self._has(key):
             return self[key]
         self.maps[0][key] = default
         return default
@@ -679,7 +694,7 @@ class ChainMap:
         else:
             self.maps[0].update(other)
 
-    def new_child(self, m=None, /):
+    def new_child(self, m=None):
         if m is None:
             return ChainMap({}, *self.maps)
         return ChainMap(m, *self.maps)
@@ -712,12 +727,22 @@ class ChainMap:
         return self
 
     def __or__(self, other):
+        if not isinstance(other, (dict, _Dict, ChainMap)):
+            raise TypeError(f"unsupported operand type(s) for |: '{type(self).__name__}' and '{type(other).__name__}'")
         new = self.copy()
         new.update(other)
         return new
 
+    def __ror__(self, other):
+        if not isinstance(other, (dict, _Dict)):
+            raise TypeError(f"unsupported operand type(s) for |: '{type(other).__name__}' and '{type(self).__name__}'")
+        found = dict(other)
+        for mapping in reversed(self.maps):
+            found.update(mapping)
+        return ChainMap(found)
+
     def __repr__(self):
-        return "ChainMap(" + ", ".join([repr(mapping) for mapping in self.maps]) + ")"
+        return type(self).__name__ + "(" + ", ".join([repr(mapping) for mapping in self.maps]) + ")"
 
 
 class _ChainKeys:
@@ -769,7 +794,7 @@ class _ChainItems:
 
     def __contains__(self, item):
         key, value = item
-        return key in self._chain and self._chain[key] == value
+        return self._chain._has(key) and self._chain[key] == value
 
     def __repr__(self):
         return f"ItemsView({self._chain!r})"

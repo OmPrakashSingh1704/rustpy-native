@@ -98,6 +98,7 @@ programs!(
     captured_deletion,
     chain_map_counters,
     chain_map_defaults,
+    chain_map_methods,
     chain_maps,
     changed_targets,
     circles,
