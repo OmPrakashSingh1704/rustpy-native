@@ -59,6 +59,15 @@ pub unsafe extern "C" fn py_bytes_list(list: *const PyList) -> *mut PyList {
     new_list(KIND_BYTES, items(list).iter().map(|item| py_bytes_from_text(*item as *const PyStr) as u64).collect())
 }
 
+/// `py_bytes_list` for bytes that can be None, which `join` refuses.
+#[no_mangle]
+pub unsafe extern "C" fn py_bytes_some_list(list: *const PyList, line: i64) -> *mut PyList {
+    if let Some(i) = items(list).iter().position(|item| *item == 0) {
+        return raise(line, &format!("TypeError: sequence item {i}: expected a bytes-like object, NoneType found"));
+    }
+    py_bytes_list(list)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn py_bytes_items(s: *const PyStr) -> *mut PyList {
     new_list(KIND_INT, raw(s).iter().map(|byte| *byte as u64).collect())

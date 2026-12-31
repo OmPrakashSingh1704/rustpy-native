@@ -75,6 +75,7 @@ runtime! {
     BYTES_TO_TEXT = "py_bytes_to_text"(Ptr, Bool) -> Ptr;
     BYTES_FROM_TEXT = "py_bytes_from_text"(Ptr) -> Ptr;
     BYTES_LIST = "py_bytes_list"(Ptr) -> Ptr;
+    BYTES_SOME_LIST = "py_bytes_some_list"(Ptr, I64) -> Ptr or error;
     BYTES_TUPLE = "py_bytes_tuple"(Ptr) -> Ptr;
     BYTES_ITEMS = "py_bytes_items"(Ptr) -> Ptr;
     BYTES_OF_LIST = "py_bytes_of_list"(Ptr, I64) -> Ptr or error;

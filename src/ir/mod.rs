@@ -229,6 +229,7 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::BytesToText => (&rt::BYTES_TO_TEXT, false),
         Method::BytesFromText => (&rt::BYTES_FROM_TEXT, false),
         Method::BytesList => (&rt::BYTES_LIST, false),
+        Method::BytesSomeList => (&rt::BYTES_SOME_LIST, true),
         Method::BytesTuple => (&rt::BYTES_TUPLE, false),
         Method::BytesItems => (&rt::BYTES_ITEMS, false),
         Method::BytesOfList => (&rt::BYTES_OF_LIST, true),

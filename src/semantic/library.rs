@@ -287,14 +287,15 @@ impl<'a> Analyzer<'a> {
                     self.refine(cx, &mut parts, of.list());
                 }
                 if of == Type::Bytes {
-                    if let Type::List(Type::Optional(_)) = parts.ty {
-                        parts = self.call(cx, &format!("_bytes_parts{MODULE_MARK}_builtins"), std::slice::from_ref(ast), &[], pos)?;
-                        self.refine(cx, &mut parts, of.list());
+                    // The runtime raises CPython's error for a None.
+                    if parts.ty == Type::Bytes.or_none().list() {
+                        parts = Self::method_call(Method::BytesSomeList, parts, Vec::new(), Type::Str.list());
+                    } else {
+                        if let Type::List(Type::Optional(_)) = parts.ty {
+                            return err(parts.pos, "join() of bytes that can be None is not supported yet");
+                        }
+                        parts = Self::as_bytes(Expr { ty: Type::Bytes.list(), ..parts });
                     }
-                    if let Type::List(Type::Optional(_)) = parts.ty {
-                        return err(parts.pos, "join() of bytes that can be None is not supported yet");
-                    }
-                    parts = Self::as_bytes(Expr { ty: Type::Bytes.list(), ..parts });
                 }
                 (Method::StrJoin, vec![parts], Type::Str)
             }
