@@ -156,6 +156,7 @@ programs!(
     generator_modules,
     generators,
     higher_order,
+    in_iterator_order,
     in_iterators,
     index_and_bytes,
     inheritance,

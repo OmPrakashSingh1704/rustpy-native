@@ -321,6 +321,30 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Types `item in iterator` as a loop that takes values until one is equal,
+    /// as `any(value == item for value in iterator)`, with no call. As in
+    /// CPython, the item is evaluated once, before the iterator, and is on the
+    /// right of `==`; what follows the equal value stays in the iterator.
+    pub(super) fn in_iterator(&mut self, cx: &mut Context, mut item: Expr, iterator: Expr, negated: bool, pos: Pos) -> Result<Expr> {
+        let Type::Iterator(steps) = iterator.ty else { unreachable!("called for iterators") };
+        let at = format!("@in{}:{}", pos.line, pos.col);
+        let (item_name, value_name) = (format!("item{at}"), format!("value{at}"));
+        let item_var = self.assign_value(cx, &item_name, &mut item, pos)?;
+        let value_var = self.assign(cx, &value_name, steps.item, pos)?;
+        let name = |name: &str| ast::Expr { kind: ast::ExprKind::Name(name.into()), pos };
+        let rest = vec![(ast::CompareOp::Eq, name(&item_name))];
+        let equal = ast::Expr { kind: ast::ExprKind::Compare { first: Box::new(name(&value_name)), rest }, pos };
+        let mut element = self.expr(cx, &equal)?;
+        if element.ty != Type::Bool {
+            element = Expr { kind: ExprKind::Truthy(Box::new(element)), ty: Type::Bool, pos };
+        }
+        let clause = Clause { pattern: Pattern::Var(value_var), iterable: Iterable::Iterator(iterator), conditions: Vec::new() };
+        let found = ExprKind::Fold { fold: Fold::Any, element: Box::new(element), clauses: vec![clause] };
+        let found = Expr { kind: found, ty: Type::Bool, pos };
+        let found = Expr { kind: ExprKind::Let { var: item_var, value: Box::new(item), body: Box::new(found) }, ty: Type::Bool, pos };
+        Ok(if negated { Expr { kind: ExprKind::Not(Box::new(found)), ty: Type::Bool, pos } } else { found })
+    }
+
     /// Types something iterable as a generator that is called `name`.
     fn lazily(&mut self, cx: &mut Context, name: &str, iterable: &ast::Expr, pos: Pos) -> Result<Expr> {
         let mut iterable = iterable.clone();
