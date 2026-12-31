@@ -1472,6 +1472,7 @@ pub enum Method {
     BytesFromText,
     /// Converts a list or a tuple of three items.
     BytesList,
+    BytesSomeList,
     BytesTuple,
     /// The bytes as a list of numbers.
     BytesItems,
