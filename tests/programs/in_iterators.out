@@ -1,0 +1,8 @@
+True [4, 5]
+False [] False
+True True -1
+True False
+True False True
+True [('c', 3)]
+True [5, 3]
+True [3]

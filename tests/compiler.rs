@@ -156,6 +156,7 @@ programs!(
     generator_modules,
     generators,
     higher_order,
+    in_iterators,
     index_and_bytes,
     inheritance,
     isinstance_branches,
@@ -461,7 +462,6 @@ fn error(source: &str) -> String {
 fn generator_errors() {
     assert_eq!(error("async def f():\n  yield 1\n"), "1:1 'yield' in an async function is not supported yet");
     assert_eq!(error("next([1])\n"), "1:6 next() needs an iterator, not list[int]; use iter() to get one");
-    assert!(error("print(1 in iter([1]))\n").contains("'in' is not supported for iterators"));
     assert_eq!(error("def f(): yield 1\nprint(len(f()))\n"), "2:7 len() does not support iterator[int] here");
     assert_eq!(error("asyncio.run(5)\n"), "1:1 name 'asyncio' is not defined");
     assert_eq!(error("import asyncio\nasyncio.run(5)\n"), "2:8 asyncio.run() needs a coroutine, not int");

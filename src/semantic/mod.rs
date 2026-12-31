@@ -3206,6 +3206,7 @@ impl<'a> Analyzer<'a> {
             }
             ast::ExprKind::Contains { item, container, negated } => {
                 let source = container;
+                let item_source = item;
                 let item = Box::new(self.expr(cx, item)?);
                 let is_view = matches!(&container.kind, ast::ExprKind::MethodCall { method, .. }
                     if method == "keys" || method == "values");
@@ -3231,7 +3232,14 @@ impl<'a> Analyzer<'a> {
                 match container.ty {
                     Type::View(View::Keys, ..) => container = Box::new(viewed(*container)),
                     Type::View(..) => container = Box::new(self.collect(cx, *container)?),
-                    Type::Iterator(_) => return err(pos, "'in' is not supported for iterators; use any(x == y for y in ...), or a list"),
+                    Type::Iterator(_) => {
+                        // Takes items until one is equal, as in Python.
+                        let function = format!("_in_iterator{MODULE_MARK}_builtins");
+                        let args = vec![(**item_source).clone(), (**source).clone()];
+                        let call = ast::Expr { kind: ast::ExprKind::Call { function, args, keywords: Vec::new() }, pos };
+                        let found = self.expr(cx, &call)?;
+                        return Ok(if *negated { Expr { kind: ExprKind::Not(Box::new(found)), ty: Type::Bool, pos } } else { found });
+                    }
                     _ => {}
                 }
                 self.meet(item.ty, container.ty.item());

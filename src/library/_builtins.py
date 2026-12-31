@@ -92,6 +92,14 @@ def _copy_dict(items):
     return result
 
 
+# item in iterator: takes items until one is equal
+def _in_iterator(item, values):
+    for value in values:
+        if value == item:
+            return True
+    return False
+
+
 # zip(*rows), as a list
 def _zip_rows(rows):
     columns = [list(row) for row in rows]
