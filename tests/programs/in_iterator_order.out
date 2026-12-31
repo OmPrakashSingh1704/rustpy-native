@@ -1,0 +1,25 @@
+item 2
+iterator
+gives 0
+gives 1
+gives 2
+True
+item 9
+iterator
+gives 0
+gives 1
+gives 2
+True
+True [4, 5]
+False True
+eq 1 13
+eq 3 13
+True
+caught no
+True True
+[1, 4]
+True False
+[True, False, True, False]
+True False
+True False
+18

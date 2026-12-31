@@ -3283,7 +3283,7 @@ impl<'a> Analyzer<'a> {
                 match container.ty {
                     Type::View(View::Keys, ..) => container = Box::new(viewed(*container)),
                     Type::View(..) => container = Box::new(self.collect(cx, *container)?),
-                    Type::Iterator(_) => return err(pos, "'in' is not supported for iterators; use any(x == y for y in ...), or a list"),
+                    Type::Iterator(_) => return self.in_iterator(cx, *item, *container, *negated, pos),
                     _ => {}
                 }
                 self.meet(item.ty, container.ty.item());
