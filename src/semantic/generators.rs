@@ -383,7 +383,7 @@ impl<'a> Analyzer<'a> {
                 }
                 self.next(cx, iterator, default, pos).map(Some)
             }
-            ("iter", _) => err(pos, "iter() takes exactly one argument here"),
+            ("iter", _) => err(pos, "iter() takes an iterable, or a function and a sentinel"),
             ("next", _) => err(pos, "next() takes an iterator and an optional default"),
             _ => Ok(None),
         }

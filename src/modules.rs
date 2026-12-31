@@ -1311,6 +1311,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
                     };
                 }
             }
+            ExprKind::Call { function, args, keywords } if is_builtin(function, "iter") && keywords.is_empty() && args.len() == 2 && is_plain(args) => {
+                expr.kind = call("_iter_call", std::mem::take(args));
+            }
             ExprKind::Contains { item, container, negated } => {
                 let ExprKind::Call { function, args, keywords } = &mut container.kind else { return };
                 if !is_builtin(function, "range") || !keywords.is_empty() || !is_plain(args) || !(1..=3).contains(&args.len()) {

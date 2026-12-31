@@ -160,6 +160,7 @@ programs!(
     inheritance,
     isinstance_branches,
     isinstance_values,
+    iter_sentinel,
     iterators,
     itertools_module,
     json_change,

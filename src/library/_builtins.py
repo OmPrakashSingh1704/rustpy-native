@@ -284,3 +284,12 @@ def _texts(parts):
         else:
             raise TypeError(f"sequence item {i}: expected str instance, {type(part).__name__} found")
     return texts
+
+
+# iter(function, sentinel): calls function until it returns sentinel
+def _iter_call(function, sentinel):
+    while True:
+        value = function()
+        if value == sentinel:
+            return
+        yield value
