@@ -765,7 +765,7 @@ impl<'a> Analyzer<'a> {
         let lengths = self.starred_lengths(cx, args);
         let new = |kind| ast::Expr { kind, pos };
         let text = |value: ast::Expr| {
-            new(ast::ExprKind::FString(vec![ast::FStringPart::Value { value, conversion: None, spec: Vec::new() }]))
+            new(ast::ExprKind::FString(vec![ast::FStringPart::Value { value, conversion: Some('s'), spec: Vec::new() }]))
         };
         let item = || new(ast::ExprKind::Name("item".into()));
         let mut list: Option<ast::Expr> = None;

@@ -109,7 +109,7 @@ impl<'a> Analyzer<'a> {
             if i > 0 {
                 parts.push(separator("sep", " "));
             }
-            parts.push(ast::FStringPart::Value { value: arg.clone(), conversion: None, spec: Vec::new() });
+            parts.push(ast::FStringPart::Value { value: arg.clone(), conversion: Some('s'), spec: Vec::new() });
         }
         parts.push(separator("end", "\n"));
         let text = new(ast::ExprKind::FString(parts));
@@ -171,7 +171,7 @@ impl<'a> Analyzer<'a> {
         };
         let file = option("file").expect("the caller found it");
         let part = |arg: &ast::Expr| ast::Expr {
-            kind: ast::ExprKind::FString(vec![ast::FStringPart::Value { value: arg.clone(), conversion: None, spec: Vec::new() }]),
+            kind: ast::ExprKind::FString(vec![ast::FStringPart::Value { value: arg.clone(), conversion: Some('s'), spec: Vec::new() }]),
             pos: arg.pos,
         };
         let mut given = vec![file, text("end", "\n")];
