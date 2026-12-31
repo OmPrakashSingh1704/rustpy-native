@@ -93,6 +93,25 @@ pub(super) fn is_constant(expr: &ast::Expr) -> bool {
     }
 }
 
+/// The arguments with names, where `**{"a": 1}` is `a=1`.
+pub(super) fn written_out(keywords: &[(String, ast::Expr)]) -> Result<Vec<(String, ast::Expr)>> {
+    let mut all: Vec<(String, ast::Expr)> = Vec::new();
+    for (name, value) in keywords {
+        let text = |key: &ast::Expr| if let ast::ExprKind::Str(text) = &key.kind { Some(text.clone()) } else { None };
+        let items = match &value.kind {
+            ast::ExprKind::Dict(items) if name == "**" => items.iter().map(|(key, value)| Some((text(key)?, value.clone()))).collect(),
+            _ => None,
+        };
+        all.extend(items.unwrap_or_else(|| vec![(name.clone(), value.clone())]));
+    }
+    for (i, (name, value)) in all.iter().enumerate() {
+        if name != "**" && all[..i].iter().any(|(known, _)| known == name) {
+            return err(value.pos, format!("keyword argument '{name}' is repeated"));
+        }
+    }
+    Ok(all)
+}
+
 /// The module variable that holds the default of a parameter.
 pub(super) fn default_name(function: &str, param: &ast::Param) -> String {
     format!("{function}.{}", param.name)
@@ -720,6 +739,36 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Types `print(..., **options)`. What is in the dict is only known at run
+    /// time, so a function of `_builtins` looks at it.
+    pub(super) fn print_options(
+        &mut self,
+        cx: &mut Context,
+        args: &[ast::Expr],
+        keywords: &[(String, ast::Expr)],
+        pos: Pos,
+    ) -> Result<Expr> {
+        let keywords = written_out(keywords)?;
+        if keywords.iter().all(|(name, _)| name != "**") {
+            return self.call(cx, "print", args, &keywords, pos);
+        }
+        let new = |kind| ast::Expr { kind, pos };
+        let call = |name: &str, args| new(ast::ExprKind::Call { function: format!("{name}{MODULE_MARK}_builtins"), args, keywords: Vec::new() });
+        let (file, rest): (Vec<_>, Vec<_>) = keywords.into_iter().partition(|(name, _)| name == "file");
+        let dict = |(name, value): (String, ast::Expr)| match name.as_str() {
+            "**" => value,
+            _ => new(ast::ExprKind::Dict(vec![(new(ast::ExprKind::Str(name)), value)])),
+        };
+        let options = rest.into_iter().map(dict).reduce(|all, more| call("_join_options", vec![all, more])).expect("there is a dict");
+        let has_file = new(ast::ExprKind::Bool(!file.is_empty()));
+        let file = file.into_iter().next().map_or(new(ast::ExprKind::None), |(_, file)| file);
+        let texts = match args {
+            [] => new(ast::ExprKind::List(vec![new(ast::ExprKind::Str(String::new()))])),
+            _ => self.starred_texts(cx, args, pos),
+        };
+        self.expr(cx, &call("_print_options", vec![texts, options, file, has_file]))
+    }
+
     /// Types `print(*values)`.
     pub(super) fn print_starred(
         &mut self,
@@ -764,8 +813,9 @@ impl<'a> Analyzer<'a> {
     pub(super) fn starred_texts(&mut self, cx: &mut Context, args: &[ast::Expr], pos: Pos) -> ast::Expr {
         let lengths = self.starred_lengths(cx, args);
         let new = |kind| ast::Expr { kind, pos };
+        // Unlike an f-string, `print` does not ask for `__format__`.
         let text = |value: ast::Expr| {
-            new(ast::ExprKind::FString(vec![ast::FStringPart::Value { value, conversion: None, spec: Vec::new() }]))
+            new(ast::ExprKind::FString(vec![ast::FStringPart::Value { value, conversion: Some('s'), spec: Vec::new() }]))
         };
         let item = || new(ast::ExprKind::Name("item".into()));
         let mut list: Option<ast::Expr> = None;

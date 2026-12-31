@@ -1,5 +1,14 @@
+from dataclasses import dataclass
+
+
 class AreaError(ValueError):
     pass
+
+
+@dataclass
+class Report:
+    size: int
+    name: str
 
 
 def check(value):

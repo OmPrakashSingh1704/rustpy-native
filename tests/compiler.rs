@@ -242,6 +242,7 @@ programs!(
     unpacked_arguments,
     unpacked_both,
     unpacked_builtins,
+    unpacked_options,
     unpacked_ranges,
     unpacked_values,
     unpacking,

@@ -2785,10 +2785,8 @@ impl<'a> Analyzer<'a> {
     /// Types `object._replace(name=value, ...)` of a named tuple.
     fn replace_fields(&mut self, cx: &mut Context, mut object: Expr, class: Class, keywords: &[(String, ast::Expr)], pos: Pos) -> Result<Expr> {
         let fields = self.tuple_fields(class);
-        if keywords.iter().any(|(name, _)| name == "**") {
-            return err(pos, "replacing fields with '**' is not supported yet; write their names");
-        }
-        if let Some((name, _)) = keywords.iter().find(|(name, _)| !fields.contains(name)) {
+        let mut keywords = calls::written_out(keywords)?;
+        if let Some((name, _)) = keywords.iter().find(|(name, _)| name != "**" && !fields.contains(name)) {
             return err(pos, format!("Got unexpected field names: ['{name}']"));
         }
         if self.family(class).into_iter().any(|other| other != class && self.classes[other.0.id].created) {
@@ -2796,16 +2794,51 @@ impl<'a> Analyzer<'a> {
         }
         let name = format!("object@{}:{}", pos.line, pos.col);
         let var = self.assign_value(cx, &name, &mut object, pos)?;
-        let source = ast::Expr { kind: ast::ExprKind::Name(name), pos };
+        let new = |kind| ast::Expr { kind, pos };
+        let source = new(ast::ExprKind::Name(name));
+        let mut kept = vec![(var, object)];
+        // Which fields a dict has is only known at run time. All values are then
+        // evaluated first, in the order of the source.
+        let mut options = None;
+        if keywords.iter().any(|(name, _)| name == "**") {
+            let mut keep = |s: &mut Self, name: String, value: &ast::Expr| {
+                let mut typed = s.expr(cx, value)?;
+                let var = s.assign_value(cx, &name, &mut typed, pos)?;
+                kept.push((var, typed));
+                Ok(new(ast::ExprKind::Name(name)))
+            };
+            for (i, (_, value)) in keywords.iter_mut().enumerate() {
+                *value = keep(self, format!("value{i}@{}:{}", pos.line, pos.col), value)?;
+            }
+            let call = |name: &str, args| new(ast::ExprKind::Call { function: format!("{name}{MODULE_MARK}_builtins"), args, keywords: Vec::new() });
+            let text = |text: String| new(ast::ExprKind::Str(text));
+            let (dicts, named): (Vec<_>, Vec<_>) = keywords.into_iter().partition(|(name, _)| name == "**");
+            let all = dicts.into_iter().map(|(_, dict)| dict).reduce(|all, more| call("_join_options", vec![all, more])).expect("there is one");
+            let taken: Vec<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
+            let class_name = if class.0.is_named_tuple { String::new() } else { label(&class.0.name).to_string() };
+            let checked = call("_new_fields", vec![all, text(fields.join(",")), text(taken.join(",")), text(class_name)]);
+            options = Some(keep(self, format!("fields@{}:{}", pos.line, pos.col), &checked)?);
+            keywords = named;
+        }
         let value = |field: String| {
-            let given = keywords.iter().find(|(name, _)| *name == field).map(|(_, value)| value.clone());
-            let kept = || ast::Expr { kind: ast::ExprKind::Attribute { object: Box::new(source.clone()), name: field.clone() }, pos };
-            (field.clone(), given.unwrap_or_else(kept))
+            if let Some((_, value)) = keywords.iter().find(|(name, _)| *name == field) {
+                return (field, value.clone());
+            }
+            let mut value = new(ast::ExprKind::Attribute { object: Box::new(source.clone()), name: field.clone() });
+            if let Some(options) = &options {
+                let name = || Box::new(new(ast::ExprKind::Str(field.clone())));
+                let options = || Box::new(options.clone());
+                let condition = Box::new(new(ast::ExprKind::Contains { item: name(), container: options(), negated: false }));
+                let then_value = Box::new(new(ast::ExprKind::Index { base: options(), index: name() }));
+                value = new(ast::ExprKind::Conditional { condition, then_value, else_value: Box::new(value) });
+            }
+            (field, value)
         };
         let values: Vec<_> = fields.into_iter().map(value).collect();
-        let body = Box::new(self.construct(cx, class, &[], &values, pos)?);
+        let body = self.construct(cx, class, &[], &values, pos)?;
         let ty = body.ty;
-        Ok(Expr { kind: ExprKind::Let { var, value: Box::new(object), body }, ty, pos })
+        let with = |body, (var, value)| Expr { kind: ExprKind::Let { var, value: Box::new(value), body: Box::new(body) }, ty, pos };
+        Ok(kept.into_iter().rev().fold(body, with))
     }
 
     /// The values of a list of members of an `IntEnum` or `StrEnum`. Other lists
@@ -3911,6 +3944,9 @@ impl<'a> Analyzer<'a> {
             }
         }
         if !self.functions.contains_key(name) {
+            if name == "print" && keywords.iter().any(|(name, _)| name == "**") {
+                return self.print_options(cx, args, keywords, pos);
+            }
             if name == "print" && keywords.iter().any(|(name, _)| name == "file" || name == "flush") {
                 return self.print_to(cx, args, keywords, pos);
             }

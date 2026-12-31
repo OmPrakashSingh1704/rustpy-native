@@ -1,4 +1,4 @@
-# Unpacked arguments of pow(), divmod(), max() and min().
+# Unpacked arguments of builtins.
 pair = (17, 5)
 print(divmod(*pair), pow(*pair), pow(*pair, 7), pow(2, *[10]), divmod(100, *[7]))
 numbers = [2, 10]
@@ -36,6 +36,38 @@ attempt(lambda: pow(*xs, 4))
 attempt(lambda: max(*empty, 9))
 attempt(lambda: max(*empty, key=abs))
 attempt(lambda: min(*empty, 9, key=abs))
+
+
+# Builtins that take one value.
+one = [[3, 1, 2]]
+print(sorted(*one), sorted(*one, reverse=True), sorted(*one, key=lambda v: -v), list(reversed(*one)))
+print(len(*one), sum(*one), any(*one), all(*one), abs(*[-3][:]), len(*("abc",)))
+print(list(*one), tuple(*one), set(*one), frozenset(*one), list(enumerate(*one)))
+none = one[:0]
+print(list(*none), tuple(*none), set(*none), frozenset(*none))
+print(sum(*([1, 2], 10)), sum(*[[1, 2], 10]), sum(*([1, 2], 0.5)), sum(*one, start=5))
+print(sum(*([[1], [2]], [0])), sum(*([(1, 2), (3,)], ())), sum(*[(1, 2)]), sum(*[{1: 2}]))
+for i, letter in enumerate(*(["a", "b"], 5)):
+    print(i, letter)
+print(list(enumerate(*[["a"], 7])), list(enumerate(*one, start=1)))
+
+
+def sizes(*args):
+    return len(*args), sum(*args)
+
+
+print(sizes([3, 1]), sizes((2.5, 1)))
+two = [[1], [2]]
+three = [[1], [2], [3]]
+attempt(lambda: sorted(*two))
+attempt(lambda: len(*none))
+attempt(lambda: set(*two))
+attempt(lambda: sum(*none))
+attempt(lambda: sum(*two))
+attempt(lambda: sum(*three))
+attempt(lambda: list(enumerate(*none)))
+attempt(lambda: list(enumerate(*two)))
+attempt(lambda: list(enumerate(*three)))
 
 
 def shadowed():

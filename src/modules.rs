@@ -55,6 +55,25 @@ const TYPING: &[&str] = &["typing", "__future__"];
 /// arguments there can be before them.
 const DICT_CLASSES: &[(&str, usize)] = &[("Counter¦collections", 0), ("OrderedDict¦collections", 0), ("defaultdict¦collections", 1)];
 
+/// Builtins that accept unpacked arguments, and the functions of `_builtins` that
+/// take their place. Those without one need exactly one value.
+const UNPACKING: &[(&str, Option<&str>)] = &[
+    ("pow", Some("_pow_values")),
+    ("divmod", Some("_divmod_values")),
+    ("sum", Some("_sum_values")),
+    ("enumerate", Some("_enumerate_values")),
+    ("list", Some("_list_values")),
+    ("tuple", Some("_tuple_values")),
+    ("set", Some("_set_values")),
+    ("frozenset", Some("_frozenset_values")),
+    ("sorted", None),
+    ("reversed", None),
+    ("len", None),
+    ("any", None),
+    ("all", None),
+    ("abs", None),
+];
+
 /// Its functions are builtins of the compiler, so there is no file for it.
 const ASYNCIO: &str = "asyncio";
 
@@ -1294,8 +1313,17 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 let Some(Expr { kind: ExprKind::Starred(rows), .. }) = args.pop() else { unreachable!("checked before") };
                 expr.kind = call("_zip_rows", vec![*rows]);
             }
-            ExprKind::Call { function, args, keywords } if ["pow", "divmod"].iter().any(|name| is_builtin(function, name)) && keywords.is_empty() && !is_plain(args) => {
-                expr.kind = call(if function == "pow" { "_pow_values" } else { "_divmod_values" }, std::mem::take(args));
+            ExprKind::Call { function, args, keywords } if UNPACKING.iter().any(|(name, _)| is_builtin(function, name)) && !is_plain(args) => {
+                let (_, new) = UNPACKING.iter().find(|(name, _)| name == function).expect("just checked");
+                match new {
+                    Some(new) if keywords.is_empty() => expr.kind = call(new, std::mem::take(args)),
+                    _ => {
+                        args.insert(0, Expr { kind: ExprKind::Str(function.clone()), pos });
+                        *args = vec![Expr { kind: call("_only", std::mem::take(args)), pos }];
+                        // Such as `sum(value, start=1)`.
+                        self.replace_builtin(expr);
+                    }
+                }
             }
             ExprKind::Call { function, args, keywords } if ["max", "min"].iter().any(|name| is_builtin(function, name)) && !is_plain(args) => {
                 let key = match &mut keywords[..] {
