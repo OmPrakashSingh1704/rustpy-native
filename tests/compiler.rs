@@ -213,6 +213,7 @@ programs!(
     ownership,
     primes,
     print_objects,
+    print_str,
     print_unpacked,
     property_targets,
     random_module,

@@ -2904,13 +2904,17 @@ impl<'a> Analyzer<'a> {
                 let pos = value.pos;
                 Expr { kind: ExprKind::Builtin { builtin, arg: Box::new(value) }, ty: Type::Str, pos }
             };
+            let formats = |ty: Type| matches!(ty, Type::Class(class) if self.has_method(class, "__format__"));
             match conversion {
                 None => {}
                 Some('r') => value = to_string(Builtin::Repr, value),
+                // Without a spec or `__format__`, the value becomes a string below
+                // anyway, which keeps the quicker ways for numbers.
+                Some('s') if spec.is_empty() && !formats(value.ty) => {}
                 Some('s') => value = to_string(Builtin::Str, value),
                 Some(_) => return err(value.pos, "the conversion '!a' is not supported yet"),
             }
-            let formats = matches!(value.ty, Type::Class(class) if self.has_method(class, "__format__"));
+            let formats = formats(value.ty);
             typed.push(if spec.is_empty() && !formats {
                 to_string(Builtin::Str, value)
             } else {
