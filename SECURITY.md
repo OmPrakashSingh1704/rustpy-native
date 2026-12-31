@@ -3,7 +3,7 @@
 ## Reporting a problem
 
 Please do not open a public issue. Use
-[Report a vulnerability](https://github.com/rustpy-native/rustpy-native/security/advisories/new)
+[Report a vulnerability](https://github.com/natrix-lang/natrix-lang/security/advisories/new)
 instead, which only the maintainers can read. Give a short program that shows the problem, your
 system, and the commit.
 
@@ -17,6 +17,6 @@ There are no releases yet, so fixes go to the latest commit on `main`.
 - The compiler runs code of the program while it only compiles it
 - The demo page lets a program reach more than its own page
 
-A compiled program has all rights of the user who runs it, as with CPython. `rustpy` is not a
+A compiled program has all rights of the user who runs it, as with CPython. `natrix` is not a
 sandbox, so only run programs you trust. Wrong results and ordinary crashes with an error message
 are bugs: please open an issue for them.

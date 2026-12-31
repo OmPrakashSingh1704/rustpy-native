@@ -2,7 +2,7 @@
 let compilerModule, runtimeBytes;
 
 async function start() {
-  compilerModule ??= WebAssembly.compileStreaming(fetch("rustpy.wasm"));
+  compilerModule ??= WebAssembly.compileStreaming(fetch("natrix.wasm"));
   runtimeBytes ??= fetch("runtime.wasm").then((response) => response.arrayBuffer());
   const wasm = (await WebAssembly.instantiate(await compilerModule, {})).exports;
   put(wasm, new Uint8Array(await runtimeBytes));

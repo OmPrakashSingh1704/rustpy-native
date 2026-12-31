@@ -1,4 +1,4 @@
-# Values that go to and come from CPython, for `rustpy build --module`. Objects of
+# Values that go to and come from CPython, for `natrix build --module`. Objects of
 # Python are numbers here. See `src/python.rs`.
 def wrong(x, what):
     __python_wrong(x, what)

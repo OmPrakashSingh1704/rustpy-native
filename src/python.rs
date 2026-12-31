@@ -1,4 +1,4 @@
-//! Modules for CPython, with `rustpy build --module`.
+//! Modules for CPython, with `natrix build --module`.
 //!
 //! The file becomes a module of a small program that is written here. That has a
 //! function for each one that Python can call. It converts the arguments as their

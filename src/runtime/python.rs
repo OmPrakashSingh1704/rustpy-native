@@ -1,6 +1,6 @@
 // ---- Modules for CPython ----
 
-// With `rustpy build --module`, the program becomes an extension module. It finds
+// With `natrix build --module`, the program becomes an extension module. It finds
 // the functions of CPython when it is loaded, so that it needs nothing of it to be
 // built, and only uses those of the stable ABI, so that it works with many versions.
 //
@@ -218,7 +218,7 @@ pub mod python {
         }
         let version = CStr::from_ptr((api().Py_GetVersion)()).to_string_lossy();
         if version.contains("free-threading") {
-            set_error("ImportError", "modules compiled by rustpy need a Python with the global interpreter lock");
+            set_error("ImportError", "modules compiled by natrix need a Python with the global interpreter lock");
             return std::ptr::null_mut();
         }
         static LOADED: Single<bool> = Single(std::cell::UnsafeCell::new(false));

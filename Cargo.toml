@@ -1,21 +1,21 @@
 [package]
-name = "rustpy-native"
+name = "natrix-lang"
 version = "0.1.0"
 edition = "2021"
 description = "An ahead-of-time compiler from a Python subset to native executables"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/rustpy-native/rustpy-native"
-homepage = "https://rustpy-native.github.io/rustpy-native/"
+repository = "https://github.com/natrix-lang/natrix-lang"
+homepage = "https://natrix-lang.github.io/natrix-lang/"
 readme = "README.md"
 keywords = ["python", "compiler", "cranelift", "aot"]
 categories = ["compilers", "command-line-utilities"]
 
 [lib]
-name = "rustpy_native"
+name = "natrix_lang"
 path = "src/lib.rs"
 
 [[bin]]
-name = "rustpy"
+name = "natrix"
 path = "src/main.rs"
 
 [workspace]

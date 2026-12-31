@@ -13,7 +13,7 @@ b'o' 8 b'nxyz\x00\x00\x00'
 cut unsupported: UnsupportedOperation('truncate') ('truncate',) True True None
 cut unsupported: UnsupportedOperation('truncate') ('truncate',) True True None
 cut failed: OSError [Errno 22] Invalid argument
-<_io.BufferedWriter name='rustpy_test_objects.txt'> True wb True False
+<_io.BufferedWriter name='natrix_test_objects.txt'> True wb True False
 True True text é bytes text
 b'text \xc3\xa9 bytes text'
 True
@@ -21,7 +21,7 @@ write failed: ValueError I/O operation on closed file.
 write failed: ValueError underlying buffer has been detached
 detach failed: ValueError underlying buffer has been detached
 closed failed: ValueError underlying buffer has been detached
-<_io.BufferedWriter name='rustpy_test_objects.txt'> False 5
+<_io.BufferedWriter name='natrix_test_objects.txt'> False 5
 before after
 read unsupported: UnsupportedOperation('not readable') ('not readable',) True True None
 readline unsupported: UnsupportedOperation('not readable') ('not readable',) True True None
@@ -67,10 +67,10 @@ x
  2 ['y\n']
 rb True False b'x\n' [b'y\n'] False
 b'x\n' 2 [b'y\n']
-<_io.BufferedReader name='rustpy_test_objects.txt'>
+<_io.BufferedReader name='natrix_test_objects.txt'>
 rb+ True True b'x\n' [b'y\n'] False
 b'x\n' 2 [b'y\n']
-<_io.BufferedRandom name='rustpy_test_objects.txt'>
+<_io.BufferedRandom name='natrix_test_objects.txt'>
 3
 read unsupported: UnsupportedOperation('read') ('read',) True True None
 b'x\ny\nend'

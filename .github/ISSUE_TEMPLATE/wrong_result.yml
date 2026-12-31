@@ -17,7 +17,7 @@ body:
   - type: textarea
     id: actual
     attributes:
-      label: What rustpy prints
+      label: What natrix prints
       render: text
     validations:
       required: true

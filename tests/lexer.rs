@@ -1,4 +1,4 @@
-use rustpy_native::lexer::tokenize;
+use natrix_lang::lexer::tokenize;
 
 fn tokens(source: &str) -> String {
     tokenize(source).unwrap().iter().map(|t| t.kind.to_string()).collect::<Vec<_>>().join(" ")

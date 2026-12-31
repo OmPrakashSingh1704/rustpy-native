@@ -92,7 +92,7 @@ def main():
         compiler = pathlib.Path(sys.argv[1]).resolve()
     else:
         subprocess.run(["cargo", "build", "--release"], cwd=root, check=True)
-        compiler = root / "target" / "release" / "rustpy"
+        compiler = root / "target" / "release" / "natrix"
     failures = []
 
     def check(what, found, expected):

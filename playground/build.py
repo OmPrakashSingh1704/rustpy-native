@@ -41,12 +41,12 @@ def run(*command, **options):
 
 
 run("cargo", "build", "--release")
-run("cargo", "build", "--release", "-p", "rustpy-playground", "--target", "wasm32-unknown-unknown")
+run("cargo", "build", "--release", "-p", "natrix-playground", "--target", "wasm32-unknown-unknown")
 # The runtime passes on errors by unwinding, for which WebAssembly needs a standard
 # library that was compiled for it. That is an unstable feature of cargo. The older kind
 # of exceptions also works in browsers from before 2025.
 unwinding = {**os.environ, "RUSTC_BOOTSTRAP": "1", "RUSTFLAGS": "-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=true"}
-run("cargo", "build", "--release", "-Zbuild-std=std,panic_unwind", "-p", "rustpy-playground-runtime",
+run("cargo", "build", "--release", "-Zbuild-std=std,panic_unwind", "-p", "natrix-playground-runtime",
     "--target", "wasm32-unknown-unknown", env=unwinding)
 
 examples, expected = [], {}
@@ -60,13 +60,13 @@ examples.append({"name": "a type error", "source": wrong})
 
 shutil.copytree(here / "web", site, dirs_exist_ok=True)
 built = target / "wasm32-unknown-unknown" / "release"
-shutil.copy(built / "rustpy_playground.wasm", site / "rustpy.wasm")
-shutil.copy(built / "rustpy_playground_runtime.wasm", site / "runtime.wasm")
+shutil.copy(built / "natrix_playground.wasm", site / "natrix.wasm")
+shutil.copy(built / "natrix_playground_runtime.wasm", site / "runtime.wasm")
 shutil.copy(rustpython(), site / "rustpython.wasm")
 (site / "examples.js").write_text(f"const EXAMPLES = {json.dumps(examples, indent=1)};\n", "utf-8", newline="\n")
 # Browsers keep files for some minutes. New addresses for changed files make sure that
 # they never mix old and new ones.
-names = ["examples.js", "style.css", "rustpy.wasm", "runtime.wasm", "rustpython.wasm", "run.js", "runner.js",
+names = ["examples.js", "style.css", "natrix.wasm", "runtime.wasm", "rustpython.wasm", "run.js", "runner.js",
          "measure.js", "compare.js", "rustpython.js", "third.js", "worker.js", "page.js"]
 version = hashlib.sha256(b"".join((site / name).read_bytes() for name in names)).hexdigest()[:12]
 for path in [*site.glob("*.js"), site / "index.html"]:

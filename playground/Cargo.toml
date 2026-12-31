@@ -1,13 +1,13 @@
 [package]
-name = "rustpy-playground"
+name = "natrix-playground"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "The rustpy compiler as WebAssembly, for the demo page"
+description = "The natrix compiler as WebAssembly, for the demo page"
 publish = false
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-rustpy-native = { path = ".." }
+natrix-lang = { path = ".." }

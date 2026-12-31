@@ -1,4 +1,4 @@
-# One function for each feature. tests/speed.py runs this program with rustpy, CPython and
+# One function for each feature. tests/speed.py runs this program with natrix, CPython and
 # RustPython and compares the times. Every function returns a number that depends on its
 # work, so the results can be compared too.
 import asyncio

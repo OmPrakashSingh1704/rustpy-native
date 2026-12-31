@@ -2,7 +2,7 @@
 # they depend on the system.
 import os
 
-path = "rustpy_test_encodings.txt"
+path = "natrix_test_encodings.txt"
 TEXT = "a\u00e9\u20ac\n"
 
 

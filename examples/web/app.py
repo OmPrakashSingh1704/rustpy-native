@@ -1,7 +1,7 @@
 """A FastAPI app with a compiled module:
 
     pip install "fastapi[standard]"
-    rustpy build --module matching.py
+    natrix build --module matching.py
     fastapi dev app.py
 
 Then open http://127.0.0.1:8000/search?text=Jhon in a browser. Without the second

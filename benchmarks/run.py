@@ -37,7 +37,7 @@ def timed(command):
 subprocess.run(["cargo", "build", "--release"], cwd=here.parent, check=True)
 with tempfile.TemporaryDirectory() as folder:
     print(f"CPython {platform.python_version()} on {platform.system()}\n")
-    print("| Program | CPython | rustpy | Faster |\n| --- | ---: | ---: | ---: |")
+    print("| Program | CPython | natrix | Faster |\n| --- | ---: | ---: | ---: |")
     results = []
     for path in programs:
         executable = pathlib.Path(folder, path.stem + ".exe")

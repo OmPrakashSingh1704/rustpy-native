@@ -9,9 +9,9 @@
 
 mod wasm;
 
-use rustpy_native::error::CompileError;
-use rustpy_native::modules::Sources;
-use rustpy_native::{codegen, driver, lexer, parser};
+use natrix_lang::error::CompileError;
+use natrix_lang::modules::Sources;
+use natrix_lang::{codegen, driver, lexer, parser};
 use std::cell::RefCell;
 use std::collections::HashMap;
 

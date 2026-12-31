@@ -1,5 +1,5 @@
 {
-  "name": "rustpy-native",
+  "name": "natrix-lang",
   "image": "mcr.microsoft.com/devcontainers/rust:1",
-  "postCreateCommand": "cargo install --path . --locked && rustpy run examples/primes.py"
+  "postCreateCommand": "cargo install --path . --locked && natrix run examples/primes.py"
 }

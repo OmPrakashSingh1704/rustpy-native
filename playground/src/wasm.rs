@@ -4,9 +4,9 @@
 //! WebAssembly too, and both share one memory. Pointers have 32 bits there, but
 //! compiled code keeps them in 64, like everything that can be an item of a list.
 
-use rustpy_native::ir::instruction::*;
-use rustpy_native::parser::ast::CompareOp;
-use rustpy_native::runtime::{self as rt, RuntimeFn};
+use natrix_lang::ir::instruction::*;
+use natrix_lang::parser::ast::CompareOp;
+use natrix_lang::runtime::{self as rt, RuntimeFn};
 use std::collections::{HashMap, HashSet};
 
 // Offsets in the objects of the runtime, where pointers have 32 bits.

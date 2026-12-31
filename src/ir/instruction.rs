@@ -203,7 +203,7 @@ impl Instruction {
     }
 }
 
-// ---- Printing, for `rustpy emit ir` ----
+// ---- Printing, for `natrix emit ir` ----
 
 macro_rules! display_id {
     ($($id:ident $prefix:literal),*) => {
