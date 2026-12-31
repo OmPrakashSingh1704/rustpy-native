@@ -31,3 +31,5 @@ jobs:
           python-version: "3.13"
       - run: python tests/compare.py
       - run: python tests/modules.py
+      # Fails if a feature is slower than with CPython or RustPython.
+      - run: python tests/speed.py

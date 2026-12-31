@@ -239,8 +239,8 @@ impl Divisor {
 
 /// Divides in place, and returns the remainder.
 fn divide_by(digits: &mut [u64], by: u64) -> u64 {
-    if by >> 32 == 0 {
-        // Half digits need no 128 bits.
+    if by >> 32 == 0 && (WASM || digits.len() < 4) {
+        // Half digits need no 128 bits. For more digits, preparing the divisor pays off.
         let mut rest = 0;
         for digit in digits.iter_mut().rev() {
             let high = rest << 32 | *digit >> 32;
@@ -614,11 +614,21 @@ fn write_padded(mut digits: Digits, splitters: &[Splitter], text: &mut [u8]) {
     }
 }
 
+/// The texts from 00 to 99.
+static PAIRS: [[u8; 2]; 100] = {
+    let mut pairs = [[0; 2]; 100];
+    let mut i = 0;
+    while i < 100 {
+        pairs[i] = [b'0' + i as u8 / 10, b'0' + i as u8 % 10];
+        i += 1;
+    }
+    pairs
+};
+
 fn write_nine(mut number: u32, text: &mut [u8]) {
     for pair in text.rchunks_exact_mut(2) {
-        let two = (number % 100) as u8;
+        pair.copy_from_slice(&PAIRS[(number % 100) as usize]);
         number /= 100;
-        (pair[0], pair[1]) = (b'0' + two / 10, b'0' + two % 10);
     }
     text[0] = b'0' + number as u8;
 }

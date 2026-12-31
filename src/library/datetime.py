@@ -720,8 +720,9 @@ class time:
 
 class datetime(date):
     def __init__(self, year, month, day, hour=0, minute=0, second=0, microsecond=0, tzinfo=None):
-        _check_date(year, month, day)
-        _check_time(hour, minute, second, microsecond)
+        if not __is_datetime(year, month, day, hour, minute, second, microsecond):
+            _check_date(year, month, day)
+            _check_time(hour, minute, second, microsecond)
         self._year = year
         self._month = month
         self._day = day
@@ -888,7 +889,7 @@ class datetime(date):
 
     def __add__(self, other):
         if isinstance(other, timedelta):
-            return _from_us(self._us() + other._us(), self._tzinfo)
+            return _shifted(self, other._days, other._seconds, other._microseconds)
         else:
             raise TypeError(f"unsupported operand type(s) for +: 'datetime.datetime' and '{type(other).__name__}'")
 
@@ -899,7 +900,7 @@ class datetime(date):
                 raise TypeError("can't subtract offset-naive and offset-aware datetimes")
             return timedelta(0, 0, self._us() - (a or 0) - other._us() + (b or 0))
         elif isinstance(other, timedelta):
-            return _from_us(self._us() - other._us(), self._tzinfo)
+            return _shifted(self, -other._days, -other._seconds, -other._microseconds)
         else:
             raise TypeError(f"unsupported operand type(s) for -: 'datetime.datetime' and '{type(other).__name__}'")
 
@@ -944,13 +945,22 @@ def _new_time(hour, minute, second, microsecond, tzinfo):
 
 
 def _from_us(us, tzinfo):
-    days, us = divmod(us, 86400000000)
-    if not -719162 <= days <= 2932896:
+    if not -62135596800000000 <= us < 253402300800000000:
         raise OverflowError("date value out of range")
-    date = __date_from_days(days + 719163)
-    time = __time_from_us(us)
-    return datetime(date >> 9, date >> 5 & 15, date & 31, time >> 32, time >> 26 & 63, time >> 20 & 63,
-                    time & 1048575, tzinfo)
+    return _unpacked(__datetime_from_us(us), tzinfo)
+
+
+def _shifted(start, days, seconds, microseconds):
+    all = __datetime_add(start._year, start._month, start._day, start._hour, start._minute, start._second,
+                         start._microsecond, days, seconds, microseconds)
+    if all < 0:
+        raise OverflowError("date value out of range")
+    return _unpacked(all, start._tzinfo)
+
+
+def _unpacked(all, tzinfo):
+    return datetime(all >> 46, all >> 42 & 15, all >> 37 & 31, all >> 32 & 31, all >> 26 & 63, all >> 20 & 63,
+                    all & 1048575, tzinfo)
 
 
 def _timestamp_us(timestamp):

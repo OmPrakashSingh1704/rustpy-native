@@ -1356,6 +1356,28 @@ pub unsafe extern "C" fn py_count_items(counts: *mut PyDict, list: *const PyList
     1
 }
 
+/// Makes the next permutation of a list. Its first places, as many as `cycles` has items,
+/// are the ones that count; `cycles` says how many items each will still get.
+#[no_mangle]
+pub unsafe extern "C" fn py_permute(pool: *mut PyList, cycles: *mut PyList, _line: i64) -> u8 {
+    let pool = std::slice::from_raw_parts_mut((*pool).items, (*pool).len);
+    // Integers that can be big are 2n + 1 while they are small.
+    let (one, shift) = if (*cycles).kind & 255 == KIND_BIG { (1, 1) } else { (0, 0) };
+    let cycles = std::slice::from_raw_parts_mut((*cycles).items, (*cycles).len);
+    let n = pool.len();
+    for i in (0..cycles.len()).rev() {
+        let left = (cycles[i] >> shift) as usize - 1;
+        if left != 0 {
+            cycles[i] = (left as u64) << shift | one;
+            pool.swap(i, n - left);
+            return 1;
+        }
+        pool[i..].rotate_left(1);
+        cycles[i] = ((n - i) as u64) << shift | one;
+    }
+    0
+}
+
 /// Days before each month of a year that is not a leap year.
 const DAYS_BEFORE: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
 
@@ -1388,6 +1410,47 @@ pub extern "C" fn py_date_from_days(days: i64, _line: i64) -> i64 {
     let day = day - (153 * month + 2) / 5 + 1;
     let (month, next) = if month < 10 { (month + 3, 0) } else { (month - 9, 1) };
     (era * 400 + year + next) << 9 | month << 5 | day
+}
+
+/// The sum of a date, a time, and a duration in days, seconds and microseconds, like
+/// [`py_datetime_from_us`].
+#[no_mangle]
+pub extern "C" fn py_datetime_add(
+    year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, us: i64,
+    days: i64, seconds: i64, more: i64, line: i64,
+) -> i64 {
+    let time = ((hour * 60 + minute) * 60 + second + seconds) * 1_000_000 + us + more;
+    let next = day + days + time.div_euclid(86_400_000_000);
+    if (1..=28).contains(&next) {
+        // Within the month, which is most common.
+        return ((year << 9 | month << 5 | next) << 37) | py_time_from_us(time.rem_euclid(86_400_000_000), line);
+    }
+    let days = days + py_date_to_days(year, month, day, line) - 719_163;
+    // There are no dates outside, and the sum below could overflow.
+    if days.abs() > 4_000_000 {
+        return -1;
+    }
+    py_datetime_from_us(days * 86_400_000_000 + time, line)
+}
+
+/// Whether there is such a date and time. False for some rare ones that exist, which the
+/// caller checks again to find the right error.
+#[no_mangle]
+pub extern "C" fn py_is_datetime(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, us: i64, _line: i64) -> u8 {
+    let is_time = (0..24).contains(&hour) & (0..60).contains(&minute) & (0..60).contains(&second) & (0..1_000_000).contains(&us);
+    let has_day = (1..=28).contains(&day) || day == 31 && matches!(month, 1 | 3 | 5 | 7 | 8 | 10 | 12) || (day == 29 || day == 30) && month != 2;
+    (is_time & (1..10_000).contains(&year) & (1..13).contains(&month) & has_day) as u8
+}
+
+/// The date and time for microseconds since the start of 1970: 37 bits as from
+/// [`py_time_from_us`], and then the date. -1 if the year is not from 1 to 9999.
+#[no_mangle]
+pub extern "C" fn py_datetime_from_us(us: i64, line: i64) -> i64 {
+    let (days, us) = (us.div_euclid(86_400_000_000), us.rem_euclid(86_400_000_000));
+    if !(-719_162..=2_932_896).contains(&days) {
+        return -1;
+    }
+    py_date_from_days(days + 719_163, line) << 37 | py_time_from_us(us, line)
 }
 
 /// The time for the microseconds of a day: 20 bits for microseconds, 6 for seconds, 6
