@@ -1,0 +1,5 @@
+[False, True, True, False] xxxxx
+[None, 4, 5] n012
+{'the': 3, 'cat': 1, 'and': 2, 'hat': 1, 'bat': 1} 5 ['and', 'bat', 'cat', 'hat', 'the']
+{'abcde': 2} True False True
+True 80

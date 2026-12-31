@@ -294,6 +294,24 @@ mod heap {
         }
     }
 
+    /// The capacity that [`allocate`] gives a string of `len` bytes.
+    #[inline]
+    pub fn natural_capacity(len: usize) -> usize {
+        layout(len).size().next_multiple_of(STEP) - HEADER
+    }
+
+    /// The capacity of a string. One that has its natural capacity can keep its
+    /// hash there instead, see `hash_key`.
+    #[inline]
+    pub unsafe fn room(s: *const PyStr) -> usize {
+        let capacity = (*s).capacity;
+        if cfg!(target_pointer_width = "64") && capacity >> (usize::BITS - 1) != 0 {
+            natural_capacity((*s).len)
+        } else {
+            capacity
+        }
+    }
+
     /// Allocates a multiple of [`STEP`] bytes, uninitialized.
     pub fn allocate_block(size: usize) -> *mut u8 {
         let class = size / STEP;
@@ -342,7 +360,7 @@ mod heap {
 
     /// Grows a string that has one owner. The old pointer becomes invalid.
     pub unsafe fn grow(s: *mut PyStr, capacity: usize) -> *mut PyStr {
-        let old = layout((*s).capacity);
+        let old = layout(room(s));
         // Checked builds always move, to expose stale pointers.
         if old.size() <= STEP * CLASSES || cfg!(rustpy_check) {
             let new = allocate(capacity);
@@ -362,7 +380,7 @@ mod heap {
 
     #[cfg(not(rustpy_check))]
     pub unsafe fn free(s: *mut PyStr) {
-        free_block(s as *mut u8, layout((*s).capacity).size());
+        free_block(s as *mut u8, layout(room(s)).size());
     }
 
     /// Checked builds keep freed strings, marked as dead, so that any later
@@ -438,7 +456,7 @@ pub unsafe extern "C" fn py_release(s: *mut PyStr) {
 
 /// Appends text of `chars` characters for which there must be room.
 unsafe fn push(s: *mut PyStr, text: &str, chars: usize) {
-    debug_assert!((*s).len + text.len() <= (*s).capacity);
+    debug_assert!((*s).len + text.len() <= heap::room(s));
     std::ptr::copy_nonoverlapping(text.as_ptr(), bytes(s).add((*s).len), text.len());
     (*s).len += text.len();
     (*s).chars += chars;
@@ -479,8 +497,11 @@ pub unsafe extern "C" fn py_str_append(a: *mut PyStr, b: *const PyStr) -> *const
     let len = left.len() + right.len();
     if (*a).refs == 1 {
         let mut target = a;
-        if len > (*a).capacity {
-            target = heap::grow(a, len.max((*a).capacity.saturating_mul(2)));
+        let capacity = heap::room(a);
+        if len > capacity {
+            target = heap::grow(a, len.max(capacity.saturating_mul(2)));
+        } else {
+            (*a).capacity = capacity;
         }
         push(target, right, right_chars);
         return target;
@@ -499,7 +520,9 @@ pub unsafe extern "C" fn py_str_append_int(s: *mut PyStr, n: i64) -> *const PySt
     let mut buffer = [0; 20];
     let digits = int_repr(n, &mut buffer);
     let len = (*s).len + digits.len();
-    let target = if len > (*s).capacity { heap::grow(s, len.saturating_mul(2)) } else { s };
+    let capacity = heap::room(s);
+    let target = if len > capacity { heap::grow(s, len.saturating_mul(2)) } else { s };
+    (*target).capacity = heap::room(target);
     push(target, digits, digits.len());
     target
 }
@@ -3278,12 +3301,22 @@ unsafe fn hash_key(kind: i64, key: u64) -> u64 {
     let (kind, key) = resolve_value(kind, key);
     let hash = match kind {
         KIND_STR | KIND_BYTES => {
-            let text = key as *const PyStr;
-            // Constants of the program have their hash here.
+            let text = key as *mut PyStr;
+            // Constants of the program have their hash here, and so has a string
+            // once it was hashed if its capacity follows from its length. Only
+            // appending changes a string, and that puts the capacity back.
             #[cfg(target_pointer_width = "64")]
-            if (*text).capacity >> 63 != 0 {
-                return (*text).capacity as u64;
+            {
+                if (*text).capacity >> 63 != 0 {
+                    return (*text).capacity as u64;
+                }
+                let hash = hash_bytes(raw(text)) | 1 << 63;
+                if (*text).refs != IMMORTAL && (*text).capacity == heap::natural_capacity((*text).len) {
+                    (*text).capacity = hash as usize;
+                }
+                return hash;
             }
+            #[cfg(not(target_pointer_width = "64"))]
             hash_bytes(raw(text))
         }
         KIND_TUPLE => {

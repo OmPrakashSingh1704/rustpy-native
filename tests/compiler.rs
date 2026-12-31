@@ -224,6 +224,7 @@ programs!(
     slice_objects,
     slice_targets,
     sort_kinds,
+    string_hashes,
     strings,
     text,
     text_format,
