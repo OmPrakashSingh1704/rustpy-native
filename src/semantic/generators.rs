@@ -49,6 +49,62 @@ pub(super) fn may_suspend(module: &ast::Module) -> bool {
     })
 }
 
+/// `for target in iter(function, sentinel)` as a loop that calls the function
+/// itself, without a generator. As in CPython, the function and the sentinel are
+/// evaluated once, each value is compared as `sentinel == value`, and both the
+/// sentinel and a `StopIteration` from the function end the loop, which runs its
+/// `else` then. `stop` gives the name of the builtin `StopIteration`, which a
+/// program can give to a class of its own.
+pub(super) fn calls_until(
+    target: &ast::Expr,
+    iterable: &ast::Expr,
+    body: &[ast::Stmt],
+    else_body: &[ast::Stmt],
+    stop: impl FnOnce() -> String,
+    pos: Pos,
+) -> Option<Vec<ast::Stmt>> {
+    use ast::{ExprKind as E, StmtKind as S};
+    let E::Call { function, args, keywords } = &iterable.kind else { return None };
+    if *function != format!("_iter_call{MODULE_MARK}_builtins") || args.len() != 2 || !keywords.is_empty() {
+        return None;
+    }
+    let expr = |kind| ast::Expr { kind, pos };
+    let stmt = |kind| ast::Stmt { kind, pos };
+    let hidden = |what: &str| format!("{what}@{}:{}", pos.line, pos.col);
+    let (called, sentinel, value, ended) = (hidden("function"), hidden("sentinel"), hidden("value"), hidden("ended"));
+    let name = |name: &String| expr(E::Name(name.clone()));
+    let assign = |name: &String, value| stmt(S::Assign { name: name.clone(), annotation: None, value });
+    // Without an `else`, leaving the loop is enough.
+    let end = || match else_body.is_empty() {
+        true => vec![stmt(S::Break)],
+        false => vec![assign(&ended, expr(E::Bool(true))), stmt(S::Continue)],
+    };
+    let call = expr(E::CallValue { callee: Box::new(name(&called)), args: Vec::new(), keywords: Vec::new() });
+    let stop = ast::Handler { classes: Some(vec![expr(E::Name(stop()))]), name: None, body: end(), pos };
+    let is_sentinel = expr(E::Compare { first: Box::new(name(&sentinel)), rest: vec![(ast::CompareOp::Eq, name(&value))] });
+    let bind = match &target.kind {
+        E::Name(target) => assign(target, name(&value)),
+        _ => stmt(S::Unpack { target: target.clone(), value: name(&value) }),
+    };
+    let mut steps = vec![
+        stmt(S::Try { body: vec![assign(&value, call)], handlers: vec![stop], else_body: Vec::new(), finally_body: Vec::new() }),
+        stmt(S::If { condition: is_sentinel, body: end(), else_body: Vec::new() }),
+        bind,
+    ];
+    steps.extend(body.iter().cloned());
+    let (condition, mut start) = match else_body.is_empty() {
+        true => (expr(E::Bool(true)), Vec::new()),
+        false => {
+            let running = expr(E::Unary { op: ast::UnaryOp::Not, operand: Box::new(name(&ended)) });
+            (running, vec![assign(&ended, expr(E::Bool(false)))])
+        }
+    };
+    let mut out = vec![assign(&called, args[0].clone()), assign(&sentinel, args[1].clone())];
+    out.append(&mut start);
+    out.push(stmt(S::While { condition, body: steps, else_body: else_body.to_vec() }));
+    Some(out)
+}
+
 /// The dict of a view.
 pub(super) fn viewed(view: Expr) -> Expr {
     Expr { ty: view.ty.viewed(), pos: view.pos, kind: ExprKind::Same(Box::new(view)) }

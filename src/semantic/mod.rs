@@ -160,6 +160,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         changed: true,
         contradiction: None,
         settled: false,
+        catches_stop: false,
         fills: false,
         strict: false,
         keyword_types: HashMap::new(),
@@ -229,7 +230,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         })
         .collect::<Vec<Function>>();
     // Closing a generator raises an exception in it.
-    let catches = exceptions::catches(module) || functions.iter().any(|f| f.kind != FunctionKind::Plain);
+    let catches = exceptions::catches(module) || analyzer.catches_stop || functions.iter().any(|f| f.kind != FunctionKind::Plain);
     let program = Program {
         functions,
         globals: analyzer.globals,
@@ -474,6 +475,9 @@ struct Analyzer<'a> {
     /// Whether the types of all arguments that occur are known. What can then
     /// still be empty everywhere gets some type.
     settled: bool,
+    /// Whether a loop over `iter(function, sentinel)` catches `StopIteration`,
+    /// see [`generators::calls_until`]. The source has no `try` for it.
+    catches_stop: bool,
     /// Whether that also goes for the containers that functions get.
     fills: bool,
     strict: bool,
@@ -1342,6 +1346,13 @@ impl<'a> Analyzer<'a> {
                 Stmt::While { condition, body, else_body }
             }
             ast::StmtKind::For { target, iterable, body, else_body } => {
+                let stop = || self.builtin_class("StopIteration").0.name.clone();
+                if let Some(steps) = generators::calls_until(target, iterable, body, else_body, stop, pos) {
+                    self.catches_stop = true;
+                    let body = self.block(cx, &steps)?;
+                    let condition = Expr { kind: ExprKind::Bool(true), ty: Type::Bool, pos };
+                    return Ok(Some(Stmt::If { condition, body, else_body: Vec::new() }));
+                }
                 let source = iterable;
                 let (mut iterable, ty) = self.iterable(cx, iterable)?;
                 if self.unpacks_object(target, ty) {

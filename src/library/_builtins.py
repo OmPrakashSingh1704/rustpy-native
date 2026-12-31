@@ -288,8 +288,7 @@ def _texts(parts):
 
 # iter(function, sentinel): calls function until it returns sentinel
 def _iter_call(function, sentinel):
-    while True:
-        value = function()
-        if value == sentinel:
-            return
+    # The compiler makes this loop call the function itself, see `calls_until`,
+    # so this is no recursion.
+    for value in _iter_call(function, sentinel):
         yield value

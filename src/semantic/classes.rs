@@ -873,6 +873,12 @@ impl<'a> Analyzer<'a> {
         }
         let mut parts = name.split('.');
         let first = parts.next()?;
+        // A builtin class whose name the program uses for something else, see
+        // `with_builtin_classes`. No program can write such a name.
+        if first.strip_prefix('@').is_some_and(|name| name.starts_with(char::is_alphabetic)) {
+            let class = self.classes.iter().find(|class| class.pos.line == 0 && class.lookup == first)?.info;
+            return parts.try_fold(class, |class, part| self.member_class(class, part));
+        }
         let scoped = cx.scoped(first);
         if scoped.contains('@') || self.is_local(cx, first) {
             return None;

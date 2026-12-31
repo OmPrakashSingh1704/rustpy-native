@@ -1,0 +1,27 @@
+eq called on sentinel
+got 2
+eq called on sentinel
+got 1
+eq called on sentinel
+eq called on sentinel
+eq called on sentinel
+eq called on sentinel
+[2, 1]
+eq called on sentinel
+eq called on sentinel
+eq called on sentinel
+[2, 1]
+value 1
+value 2
+else after StopIteration
+[1, 2]
+loop 1
+loop 3
+loop 4
+else after sentinel
+break at 3
+1 a
+2 b
+6 [5, 10, 6, 12]
+same function 1
+same function 2

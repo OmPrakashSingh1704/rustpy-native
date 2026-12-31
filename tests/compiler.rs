@@ -161,6 +161,8 @@ programs!(
     isinstance_branches,
     isinstance_values,
     iter_sentinel,
+    iter_sentinel_loops,
+    iter_sentinel_shadowed,
     iterators,
     itertools_module,
     json_change,
