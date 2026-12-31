@@ -32,6 +32,8 @@ def attempt(function, x):
         print("ValueError", error)
     except OverflowError as error:
         print("OverflowError", error)
+    except TypeError as error:
+        print("TypeError", error)
 
 
 for x in [0.0, -3.0, -math.inf, 172.0, 1e-309, 1e308, -200.5]:
@@ -47,3 +49,5 @@ attempt(lambda n: math.nextafter(1, 2, steps=n), -1)
 attempt(lambda n: math.nextafter(1, 2, steps=n), -10**30)
 attempt(lambda x: math.sumprod([x], [1, 2]), 1)
 attempt(lambda x: math.sumprod([10**400], [x]), 1.5)
+attempt(lambda x: math.hypot(x, 4), "3")
+attempt(lambda x: math.hypot(3, x, 5), b"4")

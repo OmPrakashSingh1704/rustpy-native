@@ -44,3 +44,5 @@ ValueError steps must be a non-negative integer
 ValueError steps must be a non-negative integer
 ValueError Inputs are not the same length
 OverflowError int too large to convert to float
+TypeError must be real number, not str
+TypeError must be real number, not bytes

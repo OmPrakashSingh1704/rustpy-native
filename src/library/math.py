@@ -216,8 +216,17 @@ def isclose(a, b, *, rel_tol=1e-09, abs_tol=0.0):
     return difference <= fabs(rel_tol * b) or difference <= fabs(rel_tol * a) or difference <= abs_tol
 
 
-def hypot(*coordinates):
-    return __math_norm([__math_fabs(x) for x in coordinates])
+def hypot(x=0.0, y=0.0, z=0.0, w=0.0, /, *more):
+    # Up to four numbers need no loop. Zeros do not change the result.
+    # float() would accept text. The checks only remain in code for text.
+    if isinstance(x, str) or isinstance(y, str) or isinstance(z, str) or isinstance(w, str):
+        raise TypeError("must be real number, not str")
+    if isinstance(x, bytes) or isinstance(y, bytes) or isinstance(z, bytes) or isinstance(w, bytes):
+        raise TypeError("must be real number, not bytes")
+    first = [float(x), float(y), float(z), float(w)]
+    if len(more) == 0:
+        return __math_norm(first)
+    return __math_norm(first + [__math_fabs(c) for c in more])
 
 
 def dist(p, q, /):

@@ -197,13 +197,15 @@ pub unsafe extern "C" fn py_math_fsum(list: *const PyList, line: i64) -> f64 {
 /// The length of a vector.
 #[no_mangle]
 pub unsafe extern "C" fn py_math_norm(list: *const PyList, _line: i64) -> f64 {
-    let values = floats(list);
-    if values.iter().any(|x| x.is_infinite()) {
+    // Read in place: copies would cost more than the rest for few numbers.
+    let items = std::slice::from_raw_parts((*list).items, (*list).len);
+    let values = || items.iter().map(|item| f64::from_bits(*item));
+    if values().any(|x| x.is_infinite()) {
         return f64::INFINITY;
     }
-    let max = values.iter().fold(0.0, |max: f64, x| if x.is_nan() || *x == 0.0 { max } else { max.max(x.abs()) });
-    if values.iter().any(|x| x.is_nan()) || max == 0.0 {
-        return if max == 0.0 && !values.iter().any(|x| x.is_nan()) { 0.0 } else { f64::NAN };
+    let max = values().fold(0.0, |max: f64, x| if x.is_nan() || x == 0.0 { max } else { max.max(x.abs()) });
+    if values().any(|x| x.is_nan()) || max == 0.0 {
+        return if max == 0.0 && !values().any(|x| x.is_nan()) { 0.0 } else { f64::NAN };
     }
     // Scaling by a power of two is exact, and avoids overflow. Two steps, as
     // the inverse of a tiny number would be infinite.
@@ -214,11 +216,11 @@ pub unsafe extern "C" fn py_math_norm(list: *const PyList, _line: i64) -> f64 {
         let product = x * x;
         [product, x.mul_add(x, -product)]
     };
-    let scaled: Vec<f64> = values.iter().map(|x| x * scale).collect();
-    let root = exact_sum(scaled.iter().flat_map(|x| square(*x))).sqrt();
+    let scaled = || values().map(|x| x * scale);
+    let root = exact_sum(scaled().flat_map(square)).sqrt();
     // One step of Newton's method with the exact remainder.
     let [product, error] = square(root);
-    let rest = exact_sum(scaled.iter().flat_map(|x| square(*x)).chain([-product, -error]));
+    let rest = exact_sum(scaled().flat_map(square).chain([-product, -error]));
     (root + rest / (2.0 * root)) * back
 }
 
