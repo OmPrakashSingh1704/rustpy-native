@@ -118,6 +118,9 @@ pub fn expand(body: &mut Vec<Stmt>) -> Result<()> {
                     let base = def.bases.iter_mut().find(|(name, _)| name.is_empty()).expect("the place of the call");
                     base.0 = hidden;
                 } else if let Some(at) = def.bases.iter().position(|(name, _)| names.classes.contains(name)) {
+                    // Type parameters do not matter.
+                    def.bases.retain(|(name, _)| name != GENERIC && name.rsplit('.').next() != Some("Generic"));
+                    let at = at.min(def.bases.len() - 1);
                     if def.bases.len() > 1 {
                         return err(def.bases[1 - at.min(1)].1, "a class that derives from NamedTuple cannot have other base classes");
                     }

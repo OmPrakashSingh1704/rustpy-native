@@ -10,13 +10,14 @@
 //! functions of the runtime, whose names start with two underscores.
 
 use crate::copies::{is_copied, original, Copies};
-use crate::error::{err, CompileError, Pos, Result, ASYNCIO, BYTEARRAY, LIBRARY_FILES, LINE_BITS, LOCALS, MEMORYVIEW, MODULE_MARK, RANGE, SLICE};
+use crate::error::{err, unversioned, CompileError, Pos, Result, ASYNCIO, BYTEARRAY, LIBRARY_FILES, LINE_BITS, LOCALS, MEMORYVIEW, MODULE_MARK, RANGE, SLICE, VERSION_MARK};
 use crate::lexer::{self, token::{Token, TokenKind}};
 use crate::made_classes::{self, Registry};
 use crate::named_tuples;
-use crate::parser::{self, ast::*};
+use crate::parser::{self, ast::*, matching};
 use crate::patterns::{self, Texts};
 use crate::rebinding::{self, is_builtin, Flow, Meaning};
+use crate::typing;
 use crate::semantic::{assigned_names, global_names, local_classes, name_inner_classes, named_names, target_names};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,21 +31,39 @@ const LIBRARY: &[(&str, &str)] = &[
     ("abc", include_str!("library/abc.py")),
     ("_python", include_str!("library/_python.py")),
     ("_range", include_str!("library/_range.py")),
+    ("base64", include_str!("library/base64.py")),
+    ("binascii", include_str!("library/binascii.py")),
+    ("bisect", include_str!("library/bisect.py")),
+    ("contextlib", include_str!("library/contextlib.py")),
     ("cmath", include_str!("library/cmath.py")),
     ("collections", include_str!("library/collections.py")),
+    ("copy", include_str!("library/copy.py")),
+    ("csv", include_str!("library/csv.py")),
     ("dataclasses", include_str!("library/dataclasses.py")),
     ("datetime", include_str!("library/datetime.py")),
     ("enum", include_str!("library/enum.py")),
+    ("fnmatch", include_str!("library/fnmatch.py")),
+    ("fractions", include_str!("library/fractions.py")),
     ("functools", include_str!("library/functools.py")),
+    ("glob", include_str!("library/glob.py")),
+    ("hashlib", include_str!("library/hashlib.py")),
+    ("heapq", include_str!("library/heapq.py")),
     ("io", include_str!("library/io.py")),
     ("itertools", include_str!("library/itertools.py")),
     ("json", include_str!("library/json.py")),
     ("math", include_str!("library/math.py")),
+    ("operator", include_str!("library/operator.py")),
     ("os", include_str!("library/os.py")),
     ("os.path", include_str!("library/os_path.py")),
+    ("pathlib", include_str!("library/pathlib.py")),
     ("random", include_str!("library/random.py")),
     ("re", include_str!("library/re.py")),
+    ("shutil", include_str!("library/shutil.py")),
+    ("string", include_str!("library/string.py")),
+    ("statistics", include_str!("library/statistics.py")),
     ("sys", include_str!("library/sys.py")),
+    ("tempfile", include_str!("library/tempfile.py")),
+    ("textwrap", include_str!("library/textwrap.py")),
     ("time", include_str!("library/time.py")),
 ];
 
@@ -52,7 +71,7 @@ const LIBRARY: &[(&str, &str)] = &[
 const BUILT_IN: &[&str] = &["_builtins", "_bytearray", "_io", "_maketrans", "_mappingproxy", "_range", "cmath", "itertools", "math", "sys", "time"];
 
 /// Modules that only say something to other tools. Their names stay as they are.
-const TYPING: &[&str] = &["typing", "__future__"];
+const TYPING: &[&str] = &["typing", "__future__", "collections.abc"];
 
 /// Classes that take the items of a dict as named arguments, and how many other
 /// arguments there can be before them.
@@ -153,9 +172,15 @@ struct Unit {
     definitions: HashSet<String>,
     variables: HashSet<String>,
     texts: Texts,
+    /// What its names mean in annotations.
+    types: typing::Names,
     /// What imported names stand for at the end, if that is not in `variables`.
     imports: HashMap<String, Binding>,
-    /// What imported names stand for while the module runs.
+    /// Names of which only the running program knows what they are at the end, so that
+    /// they are variables.
+    unsure: HashSet<String>,
+    /// What names stand for while the module runs, if an import or several definitions
+    /// give them a meaning.
     flow: Option<Flow<Binding>>,
     resolved: Vec<Piece>,
     /// Whether its statements are part of the program already.
@@ -228,7 +253,7 @@ pub fn load(sources: &mut Sources, copies: &Copies) -> Result<Module> {
 
 /// Rejects a name that can be several things, one of them imported.
 fn unclear<T>(name: &str, pos: Pos) -> Result<T> {
-    err(pos, format!("'{name}' is imported and also something else in its scope, and only running the program shows which one this is; give one of them another name"))
+    err(pos, format!("'{name}' can be one of several things here, and only running the program shows which one; give one of them another name"))
 }
 
 fn is_public(name: &str) -> bool {
@@ -262,6 +287,19 @@ fn defined(body: &[Stmt], out: &mut HashSet<String>) {
         }
         stmt.parts().1.into_iter().for_each(|block| defined(block, out));
     }
+}
+
+/// The functions and classes at the top level of a module, and its variables.
+fn globals(body: &[Stmt]) -> (HashSet<String>, HashSet<String>) {
+    let (mut definitions, mut variables) = (HashSet::new(), HashSet::new());
+    assigned_names(body, &mut variables);
+    declared(body, &mut variables);
+    for stmt in body {
+        if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
+            definitions.insert(name.clone());
+        }
+    }
+    (definitions, variables)
 }
 
 /// The arguments of a call that ends the program.
@@ -343,17 +381,10 @@ impl Loader<'_> {
             body.splice(index..index, if is_main { then_body } else { else_body });
         }
 
+        typing::strip(&mut body);
         named_tuples::expand(&mut body)?;
 
-        let mut variables = HashSet::new();
-        let mut definitions = HashSet::new();
-        assigned_names(&body, &mut variables);
-        declared(&body, &mut variables);
-        for stmt in &body {
-            if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
-                definitions.insert(name.clone());
-            }
-        }
+        let (definitions, variables) = globals(&body);
         let unit = self.units.len();
         self.units.push(Unit {
             name,
@@ -363,7 +394,9 @@ impl Loader<'_> {
             definitions,
             variables,
             texts: Texts::new(),
+            types: typing::Names::new(),
             imports: HashMap::new(),
+            unsure: HashSet::new(),
             flow: None,
             resolved: Vec::new(),
             placed: false,
@@ -382,7 +415,16 @@ impl Loader<'_> {
         if self.units[unit].name != "_builtins" {
             self.find("_builtins", Pos::default())?;
         }
-        let imports = self.load_imports(unit, &body)?;
+        let mut imports = self.load_imports(unit, &body)?;
+        if !library {
+            let absolute = |level: usize, module: &str| self.absolute(unit, level, module, Pos::default()).ok();
+            let names = |name: &str| self.units.iter().find(|unit| !unit.library && unit.name == name && !name.is_empty()).map(|unit| &unit.types);
+            let types = typing::expand(&mut body, &typing::Modules { absolute: &absolute, names: &names })?;
+            imports.retain(|(name, ..)| !types.get(name).is_some_and(typing::Meaning::is_erased));
+            let Unit { definitions, variables, types: known, .. } = &mut self.units[unit];
+            (*definitions, *variables) = globals(&body);
+            *known = types;
+        }
         if imports.iter().any(|(_, binding, _)| binding.is_asyncio()) {
             self.check_asyncio(unit, &body, HashMap::new())?;
         }
@@ -391,21 +433,53 @@ impl Loader<'_> {
         let copied = imports.into_iter().filter_map(|(name, _, copied)| copied.then_some(name));
         self.units[unit].variables.extend(copied);
         let variables = self.units[unit].variables.clone();
+        self.number_definitions(unit, &mut body, &variables, false)?;
+        let mut names = HashSet::new();
+        defined(&body, &mut names);
+        let numbered = names.iter().filter(|name| name.contains(VERSION_MARK));
+        let numbered: Vec<String> = numbered.cloned().collect();
+        self.units[unit].definitions = names;
+        let definitions = numbered.into_iter().map(|name| {
+            let binding = Binding::Name(self.mangled(unit, &name));
+            (name.clone(), (unversioned(&name), binding))
+        });
+        let definitions = definitions.collect();
         let mut shared = HashSet::new();
         declared(&body, &mut shared);
         let mut imports = rebinding::Imports::new();
         self.meanings(unit, &body, &variables, &mut imports)?;
-        let flow = Flow::new(&body, imports, shared, std::iter::empty());
+        let flow = Flow::new(&body, imports, definitions, shared, std::iter::empty());
         for (name, meanings) in flow.at_end() {
-            if let Some(binding) = only(&meanings) {
-                self.units[unit].imports.insert(name.clone(), binding);
+            match found(&meanings, true) {
+                Found::One(binding) => {
+                    self.units[unit].imports.insert(name.clone(), binding);
+                }
+                Found::Several => {
+                    let variable = Binding::Name(self.variable_of(unit, name));
+                    self.units[unit].imports.insert(name.clone(), variable);
+                    self.units[unit].unsure.insert(name.clone());
+                }
+                Found::Unclear => {
+                    self.units[unit].imports.insert(name.clone(), Binding::Unclear);
+                }
+                Found::Own | Found::Nothing => {}
             }
         }
-        self.units[unit].flow = Some(flow);
+        let mut types = std::mem::take(&mut self.units[unit].types);
+        typing::qualify(&mut types, &|name| self.full_name(unit, name));
+        self.units[unit].types = types;
         let mut registry = std::mem::take(&mut self.registry);
-        let made = made_classes::expand(&mut body, &mut registry, &|name| self.full_name(unit, name));
+        let made = made_classes::expand(&mut body, &mut registry, &|name, place| {
+            let (first, rest) = name.split_once('.').map_or((name, None), |(first, rest)| (first, Some(rest)));
+            match flow.at(first, place).map(|meanings| found(&meanings, false)) {
+                Some(Found::One(Binding::Name(full))) => Some(rest.map_or(full.clone(), |rest| format!("{full}.{rest}"))),
+                Some(Found::One(Binding::Module(module))) => self.full_name(module, rest?),
+                _ => self.full_name(unit, name),
+            }
+        });
         self.registry = registry;
         made?;
+        self.units[unit].flow = Some(flow);
         patterns::collect(&body, &mut self.units[unit].texts);
         self.units[unit].body = body;
         if library {
@@ -430,13 +504,104 @@ impl Loader<'_> {
         Ok(names)
     }
 
+    /// Numbers the functions and classes whose name alone does not say which they are:
+    /// those in blocks, and those with a name that something else in the scope has too.
+    /// The functions in a function are variables already, so there it is only classes.
+    /// `others` are the variables of the scope.
+    fn number_definitions(&mut self, unit: usize, body: &mut [Stmt], others: &HashSet<String>, in_function: bool) -> Result<()> {
+        let mut others = others.clone();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut in_blocks = HashSet::new();
+        let mut definitions = Vec::new();
+        definitions_of(body, false, false, &mut definitions);
+        for (kind, in_block, in_loop) in definitions {
+            let (StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. })) = kind else { continue };
+            if !is_numbered(kind, in_loop, in_function) {
+                others.insert(name.clone());
+                continue;
+            }
+            *counts.entry(name.clone()).or_default() += 1;
+            if in_block {
+                in_blocks.insert(name.clone());
+            }
+        }
+        if !counts.is_empty() {
+            self.imported_names(unit, body, &mut others)?;
+            counts.retain(|name, count| *count > 1 || in_blocks.contains(name) || others.contains(name));
+            if in_function {
+                let mut globals = HashSet::new();
+                global_names(body, &mut globals);
+                counts.retain(|name, _| !globals.contains(name));
+            }
+        }
+        counts.values_mut().for_each(|count| *count = 0);
+        self.number(unit, body, &mut counts, false, in_function)
+    }
+
+    fn number(&mut self, unit: usize, body: &mut [Stmt], counts: &mut HashMap<String, usize>, in_loop: bool, in_function: bool) -> Result<()> {
+        for stmt in body {
+            let numbered = is_numbered(&stmt.kind, in_loop, in_function);
+            match &mut stmt.kind {
+                StmtKind::FunctionDef(def) => {
+                    self.number_inside(unit, def)?;
+                    number_name(&mut def.name, numbered, counts);
+                }
+                StmtKind::ClassDef(def) => {
+                    self.number_methods(unit, def)?;
+                    number_name(&mut def.name, numbered, counts);
+                }
+                kind => {
+                    let in_loop = in_loop || matches!(kind, StmtKind::For { .. } | StmtKind::While { .. });
+                    for block in kind.blocks_mut() {
+                        self.number(unit, block, counts, in_loop, in_function)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn number_inside(&mut self, unit: usize, def: &mut FunctionDef) -> Result<()> {
+        let mut variables: HashSet<String> = def.params.iter().map(|param| param.name.clone()).collect();
+        assigned_names(&def.body, &mut variables);
+        self.number_definitions(unit, &mut def.body, &variables, true)
+    }
+
+    fn number_methods(&mut self, unit: usize, class: &mut ClassDef) -> Result<()> {
+        for stmt in &mut class.body {
+            match &mut stmt.kind {
+                StmtKind::FunctionDef(method) => self.number_inside(unit, method)?,
+                StmtKind::ClassDef(inner) => self.number_methods(unit, inner)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Collects the names that the import statements of a scope give.
+    fn imported_names(&mut self, unit: usize, body: &[Stmt], out: &mut HashSet<String>) -> Result<()> {
+        for stmt in body {
+            out.extend(self.imported(unit, stmt)?.into_iter().map(|(name, ..)| name));
+            for block in stmt.parts().1 {
+                self.imported_names(unit, block, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The variable of a module that holds what a name stands for, if only the running
+    /// program knows that.
+    fn variable_of(&self, unit: usize, name: &str) -> String {
+        if self.is_global(unit, name) { self.mangled(unit, name) } else { self.mangled(unit, &variable_name(name)) }
+    }
+
     /// Finds what the import statements of a scope give the names in it. Functions and
     /// classes can also be values of a variable. `variables` are those of the scope.
     fn meanings(&mut self, unit: usize, body: &[Stmt], variables: &HashSet<String>, out: &mut rebinding::Imports<Binding>) -> Result<()> {
         for stmt in body {
             let names = self.imported(unit, stmt)?.into_iter().map(|(name, binding, copied)| {
                 let is_own = copied || matches!(binding, Binding::Name(_)) && !binding.is_asyncio() && variables.contains(&name);
-                (name, if is_own { Meaning::Own } else { Meaning::Import(binding) })
+                (name, if is_own { Meaning::Own } else { Meaning::Is(binding) })
             });
             let names: Vec<_> = names.collect();
             if !names.is_empty() {
@@ -594,6 +759,10 @@ impl Loader<'_> {
                 return Ok(Binding::Module(unit));
             }
         }
+        if self.units[unit].types.get(name).is_some_and(typing::Meaning::is_erased) {
+            // What imports it does not need it when it runs.
+            return Ok(Binding::Name(name.into()));
+        }
         let what = if self.units[unit].library { "is not supported yet, or does not exist" } else { "does not exist" };
         err(pos, format!("'{full}' {what}"))
     }
@@ -609,7 +778,7 @@ impl Loader<'_> {
                         found.push((alias.clone().unwrap_or(name.clone()), Binding::Asyncio, false));
                         continue;
                     }
-                    if TYPING.contains(&name.as_str()) {
+                    if TYPING.contains(&name.as_str()) && (alias.is_some() || !name.contains('.')) {
                         found.push((alias.clone().unwrap_or(name.clone()), Binding::Typing, false));
                         continue;
                     }
@@ -640,7 +809,7 @@ impl Loader<'_> {
                 for ImportedName { name, alias, pos } in names {
                     if name == "*" {
                         let Unit { definitions, variables, imports, .. } = &self.units[source];
-                        let all = definitions.iter().chain(variables).chain(imports.keys());
+                        let all = definitions.iter().chain(variables).filter(|name| !name.contains(VERSION_MARK)).chain(imports.keys());
                         let mut all: Vec<String> = all.filter(|name| is_public(name)).cloned().collect();
                         all.sort();
                         all.dedup();
@@ -674,8 +843,8 @@ impl Loader<'_> {
     /// Whether `from module import name` makes a new variable. Functions and
     /// classes, and the variables of library modules, never change.
     fn is_copied(&self, unit: usize, name: &str) -> bool {
-        let Unit { library, variables, imports, .. } = &self.units[unit];
-        !library && variables.contains(name) && !imports.contains_key(name)
+        let Unit { library, variables, imports, unsure, .. } = &self.units[unit];
+        !library && (variables.contains(name) && !imports.contains_key(name) || unsure.contains(name))
     }
 
     /// The full name of the module in `from ..module import`.
@@ -698,9 +867,11 @@ impl Loader<'_> {
     fn resolve(&mut self, unit: usize) -> Result<()> {
         let body = std::mem::take(&mut self.units[unit].body);
         let mut pieces = Vec::new();
+        let unsure = self.units[unit].unsure.clone();
         let flow = self.units[unit].flow.take();
         let mut resolver = Resolver::new(self, unit, None);
         resolver.flows = vec![flow.expect("only resolved once")];
+        resolver.needed = vec![unsure];
         for (index, mut stmt) in body.into_iter().enumerate() {
             let after = resolver.flow().enter(&stmt, Some(index));
             if let StmtKind::ClassDef(def) = &stmt.kind {
@@ -715,12 +886,28 @@ impl Loader<'_> {
                 let runs = resolver.loader.run_by(unit, &stmt)?;
                 pieces.extend(runs.into_iter().map(Piece::Run));
                 pieces.extend(resolver.copies(&stmt)?.into_iter().map(Piece::Stmt));
+                pieces.extend(resolver.variables(&stmt).into_iter().map(Piece::Stmt));
             } else {
+                let variables = resolver.variables(&stmt);
                 resolver.stmt(&mut stmt)?;
+                pieces.extend(resolver.checks().into_iter().map(Piece::Stmt));
                 pieces.push(Piece::Stmt(stmt));
+                pieces.extend(variables.into_iter().map(Piece::Stmt));
             }
             resolver.flow().leave(after);
         }
+        let mut finished = Vec::new();
+        for piece in pieces {
+            match piece {
+                Piece::Stmt(stmt) => {
+                    let mut body = vec![stmt];
+                    resolver.finish_variables(&mut body)?;
+                    finished.extend(body.into_iter().map(Piece::Stmt));
+                }
+                piece => finished.push(piece),
+            }
+        }
+        let pieces = finished;
         self.units[unit].resolved = pieces;
         Ok(())
     }
@@ -739,8 +926,16 @@ impl Loader<'_> {
             Resolver::new(self, unit, Some(copy)).class(def, None)?;
             made.push((unit, stmt));
         }
-        // The copy of a base class is found after the class that needs it.
-        for (unit, stmt) in made.into_iter().rev() {
+        // Base classes come first, also if several classes share one.
+        while let Some(last) = made.len().checked_sub(1) {
+            let StmtKind::ClassDef(def) = &made[last].1.kind else { unreachable!("only classes are copied") };
+            let is_needed = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::ClassDef(other) if other.name != def.name && def.bases.iter().any(|(base, _)| *base == other.name));
+            if let Some(base) = made.iter().position(|(_, stmt)| is_needed(stmt)) {
+                let base = made.remove(base);
+                made.push(base);
+                continue;
+            }
+            let (unit, stmt) = made.pop().expect("there is a last one");
             self.units[unit].resolved.push(Piece::Stmt(stmt));
         }
         Ok(())
@@ -782,13 +977,70 @@ impl Loader<'_> {
     }
 }
 
-/// The imported thing that a name stands for. `None` if it is something else.
-fn only(meanings: &[Meaning<Binding>]) -> Option<Binding> {
-    let mut known = meanings.iter().filter(|meaning| **meaning != Meaning::Unbound);
-    match (known.next(), known.next()) {
-        (Some(Meaning::Import(binding)), None) => Some(binding.clone()),
-        (_, Some(_)) => Some(Binding::Unclear),
-        _ => None,
+/// The functions and classes in the blocks of a scope, whether each is in a block, and
+/// whether in a loop.
+fn definitions_of<'s>(body: &'s [Stmt], in_block: bool, in_loop: bool, out: &mut Vec<(&'s StmtKind, bool, bool)>) {
+    for stmt in body {
+        if let StmtKind::FunctionDef(_) | StmtKind::ClassDef(_) = &stmt.kind {
+            out.push((&stmt.kind, in_block, in_loop));
+        }
+        let in_loop = in_loop || matches!(stmt.kind, StmtKind::For { .. } | StmtKind::While { .. });
+        stmt.parts().1.into_iter().for_each(|block| definitions_of(block, true, in_loop, out));
+    }
+}
+
+/// Whether a definition can have a number. Otherwise its name is a variable: decorators
+/// can return anything, and in a loop each function has its own defaults.
+fn is_numbered(definition: &StmtKind, in_loop: bool, in_function: bool) -> bool {
+    match definition {
+        StmtKind::FunctionDef(def) => {
+            let is_constant = |e: &Expr| rebinding::is_plain(e) && !matches!(e.kind, ExprKind::Name(_) | ExprKind::Lambda(_));
+            let has_own = || def.params.iter().any(|param| param.default.as_ref().is_some_and(|e| !is_constant(e)));
+            !in_function && def.decorators.is_empty() && !(in_loop && has_own())
+        }
+        StmtKind::ClassDef(_) => true,
+        _ => false,
+    }
+}
+
+fn number_name(name: &mut String, numbered: bool, counts: &mut HashMap<String, usize>) {
+    if let (true, Some(count)) = (numbered, counts.get_mut(name)) {
+        *count += 1;
+        *name = format!("{name}{VERSION_MARK}{count}");
+    }
+}
+
+/// The variable for a name of which only the running program knows what it is.
+fn variable_name(name: &str) -> String {
+    format!("{name}{VERSION_MARK}0")
+}
+
+/// What a name stands for at a place, if an import or definition gives it a meaning.
+enum Found {
+    /// Nothing yet, or a builtin.
+    Nothing,
+    /// The variable of the scope.
+    Own,
+    One(Binding),
+    /// One of several, which can be the values of a variable.
+    Several,
+    /// The same, but one of them is no value.
+    Unclear,
+}
+
+/// `is_unsure` says whether it matters that the name can also have no meaning.
+fn found(meanings: &[Meaning<Binding>], is_unsure: bool) -> Found {
+    // Functions and classes. The names of `typing` have no mark.
+    let is_value = |binding: &Binding| matches!(binding, Binding::Name(name) if name.contains([MODULE_MARK, VERSION_MARK])) && !binding.is_asyncio();
+    let is_definition = |binding: &Binding| matches!(binding, Binding::Name(name) if name.contains(VERSION_MARK));
+    let known: Vec<_> = meanings.iter().filter(|meaning| **meaning != Meaning::Unbound).collect();
+    match known[..] {
+        [] => Found::Nothing,
+        [Meaning::Own] => Found::Own,
+        [Meaning::Is(binding)] if is_unsure && known.len() < meanings.len() && is_definition(binding) => Found::Several,
+        [Meaning::Is(binding)] => Found::One(binding.clone()),
+        _ if known.iter().all(|meaning| if let Meaning::Is(binding) = meaning { is_value(binding) } else { true }) => Found::Several,
+        _ => Found::Unclear,
     }
 }
 
@@ -796,9 +1048,9 @@ fn only(meanings: &[Meaning<Binding>]) -> Option<Binding> {
 enum Local {
     Variable,
     Bound(Binding),
-    /// An import gives it, in the function with this number. What else it can be there
-    /// is the full name of a class, or `None` for a variable.
-    Changing(usize, Option<String>),
+    /// An import or one of several classes in the function with this number, or else a
+    /// variable there.
+    Changing(usize),
     /// Declared with `global`.
     Global,
 }
@@ -810,6 +1062,14 @@ struct Resolver<'l, 'a> {
     scopes: Vec<HashMap<String, Local>>,
     /// What imported names stand for in the module and in each function around.
     flows: Vec<Flow<Binding>>,
+    /// The names in the module and in each function around that have to be variables,
+    /// because only the running program knows what they stand for.
+    needed: Vec<HashSet<String>>,
+    /// Whether this is a place where a variable cannot stand for a class.
+    no_variables: bool,
+    /// Variables that must have a value before the current class, which derives from the
+    /// only class that they can hold.
+    checks: Vec<Expr>,
     /// Whether this is in a generator expression, which can run later.
     later: bool,
     /// For each function around, the variables of modules that it assigns.
@@ -833,7 +1093,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
     /// For what runs after the module, as a start.
     fn new(loader: &'l mut Loader<'a>, unit: usize, copy: Option<String>) -> Resolver<'l, 'a> {
         let flow = Flow::ended(&loader.units[unit].imports);
-        Resolver { loader, unit, scopes: Vec::new(), flows: vec![flow], later: false, assigned: Vec::new(), own: Vec::new(), texts: Vec::new(), copy, asks: false, path: String::new() }
+        Resolver { loader, unit, scopes: Vec::new(), flows: vec![flow], needed: vec![HashSet::new()], no_variables: false, checks: Vec::new(), later: false, assigned: Vec::new(), own: Vec::new(), texts: Vec::new(), copy, asks: false, path: String::new() }
     }
 
     /// Replaces the name of a class by the one of the copy for this place.
@@ -854,18 +1114,111 @@ impl<'l, 'a> Resolver<'l, 'a> {
         self.flows.last_mut().expect("never empty")
     }
 
-    /// What a name stands for that an import gives in a module or function, unless it
-    /// is the variable, function or class of that scope itself, or nothing yet.
-    fn changing(&self, scope: usize, name: &str, pos: Pos) -> Result<(Option<Binding>, bool)> {
+    /// What a name stands for that an import or definition gives in a module or function.
+    /// `None` if it is the variable of that scope. Notes which names have to be variables.
+    fn changing(&mut self, scope: usize, name: &str, pos: Pos) -> Result<Option<Binding>> {
         let later = self.later || scope + 1 < self.flows.len();
-        let meanings = self.flows[scope].meanings(name, later);
-        let unbound = meanings.contains(&Meaning::Unbound);
-        match only(&meanings) {
-            Some(binding) if binding == Binding::Unclear || unbound && scope == 0 && is_builtin(name) => {
-                unclear(name, pos)
+        let flow = &self.flows[scope];
+        let meanings = flow.meanings(name, later);
+        let is_builtin = scope == 0 && is_builtin(name);
+        match found(&meanings, !later || flow.is_unsure(name)) {
+            Found::One(_) | Found::Several if is_builtin && meanings.contains(&Meaning::Unbound) => unclear(name, pos),
+            Found::One(Binding::Unclear) | Found::Unclear => unclear(name, pos),
+            Found::Several if self.no_variables => {
+                let Found::One(binding) = found(&meanings, false) else { return unclear(name, pos) };
+                if !self.asks {
+                    self.needed[scope].insert(name.into());
+                    self.checks.push(Expr { kind: ExprKind::Name(self.variable_in(scope, name)), pos });
+                }
+                Ok(Some(binding))
             }
-            binding => Ok((binding, meanings == [Meaning::Unbound])),
+            Found::Several => {
+                self.needed[scope].insert(name.into());
+                Ok(Some(Binding::Name(self.variable_in(scope, name))))
+            }
+            Found::One(binding) => Ok(Some(binding)),
+            Found::Nothing if scope > 0 && !self.flows[scope].is_variable(name) => err(pos, format!("'{name}' is used before it is imported or defined")),
+            // The builtin of that name.
+            Found::Nothing if is_builtin && !self.loader.units[self.unit].variables.contains(name) => Ok(self.builtin(name)),
+            Found::Nothing | Found::Own if scope == 0 => Ok(self.own(name)),
+            Found::Nothing | Found::Own => Ok(None),
         }
+    }
+
+    /// The variable that holds what a name stands for in a module or function.
+    fn variable_in(&self, scope: usize, name: &str) -> String {
+        match scope {
+            0 => self.loader.variable_of(self.unit, name),
+            _ if self.flows[scope].is_variable(name) => name.into(),
+            _ => variable_name(name),
+        }
+    }
+
+    /// Statements that assign what an import or definition gives to variables, before it
+    /// is known which are needed.
+    fn variables(&mut self, stmt: &Stmt) -> Vec<Stmt> {
+        if self.flow().in_class {
+            return Vec::new();
+        }
+        let scope = self.flows.len() - 1;
+        let given = self.flows[scope].given(stmt).into_iter();
+        let assignments = given.filter_map(|(name, binding)| {
+            let Binding::Name(full) = binding else { return None };
+            let value = Expr { kind: ExprKind::Name(full), pos: stmt.pos };
+            Some(Stmt { kind: StmtKind::Assign { name: variable_name(&name), annotation: None, value }, pos: stmt.pos })
+        });
+        assignments.collect()
+    }
+
+    /// Statements that fail if a base class does not exist.
+    fn checks(&mut self) -> Vec<Stmt> {
+        std::mem::take(&mut self.checks).into_iter().map(|e| Stmt { pos: e.pos, kind: StmtKind::Expr(e) }).collect()
+    }
+
+    /// Removes those that are not needed at the end of a module or function.
+    fn finish_variables(&mut self, body: &mut Vec<Stmt>) -> Result<()> {
+        let scope = self.flows.len() - 1;
+        let ending = variable_name("");
+        for mut stmt in std::mem::take(body) {
+            let pos = stmt.pos;
+            if let StmtKind::Assign { name, value: Expr { kind: ExprKind::Name(full), .. }, .. } = &mut stmt.kind {
+                if let Some(visible) = name.strip_suffix(&ending) {
+                    if !self.needed[scope].contains(visible) {
+                        continue;
+                    }
+                    *name = self.variable_in(scope, visible);
+                    let binding = Some(Binding::Name(full.clone()));
+                    self.replace(full, binding, pos)?;
+                }
+            }
+            if let StmtKind::Delete(targets) = &mut stmt.kind {
+                let mut kept = Vec::new();
+                for mut target in std::mem::take(targets) {
+                    if let ExprKind::Name(name) = &mut target.kind {
+                        if let Some(visible) = name.strip_suffix(&ending) {
+                            if !self.needed[scope].contains(visible) {
+                                continue;
+                            }
+                            *name = self.variable_in(scope, visible);
+                        }
+                    }
+                    kept.push(target);
+                }
+                if kept.is_empty() {
+                    continue;
+                }
+                *targets = kept;
+            }
+            for block in stmt.kind.blocks_mut() {
+                let was_empty = block.is_empty();
+                self.finish_variables(block)?;
+                if block.is_empty() && !was_empty {
+                    block.push(Stmt { kind: StmtKind::Pass, pos });
+                }
+            }
+            body.push(stmt);
+        }
+        Ok(())
     }
 
     /// `None` for variables of functions and for builtins, which stay as they are.
@@ -874,30 +1227,30 @@ impl<'l, 'a> Resolver<'l, 'a> {
             match scope.get(name) {
                 Some(Local::Variable) => return Ok(None),
                 Some(Local::Bound(binding)) => return Ok(Some(binding.clone())),
-                Some(Local::Changing(scope, own)) => {
-                    return match self.changing(*scope, name, pos)? {
-                        (None, true) => err(pos, format!("'{name}' is used before it is imported")),
-                        (None, false) => Ok(own.clone().map(Binding::Name)),
-                        (binding, _) => Ok(binding),
-                    };
+                Some(Local::Changing(scope)) => {
+                    let scope = *scope;
+                    return self.changing(scope, name, pos);
                 }
                 Some(Local::Global) => break,
                 None => {}
             }
         }
         if self.flows[0].is_tracked(name) {
-            if let (Some(binding), _) = self.changing(0, name, pos)? {
-                return Ok(Some(binding));
-            }
+            return self.changing(0, name, pos);
         }
         Ok(self.own(name))
     }
 
-    /// What a name of this module stands for without its imports.
+    /// What a name of this module stands for without its imports. The same as a builtin if
+    /// the module has none of that name.
     fn own(&mut self, name: &str) -> Option<Binding> {
         if self.loader.is_global(self.unit, name) {
             return Some(Binding::Name(self.loader.mangled(self.unit, name)));
         }
+        self.builtin(name)
+    }
+
+    fn builtin(&mut self, name: &str) -> Option<Binding> {
         if name == "open" {
             return Some(Binding::Name(format!("open{MODULE_MARK}_io")));
         }
@@ -925,9 +1278,8 @@ impl<'l, 'a> Resolver<'l, 'a> {
     fn bound_name(&mut self, name: &mut String, pos: Pos) -> Result<()> {
         let local = self.scopes.iter().rev().find_map(|scope| scope.get(name));
         let binding = match local {
-            Some(Local::Variable | Local::Changing(_, None)) => None,
+            Some(Local::Variable | Local::Changing(_)) => None,
             Some(Local::Bound(own)) => Some(own.clone()),
-            Some(Local::Changing(_, Some(own))) => Some(Binding::Name(own.clone())),
             Some(Local::Global) | None => self.own(name),
         };
         self.replace(name, binding, pos)
@@ -1030,10 +1382,11 @@ impl<'l, 'a> Resolver<'l, 'a> {
         let name = &mut annotation.name;
         // Annotations can contain anything, so mistakes do not matter.
         let asks = std::mem::replace(&mut self.asks, true);
+        let no_variables = std::mem::replace(&mut self.no_variables, true);
         if !name.is_empty() && self.dotted(name, Pos::default()).is_err() || is_copied(name) {
             name.clear();
         }
-        self.asks = asks;
+        (self.asks, self.no_variables) = (asks, no_variables);
         annotation.args.iter_mut().for_each(|arg| self.annotation(arg));
     }
 
@@ -1126,12 +1479,29 @@ impl<'l, 'a> Resolver<'l, 'a> {
         patterns::constant(&value, &mut |name| other.constant(name, depth + 1))
     }
 
+    /// Whether an import or one of several definitions gives a name its meaning here.
+    fn is_changing(&self, name: &str) -> bool {
+        match self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+            Some(Local::Changing(_)) => true,
+            Some(Local::Variable | Local::Bound(_)) => false,
+            Some(Local::Global) | None => self.flows[0].is_tracked(name),
+        }
+    }
+
+    /// The variable that a name would be here.
+    fn variable_at(&self, name: &str) -> String {
+        match self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+            Some(Local::Changing(scope)) => self.variable_in(*scope, name),
+            _ => self.variable_in(0, name),
+        }
+    }
+
     fn is_variable(&self, name: &str) -> bool {
         for scope in self.scopes.iter().rev() {
             match scope.get(name) {
                 Some(Local::Variable) => return true,
-                Some(Local::Changing(scope, None)) => return self.flows[*scope].has_variable(name),
-                Some(Local::Bound(_) | Local::Changing(..)) => return false,
+                Some(Local::Changing(scope)) => return self.flows[*scope].has_variable(name),
+                Some(Local::Bound(_)) => return false,
                 Some(Local::Global) => break,
                 None => {}
             }
@@ -1153,8 +1523,11 @@ impl<'l, 'a> Resolver<'l, 'a> {
             let pos = stmt.pos;
             let after = self.flow().enter(&stmt, whole.then_some(index));
             if !matches!(stmt.kind, StmtKind::Import(_) | StmtKind::ImportFrom { .. }) {
+                let variables = self.variables(&stmt);
                 self.stmt(&mut stmt)?;
+                out.extend(self.checks());
                 out.push(stmt);
+                out.extend(variables);
                 self.flow().leave(after);
                 continue;
             }
@@ -1165,6 +1538,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
             out.push(Stmt { kind: StmtKind::Pass, pos });
             out.extend(self.copies(&stmt)?);
+            out.extend(self.variables(&stmt));
             self.flow().leave(after);
         }
         *body = out;
@@ -1232,7 +1606,36 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 self.block(body)?;
                 self.block(else_body)?;
             }
-            StmtKind::Delete(targets) => targets.iter_mut().try_for_each(|target| self.target(target))?,
+            StmtKind::Delete(targets) => {
+                // What is no variable only loses its name, which the loader does. If it turns
+                // out to need a variable, that is deleted, see `finish_variables`.
+                let mut kept = Vec::new();
+                for mut target in std::mem::take(targets) {
+                    if let ExprKind::Name(name) = &target.kind {
+                        let before = self.lookup(name, pos)?;
+                        let is_direct = matches!(&before, Some(Binding::Name(full)) if *full != self.variable_at(name));
+                        if is_direct && self.is_changing(name) {
+                            target.kind = ExprKind::Name(variable_name(name));
+                            kept.push(target);
+                            continue;
+                        }
+                        if matches!(before, Some(Binding::Module(_) | Binding::Typing | Binding::Asyncio)) {
+                            continue;
+                        }
+                        if let (Some(Binding::Name(full)), true) = (before, self.is_changing(name)) {
+                            target.kind = ExprKind::Name(full);
+                            kept.push(target);
+                            continue;
+                        }
+                    }
+                    self.target(&mut target)?;
+                    kept.push(target);
+                }
+                *targets = kept;
+                if targets.is_empty() {
+                    stmt.kind = StmtKind::Pass;
+                }
+            }
             StmtKind::Unpack { target, value } => {
                 self.expr(value)?;
                 self.target(target)?;
@@ -1285,7 +1688,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 }
             }
             StmtKind::Import(_) | StmtKind::ImportFrom { .. } => unreachable!("handled by `block`"),
-            StmtKind::Nonlocal(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } => {}
+            StmtKind::Nonlocal(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } | StmtKind::TypeAlias { .. } => {}
         }
         Ok(())
     }
@@ -1305,7 +1708,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
         self.scopes.push(around.into_iter().flatten().map(|name| (name.clone(), Local::Variable)).collect());
         let mut done = def.decorators.iter_mut().try_for_each(|e| self.expr(e));
         for (base, pos) in &mut def.bases {
+            let no_variables = std::mem::replace(&mut self.no_variables, true);
             done = done.and_then(|()| self.dotted(base, *pos));
+            self.no_variables = no_variables;
         }
         self.scopes.pop();
         done?;
@@ -1432,9 +1837,15 @@ impl<'l, 'a> Resolver<'l, 'a> {
         let mut imports = rebinding::Imports::new();
         self.loader.meanings(self.unit, &def.body, &names, &mut imports)?;
         imports.values_mut().for_each(|found| found.retain(|(name, _)| !globals.contains(name)));
-        let given: Vec<String> = imports.values().flatten().map(|(name, _)| name.clone()).collect();
+        let mut given: Vec<String> = imports.values().flatten().map(|(name, _)| name.clone()).collect();
+        let numbered = classes.iter().filter(|(class, _)| class.contains(VERSION_MARK));
+        let definitions: rebinding::Definitions<Binding> = numbered.map(|(class, _)| {
+            let full = self.loader.mangled(self.unit, &format!("{path}.{class}"));
+            (class.clone(), (unversioned(class), Binding::Name(full)))
+        }).collect();
+        given.extend(definitions.values().map(|(name, _)| name.clone()));
         let shared = names.difference(&own).cloned().collect();
-        let flow = Flow::new(&def.body, imports, shared, def.params.iter().map(|param| &param.name));
+        let flow = Flow::new(&def.body, imports, definitions, shared, def.params.iter().map(|param| &param.name));
         let mut scope: HashMap<String, Local> = names.into_iter().chain(given).map(|name| (name, Local::Variable)).collect();
         scope.extend(globals.into_iter().map(|name| (name, Local::Global)));
         scope.extend(classes.into_iter().map(|(class, _)| {
@@ -1443,8 +1854,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
         }));
         for (name, local) in &mut scope {
             if flow.is_tracked(name) {
-                let own = if let Local::Bound(Binding::Name(class)) = local { Some(std::mem::take(class)) } else { None };
-                *local = Local::Changing(self.flows.len(), own);
+                *local = Local::Changing(self.flows.len());
             }
         }
 
@@ -1459,13 +1869,15 @@ impl<'l, 'a> Resolver<'l, 'a> {
         self.own.push(own);
         self.scopes.push(scope);
         self.flows.push(flow);
+        self.needed.push(HashSet::new());
         let later = std::mem::replace(&mut self.later, false);
         self.assigned.push(Vec::new());
         let outer = std::mem::replace(&mut self.path, path);
-        let done = self.stmts(&mut def.body, true);
+        let done = self.stmts(&mut def.body, true).and_then(|()| self.finish_variables(&mut def.body));
         self.path = outer;
         self.later = later;
         self.flows.pop();
+        self.needed.pop();
         self.scopes.pop();
         self.texts.pop();
         self.own.pop();
@@ -1736,7 +2148,11 @@ impl<'l, 'a> Resolver<'l, 'a> {
                     args.push(Expr { kind: call, pos });
                 }
                 self.name(function, pos)?;
-                if let ("isinstance" | "issubclass", [value, class]) = (function.as_str(), &mut args[..]) {
+                let asks = match function.as_str() {
+                    "isinstance" | "issubclass" => args.len() == 2,
+                    name => matching::ASKS.contains(&name),
+                };
+                if let (true, [value, class, ..]) = (asks, &mut args[..]) {
                     self.expr(value)?;
                     self.asks = true;
                     let done = self.expr(class);

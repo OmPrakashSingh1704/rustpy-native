@@ -1,4 +1,4 @@
-# One function for each feature. tests/speed.py runs this program with natrix, CPython and
+# One function for each feature. tests/performance.py runs this program with natrix, CPython and
 # RustPython and compares the times. Every function returns a number that depends on its
 # work, so the results can be compared too.
 import asyncio
@@ -213,6 +213,30 @@ def isinstance_checks():
             if isinstance(shape, Circle):
                 n += 1
     return n
+
+
+def area_of(shape):
+    match shape:
+        case ["square", side]:
+            return side * side
+        case ["box", width, height] if width > 0:
+            return width * height
+        case {"radius": radius}:
+            return radius * radius * 3
+        case int(n) | [n]:
+            return n
+        case _:
+            return 0
+
+
+def match_statements():
+    shapes = [["box", 2, 3], ["square", 4], ["line"]] * 300
+    total = 0
+    for _ in range(100):
+        for shape in shapes:
+            total += 1 if area_of(shape) else 0
+        total += area_of({"radius": 2}) + area_of(5)
+    return total
 
 
 def with_blocks():
@@ -586,6 +610,7 @@ measure("objects", objects)
 measure("linked_objects", linked_objects)
 measure("dataclass_equality", dataclass_equality)
 measure("isinstance_checks", isinstance_checks)
+measure("match_statements", match_statements)
 measure("with_blocks", with_blocks)
 measure("list_append", list_append)
 measure("list_index", list_index)

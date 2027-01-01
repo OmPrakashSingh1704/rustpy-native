@@ -5,6 +5,7 @@
 
 pub mod ast;
 pub mod generators;
+pub mod matching;
 
 use crate::error::{err, Pos, Result, LIBRARY_FILES, SLICE};
 use crate::lexer::token::{Token, TokenKind};
@@ -21,6 +22,8 @@ pub fn parse(tokens: &[Token]) -> Result<Module> {
         loops: 0,
         blocks: 0,
         classes: Vec::new(),
+        type_params: Vec::new(),
+        params: Vec::new(),
         in_function: false,
         can_yield: false,
         in_async: false,
@@ -42,6 +45,10 @@ struct Parser<'a> {
     blocks: u32,
     /// The names of the enclosing classes.
     classes: Vec<String>,
+    /// The type parameters of the enclosing definitions.
+    type_params: Vec<String>,
+    /// The parameters of the innermost function that is not a lambda.
+    params: Vec<String>,
     in_function: bool,
     /// Whether the innermost function is not a lambda.
     can_yield: bool,
@@ -143,7 +150,7 @@ impl Parser<'_> {
                 self.with_statement()?
             }
             TokenKind::Indent => return err(pos, "unexpected indent"),
-            _ => return self.simple_line(out),
+            _ => return if self.match_statement(out)? { Ok(()) } else { self.simple_line(out) },
         };
         out.push(Stmt { kind, pos });
         Ok(())
@@ -236,6 +243,12 @@ impl Parser<'_> {
                     names.push(self.identifier()?);
                 }
                 Ok(if is_global { StmtKind::Global(names) } else { StmtKind::Nonlocal(names) })
+            }
+            // `type` is an ordinary name everywhere else.
+            TokenKind::Identifier(name)
+                if name == "type" && matches!(self.tokens.get(self.index + 1).map(|token| &token.kind), Some(TokenKind::Identifier(_))) =>
+            {
+                self.type_alias()
             }
             _ => self.expression_statement(),
         }
@@ -410,21 +423,19 @@ impl Parser<'_> {
         while self.eat(&TokenKind::Pipe) {
             types.push(self.single_annotation()?);
         }
-        if types.len() == 1 {
-            return Ok(types.remove(0));
-        }
-        let all = types.len();
-        types.retain(|ty| ty.name != "None");
-        let name = if types.len() == 1 && all > 1 { "Optional" } else { "Union" };
-        if name == "Union" && types.len() < all {
-            types.push(Annotation { name: "None".into(), args: Vec::new() });
-        }
-        Ok(Annotation { name: name.into(), args: types })
+        Ok(Annotation::union(types))
     }
 
     fn single_annotation(&mut self) -> Result<Annotation> {
         self.nested(|p| {
+            let start = p.index;
             let name = match p.kind() {
+                // As in `*args: *Ts`.
+                TokenKind::Star => {
+                    p.advance();
+                    p.expression()?;
+                    return Ok(Annotation { name: String::new(), args: Vec::new() });
+                }
                 TokenKind::Identifier(name) => p.mangled(name),
                 TokenKind::None => "None".into(),
                 // As in `tuple[int, ...]`.
@@ -454,6 +465,16 @@ impl Parser<'_> {
                     }
                 }
                 p.expect(&TokenKind::RightBracket)?;
+            }
+            use TokenKind::*;
+            if !matches!(p.kind(), RightBracket | RightParen | Comma | Colon | Equal | Pipe | Newline | Semicolon) {
+                // It is something else, such as `Field(gt=0)`.
+                p.index = start;
+                p.expression()?;
+                return Ok(Annotation { name: String::new(), args: Vec::new() });
+            }
+            if p.type_params.contains(&result.name) {
+                result = Annotation { name: String::new(), args: Vec::new() };
             }
             Ok(result)
         })
@@ -581,17 +602,30 @@ impl Parser<'_> {
         }
     }
 
+    fn in_block_of_class(&self) -> bool {
+        !self.in_function && !self.classes.is_empty() && self.blocks > self.classes.len() as u32
+    }
+
     fn class(&mut self, decorators: Vec<Expr>) -> Result<StmtKind> {
-        if !self.in_function && self.blocks > self.classes.len() as u32 {
-            return err(self.pos(), "classes can only be defined at the top level, in a function or directly in a class");
+        if self.in_block_of_class() {
+            return err(self.pos(), "a class in a class must be directly in its body, not in a block there");
         }
         self.advance();
         let name = self.identifier()?;
+        let params = self.type_parameters()?;
+        let outer_params = self.type_params.len();
+        let mut is_generic = !params.is_empty();
+        self.type_params.extend(params);
         let mut bases: Vec<(String, Pos)> = Vec::new();
         let mut made_base = None;
         if self.eat(&TokenKind::LeftParen) {
             while !self.at(&TokenKind::RightParen) {
-                let base = self.expression()?;
+                let mut base = self.expression()?;
+                if let ExprKind::Index { base: inner, .. } = base.kind {
+                    // `Box[int]`
+                    is_generic = true;
+                    base = *inner;
+                }
                 if self.at(&TokenKind::Equal) && matches!(&base.kind, ExprKind::Name(name) if name == "metaclass") {
                     // Only for abstract classes, see `made_classes`.
                     self.advance();
@@ -604,7 +638,14 @@ impl Parser<'_> {
                     continue;
                 }
                 if self.at(&TokenKind::Equal) {
-                    return err(base.pos, "options of classes are not supported yet");
+                    // Only for a `TypedDict`, see `typing`.
+                    self.advance();
+                    self.expression()?;
+                    bases.push((format!("{OPTION}{}", base.dotted().unwrap_or_default()), base.pos));
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                    continue;
                 }
                 if matches!(base.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) && made_base.is_none() {
                     bases.push((String::new(), base.pos));
@@ -629,12 +670,16 @@ impl Parser<'_> {
             // Every class derives from it anyway.
             bases.pop();
         }
+        if is_generic {
+            bases.push((GENERIC.into(), self.pos()));
+        }
         let outer = (self.in_function, self.blocks, self.loops, self.can_yield, self.in_async);
         (self.in_function, self.blocks, self.loops, self.can_yield, self.in_async) =
             (false, self.classes.len() as u32, 0, false, false);
         self.classes.push(name.clone());
         let body = self.block();
         self.classes.pop();
+        self.type_params.truncate(outer_params);
         (self.in_function, self.blocks, self.loops, self.can_yield, self.in_async) = outer;
         Ok(StmtKind::ClassDef(ClassDef { name, bases, made_base, body: body?, decorators }))
     }
@@ -657,8 +702,8 @@ impl Parser<'_> {
     }
 
     fn function(&mut self, decorators: Vec<Expr>) -> Result<StmtKind> {
-        if !self.in_function && self.blocks > self.classes.len() as u32 {
-            return err(self.pos(), "functions can only be defined at the top level, in a function or directly in a class");
+        if self.in_block_of_class() {
+            return err(self.pos(), "a method must be directly in the body of its class, not in a block there");
         }
         let is_async = self.eat(&TokenKind::Async);
         if is_async && matches!(self.kind(), TokenKind::For | TokenKind::With) {
@@ -666,6 +711,9 @@ impl Parser<'_> {
         }
         self.expect(&TokenKind::Def)?;
         let name = self.identifier()?;
+        let outer_params = self.type_params.len();
+        let type_params = self.type_parameters()?;
+        self.type_params.extend(type_params);
         self.expect(&TokenKind::LeftParen)?;
         let params = self.parameters(&TokenKind::RightParen)?;
         self.expect(&TokenKind::RightParen)?;
@@ -674,9 +722,53 @@ impl Parser<'_> {
         }
         let outer = (self.in_function, self.loops, self.can_yield, self.in_async);
         (self.in_function, self.loops, self.can_yield, self.in_async) = (true, 0, true, is_async);
+        let around = std::mem::replace(&mut self.params, params.iter().map(|param| param.name.clone()).collect());
         let body = self.block();
+        self.type_params.truncate(outer_params);
+        self.params = around;
         (self.in_function, self.loops, self.can_yield, self.in_async) = outer;
         Ok(StmtKind::FunctionDef(FunctionDef { name, params, body: body?, is_async, decorators }))
+    }
+
+    /// Parses `[T, *Ts, **P]` after the name of a definition, and returns the names.
+    /// What the types can be does not matter.
+    fn type_parameters(&mut self) -> Result<Vec<String>> {
+        let mut names: Vec<String> = Vec::new();
+        if !self.eat(&TokenKind::LeftBracket) {
+            return Ok(names);
+        }
+        loop {
+            if !self.eat(&TokenKind::Star) {
+                self.eat(&TokenKind::DoubleStar);
+            }
+            let pos = self.pos();
+            let name = self.identifier()?;
+            if names.contains(&name) {
+                return err(pos, format!("duplicate type parameter '{name}'"));
+            }
+            names.push(name);
+            if self.eat(&TokenKind::Colon) {
+                self.expression()?;
+            }
+            if self.eat(&TokenKind::Equal) {
+                self.eat(&TokenKind::Star);
+                self.expression()?;
+            }
+            if !self.eat(&TokenKind::Comma) || self.at(&TokenKind::RightBracket) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RightBracket)?;
+        Ok(names)
+    }
+
+    /// Parses `type Name[T] = ...`, where `type` is next.
+    fn type_alias(&mut self) -> Result<StmtKind> {
+        self.advance();
+        let name = self.identifier()?;
+        let params = self.type_parameters()?;
+        self.expect(&TokenKind::Equal)?;
+        Ok(StmtKind::TypeAlias { name, params, value: self.annotation()? })
     }
 
     /// Parses `lambda parameters: expression`.
@@ -1278,6 +1370,12 @@ impl Parser<'_> {
                 }
                 self.expect(&TokenKind::RightParen)?;
                 return Ok(inner);
+            }
+            // `...`, which `typing` removes.
+            TokenKind::Dot if self.tokens[self.index..].iter().take(3).all(|token| token.kind == TokenKind::Dot) => {
+                self.advance();
+                self.advance();
+                ExprKind::Name("...".into())
             }
             TokenKind::LeftBracket => return self.list_display(),
             TokenKind::LeftBrace => return self.dict_display(),

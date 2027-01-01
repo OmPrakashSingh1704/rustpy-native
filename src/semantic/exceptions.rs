@@ -386,6 +386,11 @@ impl Analyzer<'_> {
         Ok(())
     }
 
+    /// Whether exceptions of a class have a builtin attribute.
+    pub(super) fn has_exception_attribute(&self, class: Class, name: &str) -> bool {
+        builtin_attribute(name).is_some_and(|(owner, _)| class.is_a(self.builtin_class(owner)))
+    }
+
     /// Types `object.name` for the attributes that builtin exceptions have.
     /// `None` if it is something else.
     pub(super) fn exception_attribute(

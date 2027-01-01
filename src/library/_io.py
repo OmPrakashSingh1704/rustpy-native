@@ -131,6 +131,7 @@ def _line_ends(newline):
 
 
 def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+    name = __os_path(file)
     if encoding is None:
         code = "utf-8"
     else:
@@ -140,7 +141,7 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None)
     else:
         policy = errors
     ends = _line_ends(newline)
-    return TextIOWrapper(__file_open(file, mode, code, policy, ends), file, mode, code, policy)
+    return TextIOWrapper(__file_open(name, mode, code, policy, ends), name, mode, code, policy)
 
 
 class BinaryFile:
@@ -242,8 +243,9 @@ def _binary_mode(mode):
 
 
 def _open_binary(file, mode="r", buffering=-1):
+    name = __os_path(file)
     # What is given as the encoding tells the runtime that this is intended.
-    return BinaryFile(__file_open(file, mode, "@binary", "strict", 0), file, _binary_mode(mode))
+    return BinaryFile(__file_open(name, mode, "@binary", "strict", 0), name, _binary_mode(mode))
 
 
 # What open() returns if only the running program knows whether the mode is for
@@ -354,14 +356,15 @@ class AnyFile:
 
 
 def _open_any(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+    name = __os_path(file)
     if "b" not in mode:
         code = "utf-8" if encoding is None else encoding
         policy = "strict" if errors is None else errors
-        return AnyFile(__file_open(file, mode, code, policy, _line_ends(newline)), file, mode, code, policy)
+        return AnyFile(__file_open(name, mode, code, policy, _line_ends(newline)), name, mode, code, policy)
     if encoding is not None:
         raise ValueError("binary mode doesn't take an encoding argument")
     if errors is not None:
         raise ValueError("binary mode doesn't take an errors argument")
     if newline is not None:
         raise ValueError("binary mode doesn't take a newline argument")
-    return AnyFile(__file_open(file, mode, "@binary", "strict", 0), file, mode, "", "")
+    return AnyFile(__file_open(name, mode, "@binary", "strict", 0), name, mode, "", "")

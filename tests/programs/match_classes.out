@@ -1,0 +1,50 @@
+404
+server 503
+other
+key zz
+value or type v
+value or type t
+other
+6
+-10 7 0
+eq 1
+eq a
+eq a
+eq 3
+eq 3
+one a rest one one None rest
+['neither', 'seq', 'seq', 'neither', 'neither', 'map', 'neither', 'neither', 'neither', 'seq']
+neither seq
+has n
+without
+without
+('bool', True)
+('int', 3)
+('int', 1000000000000000000000000000000)
+('float', 2.5)
+('str', 's')
+('bytes', b'b')
+('list', [1])
+('tuple', (1,))
+('dict', {1: 2})
+('set', {1})
+('frozenset', frozenset({2}))
+complex
+object
+1e23 - hex hex joined bytes zero im None
+(2, 3, 4) 5 [5] 0
+point 1 2.5
+name q {'z': [1]}
+{'type': 'name', 'name': 3}
+list 4 [5]
+null
+bool False
+float 1.0
+{'v': 1}
+s
+[1]
+None
+nothing pi name a name b nothing nothing
+square 1 2 box 2 box 7 big 6
+deque [2] other deque
+two 4 two 5 pair 1 2 pair 3 4

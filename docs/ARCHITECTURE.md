@@ -23,6 +23,12 @@ first build, and the result is kept in `natrix-runtime` next to the compiler's e
 The table in `src/runtime/mod.rs` tells the code generator the signature of each function,
 and must match the functions themselves.
 
+`src/parser/matching.rs` turns a `match` statement into `if` statements while parsing, so the
+later stages do not know patterns. Their conditions call functions such as `match@sequence`, which
+`src/semantic/matching.rs` types. Where the types already decide a condition, only the cases that
+are possible are compiled, as for `isinstance`. If the subject is a variable that cannot change
+meanwhile, the patterns look at the variable itself, so that they narrow its type.
+
 ## Types
 
 Functions have no declared types, so each is compiled once for every
@@ -81,10 +87,13 @@ types are worked out: global names of a module `shapes` get the ending `¦shapes
 its statements go where it is first imported. The rest of the compiler does not know
 about modules. The line number in a position also holds the number of the file.
 
-`src/rebinding.rs` finds what an imported name means at each statement, as a function,
-a variable or another import can have the same name. It follows the statements in the
-order in which they run. A function gets what the name means whenever the function can
-run. If that is not one thing, the name is an error.
+`src/rebinding.rs` finds what a name means at each statement, if an import or several
+definitions can give it a meaning. It follows the statements in the order in which they
+run. A function gets what the name means whenever the function can run. The loader gives
+each function and class in a block, and each one that shares its name, a number, as in
+`areaꟷ2`, and replaces the name by the one that counts. If only the running program
+knows which, the loader adds a variable that holds the function or class. A module cannot
+be held, and a base class must be known, so there the name is an error.
 
 Library modules are Python files in `src/library`, embedded in the compiler. What they
 cannot do themselves they get from functions of the runtime in `src/runtime/library.rs`:
@@ -102,6 +111,13 @@ one variable, the program is loaded and typed again with one copy for both place
 A named tuple becomes an ordinary class right after parsing, see `src/named_tuples.rs`. Its
 method `@tuple` returns the fields as a tuple, and the type checker calls it (`tuple_in`) where
 Python treats a named tuple as a tuple: for unpacking, slices, `+` and so on.
+
+What only says something to type checkers is removed by `src/typing.rs`: first what is under
+`if TYPE_CHECKING:`, before the imports are loaded, and then type variables, aliases and the like.
+It knows what each name means in its scope, also if it comes from another file (`Names`). In
+annotations, aliases are replaced by what they stand for, and a `TypedDict` by a dict. A protocol
+becomes an ordinary class with a hidden method that names its members; `isinstance` then accepts
+all classes that have these.
 
 Dataclasses, enums, abstract classes and `total_ordering` are completed in the same way, see
 `src/made_classes`. This happens after the imports of a file are loaded, because a base class

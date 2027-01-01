@@ -1,0 +1,13 @@
+deque([[1], [2], [9]], maxlen=3) deque([[0, 5], [1], [2]], maxlen=3) deque([[0], [1], [2]], maxlen=3) 3
+Counter({'h': 6, 'l': 2, 'e': 1, 'o': 1}) Counter({'l': 2, 'h': 1, 'e': 1, 'o': 1})
+defaultdict(<class 'list'>, {'x': [1, 2]}) defaultdict(<class 'list'>, {'x': [1, 2], 'y': [3]})
+OrderedDict({'a': [1, 2], 'b': [3]}) OrderedDict({'a': [1, 2]}) OrderedDict({'a': [1]})
+ChainMap({'a': 5}, {'b': 6}) ChainMap({'a': 1}, {'b': 6}) ChainMap({'a': 1}, {'b': 2})
+bytearray(b'abc') bytearray(b'ab') bytearray(b'ab')
+2 3 D
+TypeError cannot pickle 'dict_keys' object
+[0, 1, 2]
+TypeError cannot pickle 'generator' object
+TypeError cannot pickle memoryview objects
+TypeError cannot pickle memoryview objects
+True [datetime.date(2020, 1, 2), datetime.datetime(2020, 1, 2, 0, 0)] [Fraction(1, 2)] [datetime.timedelta(days=1)]

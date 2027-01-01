@@ -1,0 +1,21 @@
+(True, False, True) (False, True, False) (False, True, False) (False, True, False) (False, True, False) (False, True, False)
+(False, True, False) (True, False, True) (False, True, False) (False, True, False) (False, True, False) (False, True, False)
+(False, True, False) (False, True, False) (False, True, False) (False, True, False) (True, False, True) (False, True, False)
+(False, True, False) (False, True, False) (True, False, True) (False, True, False) (False, True, False) (False, True, False)
+(False, True, False) (False, True, False) (False, True, False) (False, True, False) (False, True, False) (True, False, True)
+(False, True, False) (False, True, False) (False, True, False) (False, True, False) (False, True, False) (False, True, False)
+(False, True, False)
+(True, False, True)
+(False, True, False)
+(False, True, False) (False, True, False) (False, True, False)
+(True, False, True) (False, True, False) (False, True, False)
+(False, True, False) (False, True, False) (True, False, True)
+(True, False, True) (False, True, False)
+(True, False, True) (False, True, False)
+(False, True, False) (False, True, False)
+(False, True, False) (True, False, True)
+lit 7 3 A None [None, 'lit', 1, 'A', None, None]
+True
+True
+None True True
+[False, False] [False, False, True]

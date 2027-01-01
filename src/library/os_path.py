@@ -14,33 +14,39 @@ def isdir(path):
     return __os_is(path, 2)
 
 
+def islink(path):
+    return __os_is(path, 3)
+
+
 def getsize(filename):
     return __os_size(filename)
 
 
 def splitdrive(p):
+    whole = __os_path(p)
     if not _WINDOWS:
-        return "", p
-    normal = p.replace("/", "\\")
+        return "", whole
+    normal = whole.replace("/", "\\")
     if normal[:2] == "\\\\":
         # \\server\share\folder
         server = normal.find("\\", 2)
         if server == -1:
-            return p, ""
+            return whole, ""
         share = normal.find("\\", server + 1)
         if share == -1:
-            return p, ""
-        return p[:share], p[share:]
+            return whole, ""
+        return whole[:share], whole[share:]
     if normal[1:2] == ":":
-        return p[:2], p[2:]
-    return "", p
+        return whole[:2], whole[2:]
+    return "", whole
 
 
 def isabs(s):
+    text = __os_path(s)
     if not _WINDOWS:
-        return s.startswith("/")
-    s = s[:3].replace("/", "\\")
-    return s[1:3] == ":\\" or s[:2] == "\\\\"
+        return text.startswith("/")
+    text = text[:3].replace("/", "\\")
+    return text[1:3] == ":\\" or text[:2] == "\\\\"
 
 
 def _is_sep(text):
@@ -49,7 +55,8 @@ def _is_sep(text):
 
 def join(path, *paths):
     drive, rest = splitdrive(path)
-    for part in paths:
+    for other in paths:
+        part = __os_path(other)
         part_drive, part_rest = splitdrive(part)
         if _is_sep(part_rest[:1]):
             if part_drive or not drive:
@@ -71,14 +78,15 @@ def join(path, *paths):
 
 
 def split(p):
-    drive, rest = splitdrive(p)
+    whole = __os_path(p)
+    drive, rest = splitdrive(whole)
     i = len(rest)
     while i > 0 and not _is_sep(rest[i - 1]):
         i -= 1
     head = rest[:i]
     tail = rest[i:]
     stripped = head.rstrip("/\\") if _WINDOWS else head.rstrip("/")
-    return drive + (stripped or head), tail
+    return drive + (stripped or (head[:1] if _WINDOWS else head)), tail
 
 
 def basename(p):
@@ -90,10 +98,89 @@ def dirname(p):
 
 
 def splitext(p):
-    tail = split(p)[1]
+    whole = __os_path(p)
+    tail = split(whole)[1]
     name = tail.lstrip(".")
     dot = name.rfind(".")
     if dot == -1:
-        return p, ""
+        return whole, ""
     size = len(name) - dot
-    return p[:-size], p[-size:]
+    return whole[:-size], whole[-size:]
+
+
+def _root_of(rest):
+    # The separators at the start of a path without its drive.
+    if _is_sep(rest[:1]):
+        # POSIX gives two slashes, but not three, a meaning of their own.
+        if not _WINDOWS and rest[:2] == "//" and rest[:3] != "///":
+            return "//"
+        return sep
+    return ""
+
+
+def normpath(path):
+    drive, rest = splitdrive(path)
+    if _WINDOWS:
+        drive = drive.replace("/", "\\")
+        rest = rest.replace("/", "\\")
+    root = _root_of(rest)
+    parts = []
+    for part in rest.split(sep):
+        if part == "" or part == ".":
+            continue
+        if part != ".." or root == "" and (not parts or parts[-1] == ".."):
+            parts.append(part)
+        elif parts:
+            parts.pop()
+    return drive + root + sep.join(parts) or "."
+
+
+def abspath(path):
+    whole = __os_path(path)
+    return normpath(whole if isabs(whole) else join(__os_folder(), whole))
+
+
+def realpath(path):
+    return __os_real(abspath(path))
+
+
+def relpath(path, start="."):
+    whole = __os_path(path)
+    if not whole:
+        raise ValueError("no whole specified")
+    drive, rest = splitdrive(abspath(whole))
+    start_drive, start_rest = splitdrive(abspath(start))
+    if normcase(drive) != normcase(start_drive):
+        raise ValueError(f"whole is on mount {drive!r}, start on mount {start_drive!r}")
+    parts = [part for part in rest.split(sep) if part]
+    others = [part for part in start_rest.split(sep) if part]
+    same = 0
+    while same < min(len(parts), len(others)) and normcase(parts[same]) == normcase(others[same]):
+        same += 1
+    return sep.join([".."] * (len(others) - same) + parts[same:]) or "."
+
+
+def normcase(s):
+    text = __os_path(s)
+    return text.replace("/", "\\").lower() if _WINDOWS else text
+
+
+def expanduser(path):
+    whole = __os_path(path)
+    variable = "USERPROFILE" if _WINDOWS else "HOME"
+    if whole[:1] != "~" or len(whole) > 1 and not _is_sep(whole[1]) or not __os_has_variable(variable):
+        return whole
+    home = __os_variable(variable)
+    return (home if _WINDOWS else home.rstrip("/")) + whole[1:] or "/"
+
+
+def commonprefix(m):
+    texts = list(m)
+    if not texts:
+        return ""
+    first = min(texts)
+    last = max(texts)
+    same = 0
+    while same < len(first) and first[same] == last[same]:
+        same += 1
+    return first[:same]

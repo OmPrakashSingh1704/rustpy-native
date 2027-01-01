@@ -780,6 +780,15 @@ impl Type {
         known && !(self.can_be_none() && other.can_be_none())
             && self.members().iter().all(|a| others.iter().all(|b| unlike(a, b)))
     }
+
+    /// Whether these are two builtin types whose values are never equal, such as a
+    /// tuple and a number, also if methods of the program compare what is in them.
+    pub fn is_other_kind(self, other: Type) -> bool {
+        let is_plain = |ty: Type| !ty.is_mixed() && !matches!(ty, Type::Unknown | Type::None | Type::Optional(_) | Type::Class(_));
+        let is_number = |ty: Type| ty.is_numeric() || ty == Type::Complex;
+        is_plain(self) && is_plain(other)
+            && !(is_number(self) && is_number(other)) && !(self.is_set() && other.is_set()) && !self.is_like(other)
+    }
 }
 
 impl Type {
@@ -1461,6 +1470,9 @@ pub enum Method {
     Chr,
     /// (exponent, modulus)
     RoundFloat,
+    /// One part of `as_integer_ratio()`. The argument is whether it is the second.
+    FloatRatio,
+    FloatIsInteger,
     /// (digits)
     RoundFloatTo,
     /// (digits)

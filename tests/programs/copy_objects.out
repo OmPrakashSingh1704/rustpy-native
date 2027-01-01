@@ -1,0 +1,13 @@
+1 2 True False False False
+True True False
+1
+19900
+2 [1] [2] False False True
+True False 2
+a
+True
+1 2 True
+P(x=1, y=[2, 3], c=<C.BLUE: 2>) P(x=1, y=[2], c=<C.BLUE: 2>) True False
+T(a=[1, 2], b=2) T(a=[1], b=2) T(a=[1, 2], b=2)
+3 True
+Sub {'a': [1]} {'a': [1, 2]} (1, [2]) False

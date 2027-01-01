@@ -1590,12 +1590,32 @@ unsafe fn close_with(object: *mut PyObject) {
 
 #[no_mangle]
 pub unsafe extern "C" fn py_os_is(path: *const PyStr, question: i64, _line: i64) -> u8 {
+    if question == 3 {
+        return std::fs::symlink_metadata(text(path)).is_ok_and(|found| found.file_type().is_symlink()) as u8;
+    }
     let found = std::fs::metadata(text(path));
     found.is_ok_and(|found| match question {
         0 => true,
         1 => found.is_file(),
         _ => found.is_dir(),
     }) as u8
+}
+
+/// Returns the path itself. The compiler calls `__fspath__` of other objects for it.
+#[no_mangle]
+pub unsafe extern "C" fn py_os_path(path: *const PyStr, _line: i64) -> *const PyStr {
+    py_retain(path as *mut PyStr);
+    path
+}
+
+/// The path without links, or as it is if it does not exist.
+#[no_mangle]
+pub unsafe extern "C" fn py_os_real(path: *const PyStr, _line: i64) -> *const PyStr {
+    match std::fs::canonicalize(text(path)) {
+        // Windows adds a prefix for long paths.
+        Ok(found) => new_str(found.to_string_lossy().trim_start_matches("\\\\?\\")),
+        Err(_) => py_os_path(path, 0),
+    }
 }
 
 #[no_mangle]

@@ -51,6 +51,21 @@ pub const RANGE: &str = "_Range¦_range";
 /// No file can have this name.
 pub const ASYNCIO: &str = "¦/asyncio";
 
+/// Between the name of a function or class and its number, if something else in the same
+/// scope has that name too, or if the definition is in a block. It counts as a letter,
+/// because names also get into code that is parsed.
+pub const VERSION_MARK: char = 'ꟷ';
+
+/// Removes the numbers of definitions from all names in a text.
+pub fn unversioned(text: &str) -> String {
+    let mut parts = text.split(VERSION_MARK);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
 /// Removes the modules from all names in a text: `area¦shapes` is `area`.
 pub fn plain(text: &str) -> String {
     let text = one_pattern(text);
@@ -66,7 +81,7 @@ pub fn plain(text: &str) -> String {
 /// Gives the classes for different patterns the same name, see `patterns.rs`.
 /// Those of builtins get the names that Python prints.
 fn one_pattern(text: &str) -> String {
-    let mut text = text.replace(RANGE, "range").replace(SLICE, "slice").replace(BYTEARRAY, "bytearray").replace(MEMORYVIEW, "memoryview");
+    let mut text = unversioned(text).replace(RANGE, "range").replace(SLICE, "slice").replace(BYTEARRAY, "bytearray").replace(MEMORYVIEW, "memoryview");
     for variant in ["", "_tuples", "_gaps", "_tuples_gaps"] {
         text = text.replace(&format!("_Pattern{variant}¦re"), "Pattern¦re");
     }

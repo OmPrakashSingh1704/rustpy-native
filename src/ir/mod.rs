@@ -200,6 +200,8 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::Ord => (&rt::ORD, true),
         Method::Chr => (&rt::CHR, true),
         Method::RoundFloat => (&rt::ROUND_FLOAT, true),
+        Method::FloatRatio => (&rt::FLOAT_RATIO, true),
+        Method::FloatIsInteger => (&rt::FLOAT_IS_INTEGER, false),
         Method::RoundFloatTo => (&rt::ROUND_FLOAT_TO, true),
         Method::RoundInt => (&rt::ROUND_INT, false),
         Method::Input => (&rt::INPUT, true),

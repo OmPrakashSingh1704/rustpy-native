@@ -132,6 +132,11 @@ impl<'a> Analyzer<'a> {
     ) -> Result<Option<Expr>> {
         let flag = |on| Expr { kind: ExprKind::Bool(on), ty: Type::Bool, pos };
         Ok(Some(match (name, args, keywords) {
+            ("as_integer_ratio", [], []) => {
+                let object = if object.ty == Type::Bool { wrap(Builtin::Int, object, Type::Int) } else { object };
+                let ty = Type::tuple(vec![object.ty, Type::Int]);
+                Expr { kind: ExprKind::Tuple(vec![object, Expr { kind: ExprKind::Int(1), ty: Type::Int, pos }]), ty, pos }
+            }
             ("bit_length" | "bit_count", [], []) => {
                 Self::method_call(Method::BigBits, widen(object), vec![flag(name == "bit_count")], Type::Int)
             }
@@ -147,6 +152,26 @@ impl<'a> Analyzer<'a> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// Types `is_integer()`, `as_integer_ratio()` or `conjugate()` of a float.
+    pub(super) fn float_method(&mut self, cx: &Context, object: Expr, name: &str, pos: Pos) -> Expr {
+        match name {
+            "is_integer" => Self::method_call(Method::FloatIsInteger, object, Vec::new(), Type::Bool),
+            "as_integer_ratio" => {
+                let (operands, mut parts) = self.keep(cx.instance, vec![object], pos);
+                let first = parts.remove(0);
+                let again = mixed::again(&first).expect("kept in a variable, or simple");
+                let part = |object, second| {
+                    let second = Expr { kind: ExprKind::Bool(second), ty: Type::Bool, pos };
+                    Self::method_call(Method::FloatRatio, object, vec![second], Type::Big)
+                };
+                let ty = Type::tuple(vec![Type::Big; 2]);
+                let pair = Expr { kind: ExprKind::Tuple(vec![part(first, false), part(again, true)]), ty, pos };
+                Self::with_operands(operands, pair)
+            }
+            _ => object,
+        }
     }
 
     /// `int.from_bytes(...)`

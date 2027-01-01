@@ -1,0 +1,14 @@
+'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+'0123456789'
+'0123456789abcdefABCDEF'
+'01234567'
+'!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'
+' \t\n\r\x0b\x0c'
+'0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~ \t\n\r\x0b\x0c'
+Hello Big World A-B c-D
+Tim owes 3x $5, Tim A owes bx $5, A x owes ${amount}x $5, x $who owes ${amount}x $$5, $who True ['who', 'amount']
+kw owes bx $5, kw $who owes 1x $5, $who $1 ${a $ False
+ValueError Invalid placeholder in string: line 2, col 2
+ValueError Invalid placeholder in string: line 1, col 1
+ValueError Invalid placeholder in string: line 1, col 3
+KeyError 'missing'

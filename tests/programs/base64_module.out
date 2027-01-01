@@ -1,0 +1,617 @@
+b'aGVsbG8=' b'hello' b'__79' b'\xff\xfe\xfd' b'__79' b'\xfb\xfe\xfd'
+b'NBUSA5DIMVZGK===' b'hi there' b'F1SNK===' b'01AB' b'\x01\xab' b'\x01\xab'
+b'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4\nOTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiYw==\n' b'hi' b'616263' b'6162-6364' b'abc' 907060870 907060870
+Error Non-base16 digit found
+Error Odd-length string
+Error Non-hexadecimal digit found
+ValueError string argument should contain only ASCII characters
+Error Incorrect padding
+error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+b'616263:646566:67' b'6162'
+b'6162:6364:6566:67' b'6162'
+b'61:62:63:64:65:66:67' b'61_62'
+b'61626364656667' b'6162'
+b'61:62:63:64:65:66:67' b'61_62'
+b'61:6263:6465:6667' b'6162'
+b'61:626364:656667' b'6162'
+b'61626364656667' b'6162'
+b'III8/Q==' b'ECBDZ7I=' b'III8_Q==' b'4213PV8=' 3543681170
+Error Incorrect padding
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'NKIPCw0Eww==' b'GSRA6CYNATBQ====' b'NKIPCw0Eww==' b'6IH0U2OD0J1G====' 2921085783
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Leading padding not allowed
+b'\x06s\xf0@'
+b'65QL1TNflw==' b'5OKAXVJTL6LQ====' b'65QL1TNflw==' b'TEA0NL9JBUBG====' 151199177
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Non-base32 digit found
+b'/8kR9XzO1Fi7' b'77ERD5L4Z3KFROY=' b'_8kR9XzO1Fi7' b'VV4H3TBSPRA5HEO=' 1085861734
+b'\xfd\x04 '
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'yVdWdAZmds+w' b'ZFLVM5AGMZ3M7MA=' b'yVdWdAZmds-w' b'P5BLCT06CPRCVC0=' 994769320
+b'\xff\xe0'
+Error Discontinuous padding not allowed
+b'\x07\xfe\x0c\x830'
+b'ZtP4ttSxAKnqDnVaXC6CECQq' b'M3J7RNWUWEAKT2QOOVNFYLUCCASCU===' b'ZtP4ttSxAKnqDnVaXC6CECQq' b'CR9VHDMKM40AJQGEELD5OBK220I2K===' 3474026029
+b''
+b''
+b'\xc8 \x08\x03\xe0'
+b'lCNVUYJWi5bopP4=' b'SQRVKUMCK2FZN2FE7Y======' b'lCNVUYJWi5bopP4=' b'IGHLAKC2AQ5PDQ54VO======' 2880861356
+b'@\x0f'
+Error Excess data after padding
+Error Non-base32 digit found
+b'' b'' b'' b'' 0
+Error Incorrect padding
+Error Discontinuous padding not allowed
+Error Non-base32 digit found
+b'cOZyD8qk2h6YQGwYnCQnnpg=' b'ODTHED6KUTNB5GCANQMJYJBHT2MA====' b'cOZyD8qk2h6YQGwYnCQnnpg=' b'E3J743UAKJD1T620DGC9O917JQC0====' 118894424
+b''
+Error Leading padding not allowed
+b'\x80\x01\xf0|\x1f'
+b'VxPBZrEyad1j/DXHl/8=' b'K4J4CZVRGJU52Y74GXDZP7Y=' b'VxPBZrEyad1j_DXHl_8=' b'AS9S2PLH69KTQOVS6N3PFVO=' 3458232418
+b''
+b''
+b'\x87\xf3\x00\x00\x10'
+b'Ra3bbYgxwrD4eCEUK0RWVW2J' b'IWW5W3MIGHBLB6DYEEKCWRCWKVWYS===' b'Ra3bbYgxwrD4eCEUK0RWVW2J' b'8MMTMRC8671B1U3O44A2MH2MALMOI===' 2834345720
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'NaQU0CXCS0CuOsEncimIupc6' b'GWSBJUBFYJFUBLR2YETXEKMIXKLTU===' b'NaQU0CXCS0CuOsEncimIupc6' b'6MI19K15O95K1BHQO4JN4AC8NABJK===' 1684348619
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+b'\x002\x00\x00\x1f'
+b'UjvmVXtRNN7BloH0oQ==' b'KI56MVL3KE2N5QMWQH2KC===' b'UjvmVXtRNN7BloH0oQ==' b'A8TUCLBRA4QDTGCMG7QA2===' 1903073655
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Non-base32 digit found
+b'5sigzCAgouk5gA==' b'43EKBTBAECROSOMA' b'5sigzCAgouk5gA==' b'SR4A1J1042HEIEC0' 530167914
+b''
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'uCmPLeUurQ==' b'XAUY6LPFF2WQ====' b'uCmPLeUurQ==' b'N0KOUBF55QMG====' 3287424725
+Error Incorrect padding
+Error Leading padding not allowed
+b'\x80!\xf8\x02\x00'
+b'L31wCnzNJYkkJgsFlLf88E4=' b'F56XACT4ZUSYSJBGBMCZJN746BHA====' b'L31wCnzNJYkkJgsFlLf88E4=' b'5TUN02JSPKIOI9161C2P9DVSU170====' 268210528
+b''
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'nDaWQGlIEKFpWw==' b'TQ3JMQDJJAIKC2K3' b'nDaWQGlIEKFpWw==' b'JGR9CG39908A2QAR' 1334772742
+Error Incorrect padding
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'gODoBcqtV4T4DNUJH7VGQEY=' b'QDQOQBOKVVLYJ6AM2UER7NKGIBDA====' b'gODoBcqtV4T4DNUJH7VGQEY=' b'G3GEG1EALLBO9U0CQK4HVDA68130====' 1501472490
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+b'\x07\xc0\x0c\x80\x1f'
+b'4HN6oP31c9OsjA==' b'4BZXVIH56VZ5HLEM' b'4HN6oP31c9OsjA==' b'S1PNL87TULPT7B4C' 1583130942
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'vlTtKz/BWk+A' b'XZKO2KZ7YFNE7AA=' b'vlTtKz_BWk-A' b'NPAEQAPVO5D4V00=' 2922192135
+b'\xc0'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'Lg==' b'FY======' b'Lg==' b'5O======' 248832578
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'3ctUpuBA+Ww93NE8' b'3XFVJJXAID4WYPO42E6A====' b'3ctUpuBA-Ww93NE8' b'RN5L99N083SMOFESQ4U0====' 2215993977
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\x00?\x9f\x80'
+b'fIVpWJFLZoufgORWtvvXPmrEaA==' b'PSCWSWERJNTIXH4A4RLLN66XHZVMI2A=' b'fIVpWJFLZoufgORWtvvXPmrEaA==' b'FI2MIM4H9DJ8N7S0SHBBDUUN7PLC8Q0=' 1162666421
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'v58=' b'X6PQ====' b'v58=' b'NUFG====' 1110715997
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'/DnBw2gBjmXs0Q==' b'7Q44DQ3IAGHGL3GR' b'_DnBw2gBjmXs0Q==' b'VGSS3GR80676BR6H' 3117646513
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'z6wi/H6UCtBPy4pbJQ==' b'Z6WCF7D6SQFNAT6LRJNSK===' b'z6wi_H6UCtBPy4pbJQ==' b'PUM25V3UIG5D0JUBH9DIA===' 1014762927
+b'\x03\xff'
+Error Excess data after padding
+b'\x86A\x9f\x82\x1f'
+b'2CO1' b'3AR3K===' b'2CO1' b'R0HRA===' 2038009336
+b''
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'jZtqanmqiSMmvO8Z' b'RWNWU2TZVKESGJV454MQ====' b'jZtqanmqiSMmvO8Z' b'HMDMKQJPLA4I69LSTSCG====' 1804199896
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'zFj3hKhxhH0PzqLd' b'ZRMPPBFIOGCH2D6OULOQ====' b'zFj3hKhxhH0PzqLd' b'PHCFF158E627Q3UEKBEG====' 905586484
+Error Incorrect padding
+Error Incorrect padding
+Error Non-base32 digit found
+b'hutTRkbhuJ7NeztpnCI2dMuk/A==' b'Q3VVGRSG4G4J5TL3HNUZYIRWOTF2J7A=' b'hutTRkbhuJ7NeztpnCI2dMuk_A==' b'GRLL6HI6S6S9TJBR7DKPO8HMEJ5Q9V0=' 1131453825
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Non-base32 digit found
+b'4q+MPFgwccx3/ebBVnZ4kQ==' b'4KXYYPCYGBY4Y57543AVM5TYSE======' b'4q-MPFgwccx3_ebBVnZ4kQ==' b'SANOOF2O61OSOTVTSR0LCTJOI4======' 2498608678
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\xcf\xc0\x00\x00\x00'
+b'o8STZMxRTQ8HxkodwoJC' b'UPCJGZGMKFGQ6B6GJIO4FASC' b'o8STZMxRTQ8HxkodwoJC' b'KF296P6CA56GU1U698ES50I2' 3817584940
+b''
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'jA==' b'RQ======' b'jA==' b'HG======' 906764422
+b''
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'5ceoiYV8' b'4XD2RCMFPQ======' b'5ceoiYV8' b'SN3QH2C5FG======' 3573702565
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'tA==' b'WQ======' b'tA==' b'MG======' 504272920
+Error Incorrect padding
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'aA==' b'NA======' b'aA==' b'D0======' 2439710439
+b'\x00\x04'
+Error Only base64 data is allowed
+b'\xfc\x01\x00\x03\xe0'
+b'QcrkDIougKYrmhHEHYU=' b'IHFOIDEKF2AKMK42CHCB3BI=' b'QcrkDIougKYrmhHEHYU=' b'875E834A5Q0ACASQ2721R18=' 1292397420
+Error Incorrect padding
+Error Discontinuous padding not allowed
+b'\x802\x0f\xfc\x10'
+b'yPY1QuUPlVBmvQ==' b'ZD3DKQXFB6KVAZV5' b'yPY1QuUPlVBmvQ==' b'P3R3AGN51UAL0PLT' 3611002028
+b'\xfd\x0f\xe0'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'o7SLpgQ+TKKm' b'UO2IXJQEHZGKFJQ=' b'o7SLpgQ-TKKm' b'KEQ8N9G47P6A59G=' 330873697
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'+w==' b'7M======' b'-w==' b'VC======' 4167943193
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\xcf\xe1\xff\x80\x00'
+b'cUQ5XtIZMog=' b'OFCDSXWSDEZIQ===' b'cUQ5XtIZMog=' b'E523INMI34P8G===' 2155056716
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Non-base32 digit found
+b'WN0LvPmR' b'LDOQXPHZSE======' b'WN0LvPmR' b'B3EGNF7PI4======' 2034887042
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'g9A=' b'QPIA====' b'g9A=' b'GF80====' 3617852323
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+b'\xfeA\x9f\xff\xff'
+b'FLTqA2GZAj2aoZDS0Q==' b'CS2OUA3BTEBD3GVBSDJNC===' b'FLTqA2GZAj2aoZDS0Q==' b'2IQEK0R1J413R6L1I39D2===' 2810915820
+b'\xfb\xe8'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'ErzXzZAJLi4CxInti772rMbp' b'CK6NPTMQBEXC4AWERHWYXPXWVTDOS===' b'ErzXzZAJLi4CxInti772rMbp' b'2AUDFJCG14N2S0M4H7MONFNMLJ3EI===' 803205068
+b''
+Error Leading padding not allowed
+b'\x802\x00\x02\x10'
+b'k9OEkw==' b'SPJYJEY=' b'k9OEkw==' b'IF9O94O=' 932677006
+b'\xfb\xfc'
+Error Discontinuous padding not allowed
+Error Non-base32 digit found
+b'DTSBT/UyzA==' b'BU2ICT7VGLGA====' b'DTSBT_UyzA==' b'1KQ82JVL6B60====' 3758899613
+Error Incorrect padding
+Error Incorrect padding
+b'\xcf\xc1\xf0\x7f0'
+b'NA==' b'GQ======' b'NA==' b'6G======' 4088798008
+b'C\xef\xa0'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'5Zb+' b'4WLP4===' b'5Zb-' b'SMBFS===' 762722782
+b'A\x08'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'k/xtrPg0BLGIHOGZM3WMin4=' b'SP6G3LHYGQCLDCA44GMTG5MMRJ7A====' b'k_xtrPg0BLGIHOGZM3WMin4=' b'IFU6RB7O6G2B320SS6CJ6TCCH9V0====' 36003980
+b'\x82\x0f\xb0'
+Error Excess padding not allowed
+Error Non-base32 digit found
+b'j/WciPtt/7w=' b'R72ZZCH3NX73Y===' b'j_WciPtt_7w=' b'HVQPP27RDNVRO===' 1926675210
+b'\xc3\xf8 '
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'ofz1qDxB' b'UH6PLKB4IE======' b'ofz1qDxB' b'K7UFBA1S84======' 4206705664
+Error Incorrect padding
+Error Incorrect padding
+Error Non-base32 digit found
+b'c2ad' b'ONTJ2===' b'c2ad' b'EDJ9Q===' 351218883
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'wgs+qLFHOoBJFbEnLzSZon+JGQ==' b'YIFT5KFRI45IASIVWETS6NEZUJ7YSGI=' b'wgs-qLFHOoBJFbEnLzSZon-JGQ==' b'O85JTA5H8ST80I8LM4JIUD4PK9VOI68=' 184029148
+b'\x01\x08'
+Error Excess data after padding
+Error Non-base32 digit found
+b'' b'' b'' b'' 0
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'yZpwmkQbOFl7bt6MCg==' b'ZGNHBGSEDM4FS63O32GAU===' b'yZpwmkQbOFl7bt6MCg==' b'P6D716I43CS5IURERQ60K===' 2364039817
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'uQ+d5ENPJkhu96u6lVFPw+E=' b'XEHZ3ZCDJ4TEQ3XXVO5JKUKPYPQQ====' b'uQ-d5ENPJkhu96u6lVFPw-E=' b'N47PRP239SJ4GRNNLET9AKAFOFGG====' 1567226850
+b'B\x0f\xbe'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'M+sP3diNvdHP7Bsy' b'GPVQ7XOYRW65DT7MDMZA====' b'M-sP3diNvdHP7Bsy' b'6FLGVNEOHMUT3JVC3CP0====' 3388606156
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'fXo2t1E7FKDYsYEc3tTA' b'PV5DNN2RHMKKBWFRQEON5VGA' b'fXo2t1E7FKDYsYEc3tTA' b'FLT3DDQH7CAA1M5HG4EDTL60' 3869632956
+Error Incorrect padding
+Error Discontinuous padding not allowed
+Error Non-base32 digit found
+b'+a4+C/U=' b'7GXD4C7V' b'-a4-C_U=' b'V6N3S2VL' 778353861
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'7PG9/GPd4Q==' b'5TY337DD3XQQ====' b'7PG9_GPd4Q==' b'TJORRV33RNGG====' 172990686
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'6sGTT04=' b'5LAZGT2O' b'6sGTT04=' b'TB0P6JQE' 1936169204
+b'C\xe0'
+Error Excess data after padding
+Error Non-base32 digit found
+b'r3omUlk=' b'V55CMUSZ' b'r3omUlk=' b'LTT2CKIP' 2519552886
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'J37L7jwYxi0w9Rd6Bgqf7o4=' b'E57MX3R4DDDC2MHVC55AMCU752HA====' b'J37L7jwYxi0w9Rd6Bgqf7o4=' b'4TVCNRHS3332QC7L2TT0C2KVTQ70====' 2413465375
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'Zv2OuE2Ej1kquKxJ' b'M36Y5OCNQSHVSKVYVREQ====' b'Zv2OuE2Ej1kquKxJ' b'CRUOTE2DGI7LIALOLH4G====' 3905521298
+b'\xfb\xef'
+b'\xfb\xef'
+b'\x87\xf2\x00\x02\x00'
+b'JGXbekfr' b'ERS5W6SH5M======' b'JGXbekfr' b'4HITMUI7TC======' 1560162194
+b'\xc1\x04 '
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'QiV7w0eSZ8u2W3OYSbL7lS2Z' b'IISXXQ2HSJT4XNS3OOMETMX3SUWZS===' b'QiV7w0eSZ8u2W3OYSbL7lS2Z' b'88INNGQ7I9JSNDIREEC4JCNRIKMPI===' 1358243416
+Error Incorrect padding
+Error Leading padding not allowed
+b'\xff\xc1\xf8f\x1f'
+b'Gg==' b'DI======' b'Gg==' b'38======' 794826487
+b'\x82\x04\x10'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'PmzERIIBPWfB9naJ' b'HZWMIRECAE6WPQPWO2EQ====' b'PmzERIIBPWfB9naJ' b'7PMC8H4204UMFGFMEQ4G====' 2551156370
+b''
+b''
+Error Non-base32 digit found
+b'18yL/DJCXwg=' b'27GIX7BSIJPQQ===' b'18yL_DJCXwg=' b'QV68NV1I89FGG===' 2167450873
+b'\x03\x0f\xf0'
+Error Discontinuous padding not allowed
+Error Non-base32 digit found
+b'YcW4ZHc=' b'MHC3QZDX' b'YcW4ZHc=' b'C72RGP3N' 660492864
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\xc8>\x00C '
+b'IcovzJrJibTwGfQI2puiTI4h' b'EHFC7TE2ZGE3J4AZ6QENVG5CJSHCC===' b'IcovzJrJibTwGfQI2puiTI4h' b'4752VJ4QP64R9S0PUG4DL6T29I722===' 3709101072
+b'\xfc\x04\x00'
+Error Only base64 data is allowed
+b'\xff\xc0\x08B\x1f'
+b'vQ==' b'XU======' b'vQ==' b'NK======' 1741824188
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\x00!\x00\x03\xe0'
+b'N86i17iuhbwTIH6Hy5EqJleI' b'G7HKFV5YV2C3YEZAP2D4XEJKEZLYQ===' b'N86i17iuhbwTIH6Hy5EqJleI' b'6V7A5LTOLQ2RO4P0FQ3SN49A4PBOG===' 1394886332
+b'B\x0f\xbe'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'mmgmoa2XRBLiuhMOodVTFA==' b'TJUCNINNS5CBFYV2CMHKDVKTCQ======' b'mmgmoa2XRBLiuhMOodVTFA==' b'J9K2D8DDIT215OLQ2C7A3LAJ2G======' 1560812677
+b'\x83\x0c\x10'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'uA==' b'XA======' b'uA==' b'N0======' 397988915
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+b'\xc8\x01\x0f\x80\x00'
+b'WBE=' b'LAIQ====' b'WBE=' b'B08G====' 1493951825
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Discontinuous padding not allowed
+Error Non-base32 digit found
+b'mNryugv5CjXdr60l12P99ObxVA==' b'TDNPFOQL7EFDLXNPVUS5OY756TTPCVA=' b'mNryugv5CjXdr60l12P99ObxVA==' b'J3DF5EGBV453BNDFLKITEOVTUJJF2L0=' 596434115
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+b'\xcf\xff\x08@\x1f'
+b'6g==' b'5I======' b'6g==' b'T8======' 2464015595
+b'\xff\x0c'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'BIIbnMEHpq2eGWo=' b'ASBBXHGBA6TK3HQZNI======' b'BIIbnMEHpq2eGWo=' b'0I11N7610UJAR7GPD8======' 2583158157
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Non-base32 digit found
+b'rncNXbualsHX7CVl0HYVe3J8yg==' b'VZ3Q2XN3TKLMDV7MEVS5A5QVPNZHZSQ=' b'rncNXbualsHX7CVl0HYVe3J8yg==' b'LPRGQNDRJABC3LVC4LIT0TGLFDP7PIG=' 2344614456
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'D73frw==' b'B6657LY=' b'D73frw==' b'1UUTVBO=' 4100507040
+Error Incorrect padding
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'cIff' b'OCD56===' b'cIff' b'E23TU===' 3374215307
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\xff\xc0\x08\x00\x00'
+b'' b'' b'' b'' 0
+b''
+b''
+Error Non-base32 digit found
+b'raoJBGzwZoiXgHdda8geeuc=' b'VWVASBDM6BTIRF4AO5OWXSA6PLTQ====' b'raoJBGzwZoiXgHdda8geeuc=' b'LML0I13CU1J8H5S0ETEMNI0UFBJG====' 3333107866
+b''
+b''
+b'\x842\x00|\x1f'
+b'Xm8=' b'LZXQ====' b'Xm8=' b'BPNG====' 3102482156
+Error Incorrect padding
+Error Incorrect padding
+Error Non-base32 digit found
+b'kg==' b'SI======' b'kg==' b'I8======' 3422756325
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'LHCS' b'FRYJE===' b'LHCS' b'5HO94===' 4280872200
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'w8Ut2n36r1s6eiXfjZurvdHpug==' b'YPCS3WT57KXVWOT2EXPY3G5LXXI6TOQ=' b'w8Ut2n36r1s6eiXfjZurvdHpug==' b'OF2IRMJTVANLMEJQ4NFOR6TBNN8UJEG=' 1486640242
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\x80 \x08|\x1f'
+b'VepNRQ==' b'KXVE2RI=' b'VepNRQ==' b'ANL4QH8=' 981725613
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'J9tOtOY3T6Ej' b'E7NU5NHGG5H2CIY=' b'J9tOtOY3T6Ej' b'4VDKTD766T7Q28O=' 1783892617
+b''
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'tb+vPV7AEIprH36bp859uA==' b'WW726PK6YAIIU2Y7P2N2PTT5XA======' b'tb-vPV7AEIprH36bp859uA==' b'MMVQUFAUO088KQOVFQDQFJJTN0======' 2315264236
+b''
+b''
+Error Non-base32 digit found
+b'vIhIU3Qmnw==' b'XSEEQU3UE2PQ====' b'vIhIU3Qmnw==' b'NI44GKRK4QFG====' 3388412582
+b''
+Error Only base64 data is allowed
+b'\xc8?\x00d\x10'
+b'dUhEagpT' b'OVEEI2QKKM======' b'dUhEagpT' b'EL448QGAAC======' 3675604737
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'r1QJb6H1Ehq7/7JF+SKjn6It9g==' b'V5KAS35B6UJBVO77WJC7SIVDT6RC35Q=' b'r1QJb6H1Ehq7_7JF-SKjn6It9g==' b'LTA0IRT1UK91LEVVM92VI8L3JUH2RTG=' 2445743354
+Error Incorrect padding
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'nPnUBpZTlBg=' b'TT45IBUWKOKBQ===' b'nPnUBpZTlBg=' b'JJST81KMAEA1G===' 445928349
+b''
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'kINYpUm0MMu2YsrmTPZ8' b'SCBVRJKJWQYMXNTCZLTEZ5T4' b'kINYpUm0MMu2YsrmTPZ8' b'I21LH9A9MGOCNDJ2PBJ4PTJS' 2262836089
+b''
+b''
+Error Non-base32 digit found
+b'8fenV/7LBsXmVL8avLTgeQ==' b'6H32OV76ZMDMLZSUX4NLZNHAPE======' b'8fenV_7LBsXmVL8avLTgeQ==' b'U7RQELVUPC3CBPIKNSDBPD70F4======' 745955282
+Error Incorrect padding
+Error Discontinuous padding not allowed
+b'\x04?\x00\x7f9'
+b'' b'' b'' b'' 0
+b'\xc0\x080'
+Error Only base64 data is allowed
+b'\xc8!\x00\x02\x00'
+b'nXfa7+o=' b'TV35V37K' b'nXfa7-o=' b'JLRTLRVA' 8116282
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'wlvh5uK6aRsrNjHGRg==' b'YJN6DZXCXJURWKZWGHDEM===' b'wlvh5uK6aRsrNjHGRg==' b'O9DU3PN2N9KHMAPM6734C===' 2203026152
+Error Incorrect padding
+Error Leading padding not allowed
+b'\xf8?\x9c\xe6\x10'
+b'i1wOHyE=' b'RNOA4HZB' b'i1wOHyE=' b'HDE0S7P1' 174257486
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Discontinuous padding not allowed
+Error Non-base32 digit found
+b'zdr0TKM=' b'ZXNPITFD' b'zdr0TKM=' b'PNDF8J53' 1066445789
+Error Incorrect padding
+Error Incorrect padding
+Error Non-base32 digit found
+b'2Rro' b'3ENOQ===' b'2Rro' b'R4DEG===' 1675970364
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'm8aglFkz+lzk' b'TPDKBFCZGP5FZZA=' b'm8aglFkz-lzk' b'JF3A152P6FT5PP0=' 234567948
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'o+yl+MlvVXtmfQ==' b'UPWKL6GJN5KXWZT5' b'o-yl-MlvVXtmfQ==' b'KFMABU69DTANMPJT' 1547313260
+b''
+b''
+b'\x87\xc1\x0c\x82\x10'
+b'0WuTcqDLxFkEx7M=' b'2FVZG4VAZPCFSBGHWM======' b'0WuTcqDLxFkEx7M=' b'Q5LP6SL0PF25I167MC======' 3606227279
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\x06A\x00d\x00'
+b'W65JwN+mjWpjUVRSSz3iQtw=' b'LOXETQG7U2GWUY2RKRJEWPPCILOA====' b'W65JwN-mjWpjUVRSSz3iQtw=' b'BEN4JG6VKQ6MKOQHAH94MFF28BE0====' 3758809972
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'c3j++hE=' b'ON4P56QR' b'c3j--hE=' b'EDSFTUGH' 3982660206
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Non-base32 digit found
+b'siHE8w/sZHs=' b'WIQ4J4YP5RSHW===' b'siHE8w_sZHs=' b'M8GS9SOFTHI7M===' 587953457
+Error Incorrect padding
+Error Incorrect padding
+b'\x87\xc0\x00\x030'
+b'5PeP' b'4T3Y6===' b'5PeP' b'SJROU===' 2001750181
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'IUp5egp7' b'EFFHS6QKPM======' b'IUp5egp7' b'4557IUGAFC======' 488142198
+Error Incorrect padding
+Error Leading padding not allowed
+b'\x07\xc0\x0c\xc3 '
+b'v9SvGOhCug==' b'X7KK6GHIIK5A====' b'v9SvGOhCug==' b'NVAAU6788AT0====' 3945676596
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\x04\x00\x08\x03'
+b'' b'' b'' b'' 0
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'0XvC9KLgOyJrvTUxtTZkOCwB3Q==' b'2F54F5FC4A5SE255GUY3KNTEHAWADXI=' b'0XvC9KLgOyJrvTUxtTZkOCwB3Q==' b'Q5TS5T52S0TI4QTT6KORADJ470M03N8=' 3771983637
+Error Incorrect padding
+Error Incorrect padding
+b'\xf8?\x9f\xc3'
+b'Dg==' b'BY======' b'Dg==' b'1O======' 901431946
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+b'\x843\x9f\x82\x1f'
+b'4OmXXaQ=' b'4DUZOXNE' b'4OmXXaQ=' b'S3KPEND4' 1668535533
+b''
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'uISe' b'XCCJ4===' b'uISe' b'N229S===' 2085918134
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'' b'' b'' b'' 0
+b'\xc3\xe4'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'pOUu' b'UTSS4===' b'pOUu' b'KJIIS===' 3740214984
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Leading padding not allowed
+b'\xf8\x00\x0f\xfe\x00'
+b'THRvLbQ=' b'JR2G6LNU' b'THRvLbQ=' b'9HQ6UBDK' 282187001
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Leading padding not allowed
+b'\x80\x01\x9f\xc39'
+b'Il5tEdvUtbVLW3N1Hg==' b'EJPG2EO32S23KS23ON2R4===' b'Il5tEdvUtbVLW3N1Hg==' b'49F6Q4ERQIQRAIQREDQHS===' 3147874854
+b'C\xfc0'
+Error Discontinuous padding not allowed
+Error Non-base32 digit found
+b'APGfhpVqQ8IRw+oMQ3b8MpffZg==' b'ADYZ7BUVNJB4EEOD5IGEG5X4GKL56ZQ=' b'APGfhpVqQ8IRw-oMQ3b8MpffZg==' b'03OPV1KLD91S44E3T8646TNS6ABTUPG=' 3425622053
+Error Incorrect padding
+Error Excess padding not allowed
+Error Non-base32 digit found
+b'1wzMSNlBH5XG3DBn' b'24GMYSGZIEPZLRW4GBTQ====' b'1wzMSNlBH5XG3DBn' b'QS6COI6P84FPBHMS61JG====' 2505012137
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'veiH' b'XXUIO===' b'veiH' b'NNK8E===' 3619478326
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Non-base32 digit found
+b'yPt3Dg==' b'ZD5XODQ=' b'yPt3Dg==' b'P3TNE3G=' 2901034994
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\x06A\x0f\x82\x00'
+b'JRc=' b'EULQ====' b'JRc=' b'4KBG====' 720979935
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'b5+cpZoC9g==' b'N6PZZJM2AL3A====' b'b5-cpZoC9g==' b'DUFPP9CQ0BR0====' 4102909007
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\x00!\x90\x00\x1f'
+b'JaHFbFET5G7NOZ9wlOSsKiMkdg==' b'EWQ4K3CRCPSG5TJZT5YJJZFMFIRSI5Q=' b'JaHFbFET5G7NOZ9wlOSsKiMkdg==' b'4MGSAR2H2FI6TJ9PJTO99P5C58HI8TG=' 145024368
+b''
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'OGIHfJ1tlp2HsoiTGA==' b'HBRAO7E5NWLJ3B5SRCJRQ===' b'OGIHfJ1tlp2HsoiTGA==' b'71H0EV4TDMB9R1TIH29HG===' 476466558
+b''
+b''
+Error Non-base32 digit found
+b'On44Yg9jRQ3h' b'HJ7DQYQPMNCQ3YI=' b'On44Yg9jRQ3h' b'79V3GOGFCD2GRO8=' 2236462224
+b''
+b''
+b'\xf82\x0f\x80\x00'
+b'CEY=' b'BBDA====' b'CEY=' b'1130====' 381647954
+Error Incorrect padding
+Error Only base64 data is allowed
+b'\x06A\xf8B\x1f'
+b'zu6OLVz1yURqDRqi' b'Z3XI4LK46XEUI2QNDKRA====' b'zu6OLVz1yURqDRqi' b'PRN8SBASUN4K8QGD3AH0====' 1201465263
+Error Incorrect padding
+Error Incorrect padding
+Error Non-base32 digit found
+b'Qw==' b'IM======' b'Qw==' b'8C======' 1037565863
+Error Incorrect padding
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'YVN1LWv1VBo=' b'MFJXKLLL6VKBU===' b'YVN1LWv1VBo=' b'C59NABBBULA1K===' 1971149746
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'ciBBrfP8vN1/4oXO' b'OIQEDLPT7S6N277CQXHA====' b'ciBBrfP8vN1_4oXO' b'E8G43BFJVIUDQVV2GN70====' 1022247849
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'/B/rOHfosy6rEo2rQg==' b'7QP6WODX5CZS5KYSRWVUE===' b'_B_rOHfosy6rEo2rQg==' b'VGFUME3NT2PITAOIHMLK4===' 2802544421
+b'\x83\xec'
+Error Only base64 data is allowed
+b'\xfc\x01\x08\x03\xe0'
+b'XHCWKVfpvszn8Q==' b'LRYJMKKX5G7MZZ7R' b'XHCWKVfpvszn8Q==' b'BHO9CAANT6VCPPVH' 2300141713
+b''
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'iQ==' b'RE======' b'iQ==' b'H4======' 1181144073
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'HQvhZclOW3YpyhQ=' b'DUF6CZOJJZNXMKOKCQ======' b'HQvhZclOW3YpyhQ=' b'3K5U2PE99PDNCAEA2G======' 844160680
+Error Incorrect padding
+Error Incorrect padding
+b'\xcf\xff\xf0\x03 '
+b'4GAUwdLM2os=' b'4BQBJQOSZTNIW===' b'4GAUwdLM2os=' b'S1G19GEIPJD8M===' 874733056
+b'\xfc\x04'
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'iNP2krE=' b'RDJ7NEVR' b'iNP2krE=' b'H39VD4LH' 1024294617
+Error Incorrect padding
+Error Leading padding not allowed
+Error Non-base32 digit found
+b'hsc=' b'Q3DQ====' b'hsc=' b'GR3G====' 687897121
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+b'\x86@\x0c\x80\x00'
+b'xB1Y' b'YQOVQ===' b'xB1Y' b'OGELG===' 4080751188
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Non-base32 digit found
+b'8Q==' b'6E======' b'8Q==' b'U4======' 414723335
+Error Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'4bLa3N+IXw==' b'4GZNVXG7RBPQ====' b'4bLa3N-IXw==' b'S6PDLN6VH1FG====' 1311083857
+Error Incorrect padding
+Error Incorrect padding
+Error Non-base32 digit found
+b'Omj0dw==' b'HJUPI5Y=' b'Omj0dw==' b'79KF8TO=' 1185389927
+Error Incorrect padding
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'ESYMvH9Pbcrji9o=' b'CETAZPD7J5W4VY4L3I======' b'ESYMvH9Pbcrji9o=' b'24J0PF3V9TMSLOSBR8======' 2826459354
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Discontinuous padding not allowed
+Error Non-base32 digit found
+b'Y+vNiofENco=' b'MPV43CUHYQ24U===' b'Y-vNiofENco=' b'CFLSR2K7OGQSK===' 1399420547
+Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+Error Only base64 data is allowed
+Error Non-base32 digit found
+b'' b'' b'' b'' 0
+b'\xfc\x0f'
+Error Leading padding not allowed
+Error Non-base32 digit found

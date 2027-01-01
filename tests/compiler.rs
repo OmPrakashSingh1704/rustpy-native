@@ -84,12 +84,15 @@ programs!(
     arithmetic,
     assignment,
     async_await,
+    base64_module,
     big_containers,
     big_everywhere,
     big_int_errors,
     big_ints,
     big_library,
     big_powers,
+    binascii_module,
+    bisect_module,
     bits,
     bound_methods,
     builtin_values,
@@ -117,9 +120,17 @@ programs!(
     complex_math,
     complex_numbers,
     comprehensions,
+    contextlib_module,
     control_flow,
     conversions,
+    copy_collections,
+    copy_containers,
+    copy_large,
+    copy_objects,
     counters,
+    csv_dicts,
+    csv_reading,
+    csv_writing,
     custom_exceptions,
     dataclasses_basic,
     dataclasses_frozen,
@@ -129,6 +140,7 @@ programs!(
     dates_use,
     decorators,
     default_dicts,
+    definitions_in_blocks,
     deques,
     deques_mixed,
     dict_ends,
@@ -149,10 +161,13 @@ programs!(
     failure_points,
     fast_library,
     fast_paths,
+    features_together,
     file_encodings,
     file_objects,
     files,
     filled_containers,
+    float_methods,
+    fractions_module,
     frozensets,
     fstrings,
     function_attributes,
@@ -165,7 +180,10 @@ programs!(
     generator_exceptions,
     generator_modules,
     generators,
+    hashlib_module,
+    heapq_module,
     higher_order,
+    import_choices,
     import_replaces,
     in_iterator_order,
     in_iterators,
@@ -185,6 +203,7 @@ programs!(
     json_loads,
     json_totals,
     lazy_arguments,
+    library_together,
     linked,
     lists,
     local_classes,
@@ -193,6 +212,11 @@ programs!(
     many_attributes,
     math_floats,
     math_module,
+    match_classes,
+    match_effects,
+    match_lengths,
+    match_scopes,
+    match_statement,
     members,
     methods,
     missing_keys,
@@ -202,10 +226,12 @@ programs!(
     mixed_aliases,
     mixed_classes,
     mixed_equality,
+    mixed_equality_kinds,
     mixed_flow,
     mixed_generators,
     mixed_lists,
     mixed_narrowing,
+    mixed_none_objects,
     mixed_objects,
     mixed_operators,
     mixed_parser,
@@ -221,21 +247,26 @@ programs!(
     number_texts,
     object_keys,
     object_protocols,
+    operator_module,
     optional,
+    optional_functions,
     optional_generators,
     outside_attributes,
     ownership,
+    pathlib_module,
     primes,
     print_objects,
     print_str,
     print_unpacked,
     property_targets,
+    protocols,
     random_module,
     random_ranges,
     range_values,
     regex,
     regex_patterns,
     regex_templates,
+    repeated_definitions,
     set_arguments,
     set_objects,
     sets,
@@ -243,10 +274,13 @@ programs!(
     slice_objects,
     slice_targets,
     sort_kinds,
+    statistics_module,
+    string_module,
     strings,
     text,
     text_format,
     text_methods,
+    textwrap_module,
     together,
     together_errors,
     together_tuples,
@@ -258,6 +292,10 @@ programs!(
     tuples,
     tuples_long,
     tuples_of_text,
+    type_checking,
+    type_parameters,
+    type_variables,
+    typed_dicts,
     unpacked_arguments,
     unpacked_both,
     unpacked_builtins,
@@ -504,7 +542,7 @@ fn generator_errors() {
     for clash in ["def run(x): pass\nfrom asyncio import run\n", "run = 5\nimport asyncio as run\n", "from asyncio import run\nprint()\ndef run(x): pass\n",
         "from asyncio import run\nfrom math import sqrt as run\n", "try:\n  from asyncio import run\nexcept ImportError:\n  run = None\n",
         "def f(run):\n  from asyncio import run\nf(1)\n",
-        "def f():\n  from asyncio import run\n  from math import sqrt as run\nf()\n", "def f():\n  if 1:\n    class run: pass\n  from asyncio import run\nf()\n", "def f():\n  global run\n  from asyncio import run\nf()\n"] {
+        "def f():\n  from asyncio import run\n  from math import sqrt as run\nf()\n", "def f():\n  global run\n  from asyncio import run\nf()\n"] {
         assert!(error(clash).contains("'run' is imported from 'asyncio' and also something else in this scope"), "{clash}");
     }
 }
@@ -550,7 +588,6 @@ fn class_errors() {
     assert_eq!(error_in("print(1 is 1)"), "4:7 use == to compare int with int");
     assert_eq!(error("class A(B): pass\n"), "1:1 the base class 'B' is not defined before this class");
     assert_eq!(error("a = A()\nclass A: pass\n"), "1:5 'A' is used before it is defined");
-    assert_eq!(error("class A: pass\nA = 5\n"), "1:1 the name 'A' is used for a class and for something else");
     assert_eq!(error("class A:\n  def __new__(cls): return 1\n"), "2:3 the special method '__new__' is not supported yet");
     assert_eq!(error("class A:\n  def __str__(self): return 5\nA()\n"), "2:3 'A.__str__' must return str, not int");
     assert_eq!(error("class A:\n  def __eq__(self, o): return True\nd = {A(): 1}\n"),
@@ -602,8 +639,8 @@ fn attribute_builtin_errors() {
 fn local_class_errors() {
     assert_eq!(error("def f():\n  n = 0\n  class A:\n    def g(self): return n\n  n = 1\n  return A().g()\nf()\n"),
         "4:5 a method cannot use the variable 'n' of a function around its class, because it can change after the class is defined; keep it in an object or a list");
-    assert_eq!(error("def f(x):\n  if x:\n    class A: pass\n  else:\n    class A: pass\nf(1)\n"),
-        "3:5 'A' is the name of a class and of something else in this function, which is not supported");
+    assert_eq!(error("def f():\n  global A\n  class A: pass\nf()\n"),
+        "3:3 'A' is the name of a class and of something else in this function, which is not supported");
     assert_eq!(error("def f(x):\n  class A:\n    @staticmethod\n    def g(): return x\n  return A.g()\nf(1)\n"),
         "3:5 only methods that get an object can use the variable 'x' of a function around their class");
 }
@@ -815,6 +852,7 @@ import_tests! {
     imports: "imports";
     import_clashes: "import_clashes";
     import_classes: "import_classes";
+    typing_modules: "typing_modules";
 }
 
 /// Sources of a program in a new folder, with other files next to it.
@@ -825,6 +863,30 @@ fn folder(files: &[(&str, &str)]) -> (TempDir, Sources) {
     }
     let sources = Sources::new(&dir.0.join(files[0].0).to_string_lossy(), files[0].1);
     (dir, sources)
+}
+
+#[test]
+fn patterns_that_python_rejects() {
+    let case = |pattern: &str| error(&format!("match [1]:\n    case {pattern}: pass\n"));
+    assert_eq!(case("x | 2"), "2:10 name capture 'x' makes remaining patterns unreachable");
+    assert_eq!(case("_: pass\n    case 2"), "2:10 wildcard makes remaining patterns unreachable");
+    assert_eq!(case("[x] | {'a': y}"), "2:10 alternative patterns bind different names");
+    assert_eq!(case("[x, x]"), "2:14 multiple assignments to name 'x' in pattern");
+    assert_eq!(case("[*a, *b]"), "2:15 multiple starred expressions in sequence pattern");
+    assert_eq!(case("*a"), "2:10 a pattern with a star must be in a sequence");
+    assert_eq!(case("{1: a, True: b}"), "2:17 mapping pattern checks duplicate key");
+    assert_eq!(case("{x: 1}"), "2:11 mapping pattern keys may only match literals and attribute lookups");
+    assert_eq!(case("int(real=1, real=2)"), "2:22 attribute name repeated in class pattern: real");
+    assert_eq!(case("int(real=1, 2)"), "2:22 positional patterns follow keyword patterns");
+    assert_eq!(case("f'a'"), "2:10 patterns may only match literals and attribute lookups");
+    assert_eq!(case("1 + 2"), "2:14 imaginary number required in complex literal");
+    assert_eq!(case("1 as _"), "2:15 cannot use '_' as a target");
+    assert_eq!(error("match 3:\n    pass\n"), "2:5 expected 'case', found 'pass'");
+    assert_eq!(error("match 3\n"), "1:8 expected ':', found end of line");
+    let class = "class P:\n  __match_args__ = ('a',)\n  def __init__(self): self.a = 1\nmatch P():\n  case ";
+    assert_eq!(error(&format!("{class}P(1, 2): pass\n")), "5:10 TypeError: P() accepts 1 positional sub-pattern (2 given)");
+    assert_eq!(error(&format!("{class}P(1, a=2): pass\n")), "5:15 TypeError: P() got multiple sub-patterns for attribute 'a'");
+    assert_eq!(error("match 3:\n  case int(1, 2): pass\n"), "2:12 TypeError: int() accepts 1 positional sub-pattern (2 given)");
 }
 
 #[test]
@@ -883,33 +945,30 @@ fn import_errors() {
     assert_eq!(compile_files(&mut sources).err().unwrap().message, "'main' is the main file of this program, which cannot be imported");
 }
 
-/// An import replaces what had its name before. If only the running program shows
-/// what a name means, that is an error.
+/// An import or definition replaces what had its name before. If only the running program
+/// shows what that is, and it cannot be the value of a variable, that is an error.
 #[test]
 fn import_clash_errors() {
     let own = "def sqrt(x): return 'own'\n";
     for (source, name) in [
-        // A function that runs before the import and after it
-        ("def f(): return sqrt(4)\nprint(f())\nfrom math import sqrt\nprint(f())\n", "sqrt"),
-        ("import sys\nif len(sys.argv) > 5:\n  from math import sqrt\nprint(sqrt(4))\n", "sqrt"),
-        ("for i in range(2):\n  print(sqrt(4))\n  from math import sqrt\n", "sqrt"),
-        ("n = 0\nwhile n < 2 and sqrt(4):\n  n += 1\n  from math import sqrt\n", "sqrt"),
-        ("try:\n  print(1 // 0)\n  from math import sqrt\nexcept ZeroDivisionError: pass\nprint(sqrt(4))\n", "sqrt"),
-        ("g = (sqrt(x) for x in [4])\nprint(list(g))\nfrom math import sqrt\n", "sqrt"),
-        ("class A:\n  def f(self): return sqrt(4)\nprint(A().f())\nfrom math import sqrt\n", "sqrt"),
+        // A module is no value
+        ("import sys\nif len(sys.argv) > 5:\n  import math as sqrt\nprint(sqrt(4))\n", "sqrt"),
+        ("def f(x):\n  if x:\n    class run: pass\n  else:\n    from asyncio import run\n  run()\nf(1)\n", "run"),
+        // A base class must be known
+        ("import sys\nif len(sys.argv) > 5:\n  class A: pass\nelse:\n  class A: pass\nclass B(A): pass\n", "A"),
         // A builtin up to the import
         ("def f(): return pow(2, 3)\nprint(f())\nfrom math import pow\n", "pow"),
         ("import math\ndef f():\n  global math\n  math = 3\nprint(math.pi)\n", "math"),
         ("def f():\n  import math\n  def g(): return math.pi\n  print(g())\n  math = 3\nf()\n", "math"),
     ] {
         let message = error(&format!("{own}{source}"));
-        assert!(message.contains(&format!("'{name}' is imported and also something else in its scope")), "{source}: {message}");
+        assert!(message.contains(&format!("'{name}' can be one of several things here")), "{source}: {message}");
     }
-    assert_eq!(error("def f():\n  print(sqrt(4))\n  from math import sqrt\nf()\n"), "2:9 'sqrt' is used before it is imported");
+    assert_eq!(error("def f():\n  print(sqrt(4))\n  from math import sqrt\nf()\n"), "2:9 'sqrt' is used before it is imported or defined");
     assert_eq!(error("print(math.pi)\nimport math\n"), "1:7 name 'math' is not defined");
-    let other = "import sys\ndef sqrt(x): return 1\nif len(sys.argv) > 5:\n  from math import sqrt\n";
+    let other = "import sys\ndef sqrt(x): return 1\nif len(sys.argv) > 5:\n  import math as sqrt\n";
     let (_dir, mut sources) = folder(&[("main.py", "import other\nprint(other.sqrt(4))\n"), ("other.py", other)]);
-    assert!(compile_files(&mut sources).err().unwrap().message.contains("'sqrt' is imported and also something else"));
+    assert!(compile_files(&mut sources).err().unwrap().message.contains("'sqrt' can be one of several things here"));
 }
 
 #[test]
@@ -1074,4 +1133,24 @@ fn mixed_containers() {
 fn methods_as_values_with_mixed_arguments() {
     let source = "d = {'b': 1, 5: 2}\nprint(max(d, key=d.get), sorted(d, key=d.get))\nget = {'b': 1}.get\nprint([get(k) for k in ['b', 5, None]])\n";
     assert_eq!(run(source, true).0, "5 ['b', 5]\n[1, None, None]\n");
+}
+
+/// Types have no value when the program runs.
+#[test]
+fn typing_errors() {
+    let value = |name: &str| format!("'{name}' is a type that only exists in annotations here, so it cannot be used as a value");
+    assert_eq!(error("from typing import TypeVar\nT = TypeVar('T')\nprint(T)\n"), format!("3:7 {}", value("T")));
+    assert_eq!(error("Pair = tuple[int, int]\nprint(Pair)\n"), format!("2:7 {}", value("Pair")));
+    assert_eq!(error("type Pair = int\nprint(Pair)\n"), format!("2:7 {}", value("Pair")));
+    assert_eq!(error("from typing import Callable\nH = Callable[..., int]\nH(3)\n"), "3:1 'H' is a type that cannot be called");
+    assert_eq!(error("from typing import List\nList[int]()\n"), "2:5 TypeError: Type List cannot be instantiated; use list() instead");
+    assert_eq!(error("x = ...\n"), "1:5 '...' only works as a statement of its own, and in types");
+    assert_eq!(error("class A[T, T]: pass\n"), "1:12 duplicate type parameter 'T'");
+    assert_eq!(error("class A(kind=3): pass\n"), "1:9 the option 'kind' of a class is not supported yet");
+    assert_eq!(error("from typing import TypedDict\nclass A(TypedDict):\n  x = 3\n"), "3:3 a TypedDict can only contain annotations, as in 'name: str'");
+    let protocol = "from typing import Protocol, runtime_checkable\n";
+    let message = "TypeError: Instance and class checks can only be used with @runtime_checkable protocols";
+    assert_eq!(error(&format!("{protocol}class P(Protocol):\n  def f(self): ...\nisinstance(3, P)\n")), format!("4:15 {message}"));
+    let message = "isinstance() cannot tell whether list[int] has the members of the protocol 'P'";
+    assert_eq!(error(&format!("{protocol}@runtime_checkable\nclass P(Protocol):\n  def count(self, x): ...\nisinstance([1], P)\n")), format!("5:17 {message}"));
 }

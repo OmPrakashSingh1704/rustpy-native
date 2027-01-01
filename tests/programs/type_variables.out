@@ -1,0 +1,12 @@
+3 3 4 aa
+2 [1]
+9 True a
+[] [] [1, 2] [] {}
+deque([1, 2]) {'a': 1}
+6 [6] 4
+6 [1, 2] [7, 8]
+{5: 'me'}
+1 is short b is short True True False True
+30 Point(x=1, y=None) 3
+{'a': 1, 'bc': 2}
+5
