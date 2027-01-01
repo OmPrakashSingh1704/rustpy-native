@@ -54,8 +54,6 @@ pub enum StmtKind {
     ImportFrom { level: usize, module: String, names: Vec<ImportedName> },
     Global(Vec<String>),
     Nonlocal(Vec<String>),
-    /// What `modules` leaves of `import asyncio`, whose functions are builtins.
-    ImportAsyncio,
     Break,
     Continue,
     Pass,
@@ -448,7 +446,7 @@ impl Stmt {
             | StmtKind::While { condition: e, body, else_body }
             | StmtKind::For { iterable: e, body, else_body, .. } => (vec![e], vec![body, else_body]),
             StmtKind::FunctionDef(_) | StmtKind::ClassDef(_) | StmtKind::Return(None) | StmtKind::Global(_)
-            | StmtKind::Nonlocal(_) | StmtKind::ImportAsyncio | StmtKind::Import(_) | StmtKind::ImportFrom { .. }
+            | StmtKind::Nonlocal(_) | StmtKind::Import(_) | StmtKind::ImportFrom { .. }
             | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } => (vec![], vec![]),
         }
     }
