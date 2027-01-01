@@ -50,7 +50,7 @@ messages that stop a program are tested in `tests/compiler.rs` itself.
   is never freed.
 - **No cost for programs that do not use a feature.** `python benchmarks/run.py` compares with
   CPython.
-- **Faster than CPython and RustPython.** `python tests/speed.py` measures every kind of feature
+- **Faster than CPython and RustPython.** `python tests/performance.py` measures every kind of feature
   with all three, and fails if natrix is not the fastest. For a new feature, add a function to
   `tests/speed/features.py`.
 - The runtime uses only Rust's standard library.

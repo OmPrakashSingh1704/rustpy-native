@@ -13,6 +13,7 @@
 //! A class as a value is a function that creates objects, see `functions.rs`.
 //! That is also what `cls` is in a class method.
 
+use crate::typing::{PROTOCOL, RUNTIME_PROTOCOL};
 use crate::made_classes;
 use crate::copies;
 use crate::named_tuples::{UNHASHABLE, UNORDERED};
@@ -91,7 +92,8 @@ const OPERATORS: &[&str] = &[
     "__rrshift__", "__iand__", "__ior__", "__ixor__", "__ilshift__", "__irshift__", "__neg__", "__pos__",
     "__invert__", "__abs__", "__int__", "__float__", "__round__", "__divmod__", "__format__", "__getitem__",
     "__setitem__", "__delitem__", "__contains__", "__iter__", "__next__", "__reversed__", "__call__",
-    "__getattr__", "__enter__", "__exit__", "__ne__", "__index__", "__bytes__",
+    "__getattr__", "__enter__", "__exit__", "__ne__", "__index__", "__bytes__", "__trunc__", "__floor__", "__ceil__",
+    "__fspath__",
 ];
 
 /// Whether a method with this name can return `NotImplemented`.
@@ -167,6 +169,16 @@ fn gather<'a>(def: &'a ast::ClassDef, pos: Pos, out: &mut Vec<(&'a ast::ClassDef
         if let ast::StmtKind::ClassDef(inner) = &stmt.kind {
             gather(inner, stmt.pos, out);
         }
+    }
+}
+
+/// Collects the classes of the module, also in blocks.
+fn gather_blocks<'a>(body: &'a [ast::Stmt], out: &mut Vec<(&'a ast::ClassDef, Pos)>) {
+    for stmt in body {
+        if let ast::StmtKind::ClassDef(def) = &stmt.kind {
+            gather(def, stmt.pos, out);
+        }
+        stmt.parts().1.into_iter().for_each(|block| gather_blocks(block, out));
     }
 }
 
@@ -404,11 +416,7 @@ pub(super) fn collect<'a>(
     extra: &Extra,
 ) -> Result<(Vec<ClassData<'a>>, Vec<FieldInfo>)> {
     let mut found = Vec::new();
-    for stmt in &module.body {
-        if let ast::StmtKind::ClassDef(def) = &stmt.kind {
-            gather(def, stmt.pos, &mut found);
-        }
-    }
+    gather_blocks(&module.body, &mut found);
     gather_local(&module.body, false, &mut found);
     let mut raw: Vec<Raw> = Vec::new();
     for (id, (def, pos)) in found.iter().enumerate() {
@@ -611,15 +619,22 @@ pub(crate) fn name_inner_classes(def: &mut ast::ClassDef) {
 pub(super) fn with_nested_names(module: &ast::Module) -> Option<ast::Module> {
     let is_class = |stmt: &ast::Stmt| matches!(stmt.kind, ast::StmtKind::ClassDef(_));
     let nests = |stmt: &ast::Stmt| matches!(&stmt.kind, ast::StmtKind::ClassDef(def) if def.body.iter().any(is_class));
-    if !module.body.iter().any(nests) {
+    fn any(body: &[ast::Stmt], test: &impl Fn(&ast::Stmt) -> bool) -> bool {
+        body.iter().any(|stmt| test(stmt) || stmt.parts().1.into_iter().any(|block| any(block, test)))
+    }
+    fn rename(body: &mut [ast::Stmt]) {
+        for stmt in body {
+            match &mut stmt.kind {
+                ast::StmtKind::ClassDef(def) => name_inner_classes(def),
+                kind => kind.blocks_mut().into_iter().for_each(|block| rename(block)),
+            }
+        }
+    }
+    if !any(&module.body, &nests) {
         return None;
     }
     let mut module = module.clone();
-    for stmt in &mut module.body {
-        if let ast::StmtKind::ClassDef(def) = &mut stmt.kind {
-            name_inner_classes(def);
-        }
-    }
+    rename(&mut module.body);
     Some(module)
 }
 
@@ -842,6 +857,23 @@ impl Initializer<'_, '_> {
     }
 }
 
+/// Whether values of a builtin type could have all these attributes. Only says no if one
+/// of them is surely missing.
+fn may_have(ty: Type, names: &[String]) -> bool {
+    // All that any builtin type has, except for names such as `__len__`.
+    const KNOWN: &str = " add aiter append as_integer_ratio bit_count bit_length capitalize casefold center clear close conjugate \
+        copy count decode denominator difference difference_update discard encode endswith expandtabs extend find format \
+        format_map from_bytes fromhex fromkeys get gi_code gi_frame gi_running gi_yieldfrom hex imag index insert \
+        intersection intersection_update is_integer isalnum isalpha isascii isdecimal isdigit isdisjoint isidentifier \
+        islower isnumeric isprintable isspace issubset issuperset istitle isupper items join keys ljust lower lstrip \
+        maketrans mapping name numerator partition pop popitem real remove removeprefix removesuffix replace reverse rfind \
+        rindex rjust rpartition rsplit rstrip send setdefault sort split splitlines startswith strip swapcase \
+        symmetric_difference symmetric_difference_update throw title to_bytes translate union update upper values zfill \
+        cancel cancelled done result exception add_done_callback remove_done_callback get_coro get_name set_name \
+        get_loop get_stack print_stack cancelling uncancel set_result set_exception get_context ";
+    !matches!(ty, Type::None) && names.iter().all(|name| name.starts_with("__") || KNOWN.contains(&format!(" {name} ")))
+}
+
 /// Whether values of a type are instances of the builtin type with this name.
 /// `None` if there is no such type.
 fn is_builtin(ty: Type, name: &str) -> Option<bool> {
@@ -973,6 +1005,16 @@ impl<'a> Analyzer<'a> {
     /// Whether objects of a class, or of subclasses, have a method.
     pub(super) fn has_method(&self, class: Class, name: &str) -> bool {
         self.family(class).into_iter().any(|class| self.find_method(class, name).is_some())
+    }
+
+    /// Whether objects of exactly this class can have an attribute.
+    pub(super) fn has_own(&self, class: Class, name: &str) -> bool {
+        class.field(name).is_some()
+            || self.find_variable(class, name).is_some()
+            || self.find_method(class, name).is_some()
+            || self.find_method(class, "__getattr__").is_some()
+            || self.member_class(class, name).is_some()
+            || class.0.is_exception && self.has_exception_attribute(class, name)
     }
 
     fn is_property(&self, class: Class, name: &str) -> bool {
@@ -2205,9 +2247,12 @@ impl<'a> Analyzer<'a> {
         Ok(Expr { kind: ExprKind::Truthy(Box::new(result)), ty: Type::Bool, pos })
     }
 
-    /// Library classes are only compared with their like, and `bytearray` with bytes.
+    /// Library classes are only compared with their like, `bytearray` also with
+    /// bytes, and `Fraction` with numbers.
     fn orders(&self, ty: Type, name: &str) -> bool {
-        matches!(ty, Type::Class(class) if self.has_method(class, name) && (!self.is_library_class(class) || class.0.name == BYTEARRAY))
+        let Type::Class(class) = ty else { return false };
+        let is_open = class.0.name == BYTEARRAY || class.0.name == format!("Fraction{MODULE_MARK}fractions");
+        self.has_method(class, name) && (!self.is_library_class(class) || is_open)
     }
 
     pub(super) fn is_library_class(&self, class: Class) -> bool {
@@ -2481,6 +2526,23 @@ impl<'a> Analyzer<'a> {
             s.class_ref(cx, e).is_none() && (is_name || !matches!(e.kind, ast::ExprKind::Name(_) | ast::ExprKind::Tuple(_)))
         };
         let parts = if let ast::ExprKind::Tuple(items) = &wanted.kind { &items[..] } else { std::slice::from_ref(wanted) };
+        let is_none = |e: &ast::Expr| matches!(&e.kind, ast::ExprKind::Call { function, args, .. } if function == "type" && matches!(args[..], [ast::Expr { kind: ast::ExprKind::None, .. }]));
+        if parts.iter().any(is_none) {
+            // The class of None is compared with None.
+            let others: Vec<ast::Expr> = parts.iter().filter(|part| !is_none(part)).cloned().collect();
+            let others = ast::Expr { kind: ast::ExprKind::Tuple(others), pos: wanted.pos };
+            let name = format!("maybe@{}:{}", wanted.pos.line, wanted.pos.col);
+            let mut object = object;
+            let var = self.assign_value(cx, &name, &mut object, pos)?;
+            let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
+            let left = Box::new(self.load(cx, &name, pos)?);
+            let right = Box::new(Expr { kind: ExprKind::None, ty: Type::None, pos });
+            let is = boolean(ExprKind::Is { left, right, negated: false });
+            let instance = self.load(cx, &name, pos)?;
+            let other = self.is_instance_of(cx, instance, &others, pos)?;
+            let body = boolean(ExprKind::Or(Box::new(is), Box::new(other)));
+            return Ok(boolean(ExprKind::Let { var, value: Box::new(object), body: Box::new(body) }));
+        }
         if parts.iter().any(|part| is_value(self, part)) {
             return self.is_instance_of_value(cx, object, wanted, pos);
         }
@@ -2545,13 +2607,25 @@ impl<'a> Analyzer<'a> {
             }
             if let Some(class) = self.class_ref(cx, item) {
                 classes.extend(self.family(class).into_iter().map(|class| class.0.id));
+                if let Some(members) = self.protocol_members(class, item.pos)? {
+                    if let Some(ty) = object.ty.members().into_iter().find(|ty| !matches!(ty, Type::Class(_)) && may_have(*ty, &members)) {
+                        return err(item.pos, format!("isinstance() cannot tell whether {ty} has the members of the protocol '{}'", class.0.name));
+                    }
+                    let fits = |class: &&ClassData| members.iter().all(|name| self.has_member(class.info, name));
+                    classes.extend(self.classes.iter().filter(fits).map(|class| class.info.0.id));
+                }
                 continue;
             }
             let ast::ExprKind::Name(name) = &item.kind else { return err(item.pos, "expected the name of a class") };
             if name == "object" {
-                classes.extend(self.classes.iter().map(|class| class.info.0.id));
-                otherwise = true;
-                continue;
+                // Everything is one, also None.
+                let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
+                let always = boolean(ExprKind::Bool(true));
+                if calls::is_loaded(&object) {
+                    return Ok(always);
+                }
+                let evaluated = boolean(ExprKind::IsInstance { object, classes: Vec::new(), otherwise: false });
+                return Ok(boolean(ExprKind::Or(Box::new(evaluated), Box::new(always))));
             }
             let name = &name[..];
             if name == "tuple" {
@@ -2577,10 +2651,7 @@ impl<'a> Analyzer<'a> {
             names.push(name);
         }
         if object.ty.is_mixed() {
-            let is = |ty| {
-                let any_object = otherwise && names.is_empty();
-                any_object || names.iter().any(|name| is_builtin(ty, name) == Some(true))
-            };
+            let is = |ty| names.iter().any(|name| is_builtin(ty, name) == Some(true));
             return self.mixed_is_instance(cx, *object, classes.into_iter().collect(), is, pos);
         }
         if let Type::Class(class) = object.ty.some() {
@@ -2593,6 +2664,33 @@ impl<'a> Analyzer<'a> {
         }
         let kind = ExprKind::IsInstance { object, classes: classes.into_iter().collect(), otherwise };
         Ok(Expr { kind, ty: Type::Bool, pos })
+    }
+
+    /// The names that a class needs to be an instance of a protocol. `None` if the class is
+    /// not a protocol.
+    fn protocol_members(&self, class: Class, pos: Pos) -> Result<Option<Vec<String>>> {
+        let marker = |class: Class, name: &str| self.classes[class.0.id].methods.get(name).map(|member| member.key.clone());
+        if marker(class, PROTOCOL).is_some() {
+            return err(pos, "TypeError: Instance and class checks can only be used with @runtime_checkable protocols");
+        }
+        if marker(class, RUNTIME_PROTOCOL).is_none() {
+            return Ok(None);
+        }
+        let mut members = Vec::new();
+        for class in class.ancestors() {
+            let Some(key) = marker(class, RUNTIME_PROTOCOL).or_else(|| marker(class, PROTOCOL)) else { continue };
+            for stmt in &self.functions[&key].def.body {
+                if let ast::StmtKind::Return(Some(ast::Expr { kind: ast::ExprKind::Str(names), .. })) = &stmt.kind {
+                    members.extend(names.split_whitespace().map(String::from));
+                }
+            }
+        }
+        Ok(Some(members))
+    }
+
+    /// Whether objects of exactly this class have something with this name.
+    fn has_member(&self, class: Class, name: &str) -> bool {
+        class.field(name).is_some() || self.find_member(class, name).is_some() || self.find_variable(class, name).is_some()
     }
 
     /// Specializes the methods that the runtime calls, for every class that the
@@ -2662,7 +2760,8 @@ impl<'a> Analyzer<'a> {
                 // Nobody wrote its methods.
                 continue;
             }
-            if class.methods.contains_key(made_classes::ABSTRACT) {
+            let is_protocol = [PROTOCOL, RUNTIME_PROTOCOL].iter().any(|name| class.methods.contains_key(*name));
+            if class.methods.contains_key(made_classes::ABSTRACT) || is_protocol {
                 continue;
             }
             // The loader gives the methods that it adds the position of the class.

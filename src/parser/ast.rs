@@ -59,6 +59,8 @@ pub enum StmtKind {
     Pass,
     /// `name: annotation` in the body of a class, up to the expansion of named tuples.
     Declare { name: String, annotation: Annotation },
+    /// `type name[params] = value`, which `typing` removes.
+    TypeAlias { name: String, params: Vec<String>, value: Annotation },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +86,22 @@ pub struct Annotation {
     /// Empty for annotations of any other form. Can contain dots.
     pub name: String,
     pub args: Vec<Annotation>,
+}
+
+impl Annotation {
+    /// `a | b`
+    pub fn union(mut types: Vec<Annotation>) -> Annotation {
+        if types.len() == 1 {
+            return types.remove(0);
+        }
+        let all = types.len();
+        types.retain(|ty| ty.name != "None");
+        let name = if types.len() == 1 && all > 1 { "Optional" } else { "Union" };
+        if name == "Union" && types.len() < all {
+            types.push(Annotation { name: "None".into(), args: Vec::new() });
+        }
+        Annotation { name: name.into(), args: types }
+    }
 }
 
 /// `for target in iterable if condition ...` inside a comprehension.
@@ -364,6 +382,71 @@ impl Expr {
         out
     }
 
+    /// The expressions directly inside this one, including the targets of
+    /// comprehensions. Lambdas are left out, because they have their own names.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        fn parts<'a>(list: &'a mut [FStringPart], out: &mut Vec<&'a mut Expr>) {
+            for part in list {
+                if let FStringPart::Value { value, spec, .. } = part {
+                    out.push(value);
+                    parts(spec, out);
+                }
+            }
+        }
+        fn all<'a>(list: &'a mut [Clause], out: &mut Vec<&'a mut Expr>) {
+            for clause in list {
+                out.extend([&mut clause.target, &mut clause.iterable]);
+                out.extend(&mut clause.conditions);
+            }
+        }
+        let mut out: Vec<&mut Expr> = Vec::new();
+        match &mut self.kind {
+            ExprKind::Integer(_) | ExprKind::BigInteger(_) | ExprKind::Float(_) | ExprKind::Imaginary(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Bool(_) | ExprKind::None
+            | ExprKind::Name(_) | ExprKind::Lambda(_) => {}
+            ExprKind::Unary { operand: e, .. }
+            | ExprKind::Attribute { object: e, .. }
+            | ExprKind::Named { value: e, .. }
+            | ExprKind::SetOf(e) | ExprKind::Starred(e) | ExprKind::YieldFrom(e) | ExprKind::Await(e) => out.push(e),
+            ExprKind::Yield(e) => out.extend(e.as_deref_mut()),
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Logical { left, right, .. }
+            | ExprKind::Is { left, right, .. }
+            | ExprKind::Contains { item: left, container: right, .. }
+            | ExprKind::Index { base: left, index: right } => out.extend([&mut **left, &mut **right]),
+            ExprKind::Compare { first, rest } => {
+                out.push(first);
+                out.extend(rest.iter_mut().map(|(_, e)| e));
+            }
+            ExprKind::Conditional { condition, then_value, else_value } => out.extend([&mut **condition, &mut **then_value, &mut **else_value]),
+            ExprKind::Call { args, keywords, .. } => {
+                out.extend(args);
+                out.extend(keywords.iter_mut().map(|(_, e)| e));
+            }
+            ExprKind::MethodCall { object, args, keywords, .. } | ExprKind::CallValue { callee: object, args, keywords } => {
+                out.push(object);
+                out.extend(args);
+                out.extend(keywords.iter_mut().map(|(_, e)| e));
+            }
+            ExprKind::List(items) | ExprKind::Tuple(items) | ExprKind::Chain(items) | ExprKind::Set(items) => out.extend(items),
+            ExprKind::FString(list) => parts(list, &mut out),
+            ExprKind::Dict(items) => items.iter_mut().for_each(|(k, v)| out.extend([k, v])),
+            ExprKind::Comprehension { element, value, clauses } => {
+                all(clauses, &mut out);
+                out.push(element);
+                out.extend(value.as_deref_mut());
+            }
+            ExprKind::Generator { element, clauses } => {
+                all(clauses, &mut out);
+                out.push(element);
+            }
+            ExprKind::Slice { base, lower, upper, step } => {
+                out.push(base);
+                out.extend([lower, upper, step].into_iter().filter_map(|e| e.as_deref_mut()));
+            }
+        }
+        out
+    }
+
     /// Whether the expression contains one of a kind, not counting the bodies
     /// of functions in it.
     pub fn has(&self, test: fn(&ExprKind) -> bool) -> bool {
@@ -399,8 +482,33 @@ impl FunctionDef {
 
 /// Before the name of a metaclass in the list of base classes.
 pub const METACLASS: &str = "metaclass=";
+/// The same before the name of any other option.
+pub const OPTION: &str = "option=";
+/// Among the base classes, this says that the class has type parameters.
+pub const GENERIC: &str = "[]";
 
 impl StmtKind {
+    /// The expressions directly in this statement, including targets. Nested
+    /// definitions are left out.
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            StmtKind::Expr(e) | StmtKind::Assign { value: e, .. } | StmtKind::AugAssign { value: e, .. } | StmtKind::Return(Some(e)) => vec![e],
+            StmtKind::Unpack { target, value } => vec![target, value],
+            StmtKind::AssignIndex { base, index, value } | StmtKind::AugAssignIndex { base, index, value, .. } => vec![base, index, value],
+            StmtKind::AssignAttribute { object, value, .. } | StmtKind::AugAssignAttribute { object, value, .. } => vec![object, value],
+            StmtKind::Delete(targets) => targets.iter_mut().collect(),
+            StmtKind::Raise { value, cause } => value.iter_mut().chain(cause).collect(),
+            StmtKind::Assert { condition, message } => std::iter::once(condition).chain(message).collect(),
+            StmtKind::Try { handlers, .. } => handlers.iter_mut().flat_map(|handler| handler.classes.iter_mut().flatten()).collect(),
+            StmtKind::With { manager, target, .. } => std::iter::once(manager).chain(target).collect(),
+            StmtKind::If { condition: e, .. } | StmtKind::While { condition: e, .. } => vec![e],
+            StmtKind::For { target, iterable, .. } => vec![target, iterable],
+            StmtKind::FunctionDef(_) | StmtKind::ClassDef(_) | StmtKind::Return(None) | StmtKind::Global(_)
+            | StmtKind::Nonlocal(_) | StmtKind::Import(_) | StmtKind::ImportFrom { .. }
+            | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } | StmtKind::TypeAlias { .. } => vec![],
+        }
+    }
+
     /// The blocks directly in this statement, without those of nested definitions.
     pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
         match self {
@@ -447,7 +555,7 @@ impl Stmt {
             | StmtKind::For { iterable: e, body, else_body, .. } => (vec![e], vec![body, else_body]),
             StmtKind::FunctionDef(_) | StmtKind::ClassDef(_) | StmtKind::Return(None) | StmtKind::Global(_)
             | StmtKind::Nonlocal(_) | StmtKind::Import(_) | StmtKind::ImportFrom { .. }
-            | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } => (vec![], vec![]),
+            | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } | StmtKind::TypeAlias { .. } => (vec![], vec![]),
         }
     }
 }

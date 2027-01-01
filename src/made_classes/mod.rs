@@ -12,10 +12,11 @@ mod enums;
 use data::Field;
 use enums::Kind as EnumKind;
 
-use crate::error::{err, Pos, Result, MODULE_MARK};
+use crate::error::{err, unversioned, Pos, Result, MODULE_MARK};
 use crate::named_tuples::UNHASHABLE;
 use crate::lexer::{self, token::TokenKind};
 use crate::parser::{self, ast::*};
+use crate::typing::{PROTOCOL, RUNTIME_PROTOCOL};
 use std::collections::{HashMap, HashSet};
 
 /// Makes the dict for `asdict`. Classes with this method are dataclasses.
@@ -24,6 +25,8 @@ pub const AS_DICT: &str = "_dataclass_asdict";
 pub const FROZEN: &str = "_dataclass_frozen";
 /// The names of the fields that `replace` can change.
 pub const ARGUMENTS: &str = "_dataclass_arguments";
+/// Returns what `__match_args__` would be. Only patterns look at it.
+pub const MATCH_ARGS: &str = "_dataclass_match_args";
 /// Raises the error for creating an object of an abstract class.
 pub const ABSTRACT: &str = "_abc_abstract";
 /// The members of an enum, and those with a value or a name.
@@ -69,9 +72,10 @@ pub struct Info {
 pub struct Registry(HashMap<String, Info>);
 
 /// Completes the classes in the statements of a module. `find` gives the full
-/// name of what a name with dots means at the top level.
-pub fn expand(body: &mut Vec<Stmt>, registry: &mut Registry, find: &dyn Fn(&str) -> Option<String>) -> Result<()> {
-    let mut walker = Walker { registry, find, scopes: Vec::new() };
+/// name of what a name with dots means at the top level, or at the definition there with
+/// the second name.
+pub fn expand(body: &mut Vec<Stmt>, registry: &mut Registry, find: &dyn Fn(&str, &str) -> Option<String>) -> Result<()> {
+    let mut walker = Walker { registry, find, scopes: Vec::new(), place: String::new() };
     walker.block(body, "")?;
     forget_annotations(body);
     Ok(())
@@ -90,7 +94,9 @@ fn forget_annotations(body: &mut [Stmt]) {
 
 struct Walker<'a> {
     registry: &'a mut Registry,
-    find: &'a dyn Fn(&str) -> Option<String>,
+    find: &'a dyn Fn(&str, &str) -> Option<String>,
+    /// The function or class at the top level that this is in the header of.
+    place: String,
     /// The full names of the classes in the functions and classes around.
     scopes: Vec<HashMap<String, String>>,
 }
@@ -112,7 +118,7 @@ impl Walker<'_> {
         let (first, rest) = name.split_once('.').map_or((name, None), |(first, rest)| (first, Some(rest)));
         match self.scopes.iter().rev().find_map(|scope| scope.get(first)) {
             Some(full) => Some(rest.map_or(full.clone(), |rest| format!("{full}.{rest}"))),
-            None => (self.find)(name),
+            None => (self.find)(name, if self.scopes.is_empty() { &self.place } else { "" }),
         }
     }
 
@@ -139,9 +145,12 @@ impl Walker<'_> {
             match &mut stmt.kind {
                 StmtKind::ClassDef(def) => self.class(def, pos, around, None)?,
                 StmtKind::FunctionDef(def) => {
+                    if self.scopes.is_empty() {
+                        self.place.clone_from(&def.name);
+                    }
                     self.caches(def, false)?;
                     self.scopes.push(HashMap::new());
-                    let inside = format!("{around}{}.<locals>.", def.name);
+                    let inside = format!("{around}{}.<locals>.", unversioned(&def.name));
                     self.block(&mut def.body, &inside)?;
                     self.scopes.pop();
                 }
@@ -157,16 +166,21 @@ impl Walker<'_> {
 
     /// `outer` is the path and the full name of the class around it.
     fn class(&mut self, def: &mut ClassDef, pos: Pos, around: &str, outer: Option<(&str, &str)>) -> Result<()> {
-        let title = format!("{around}{}", def.name);
+        if self.scopes.is_empty() && outer.is_none() {
+            self.place.clone_from(&def.name);
+        }
+        let title = format!("{around}{}", unversioned(&def.name));
         let (path, full) = match outer {
             Some((path, full)) => (format!("{path}.{}", def.name), format!("{full}.{}", def.name)),
             None if self.scopes.is_empty() => {
-                (def.name.clone(), (self.find)(&def.name).unwrap_or_else(|| def.name.clone()))
+                (def.name.clone(), (self.find)(&def.name, "").unwrap_or_else(|| def.name.clone()))
             }
             None => (def.name.clone(), format!("{title}@{}:{}", pos.line, pos.col)),
         };
         if outer.is_none() {
             if let Some(scope) = self.scopes.last_mut() {
+                // The last one with a name counts.
+                scope.insert(unversioned(&def.name), full.clone());
                 scope.insert(def.name.clone(), full.clone());
             }
         }
@@ -352,7 +366,8 @@ impl Walker<'_> {
             }
         }
         let bases = self.ancestors(info);
-        info.is_abc = info.bases.iter().any(|base| base == ABC) || bases.iter().any(|base| base.is_abc);
+        let is_protocol = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::FunctionDef(def) if is_protocol(&def.name));
+        info.is_abc = def.body.iter().any(is_protocol) || info.bases.iter().any(|base| base == ABC) || bases.iter().any(|base| base.is_abc);
         let assigned: HashSet<String> = def.body.iter().filter_map(|stmt| match &stmt.kind {
             StmtKind::Assign { name, .. } => Some(name.clone()),
             _ => None,
@@ -372,6 +387,11 @@ impl Walker<'_> {
     }
 
     fn finish_abstract(&self, def: &mut ClassDef, info: &Info, place: &Place) -> Result<()> {
+        if info.abstracts.is_empty() && info.methods.iter().any(|name| is_protocol(name)) {
+            let text = format!("    @staticmethod\n    def {ABSTRACT}():\n        raise TypeError(\"Protocols cannot be instantiated\")\n");
+            def.body.extend(methods_of(&text, place.pos)?);
+            return Ok(());
+        }
         if !info.is_abc || info.abstracts.is_empty() {
             return Ok(());
         }
@@ -403,6 +423,10 @@ impl Walker<'_> {
         }
         Ok(())
     }
+}
+
+fn is_protocol(method: &str) -> bool {
+    method == PROTOCOL || method == RUNTIME_PROTOCOL
 }
 
 /// Whether an expression uses one of the names.

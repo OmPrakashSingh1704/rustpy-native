@@ -37,6 +37,15 @@ impl<'a> Analyzer<'a> {
 
     /// Types the call of a runtime function by a library module.
     pub(super) fn native(&mut self, cx: &Context, name: &str, mut args: Vec<Expr>, pos: Pos) -> Result<Expr> {
+        // `math.floor(x)` and others call a method if `x` is an object.
+        if let (Some(rounding @ ("floor" | "ceil" | "trunc")), [Type::Class(class)]) =
+            (name.strip_prefix("math_"), &args.iter().map(|arg| arg.ty).collect::<Vec<_>>()[..])
+        {
+            let method = format!("__{rounding}__");
+            if self.has_method(*class, &method) {
+                return self.invoke(cx, args.remove(0), &method, Given::plain(Vec::new()), 0, pos);
+            }
+        }
         let big = args.iter().any(|arg| arg.ty == Type::Big);
         // Some functions have a variant for big integers.
         let special = format!("{name}_big");
@@ -49,6 +58,14 @@ impl<'a> Analyzer<'a> {
             }
             self.soften(arg);
             let wanted = kind.to_type();
+            if let (Type::Float | Type::Str, Type::Class(class)) = (wanted, arg.ty) {
+                // Files and folders can be given as `pathlib.Path`.
+                let method = if wanted == Type::Float { "__float__" } else { "__fspath__" };
+                if self.has_method(class, method) {
+                    let object = std::mem::replace(arg, Expr { kind: ExprKind::None, ty: Type::None, pos });
+                    *arg = self.invoke(cx, object, method, Given::plain(Vec::new()), 0, pos)?;
+                }
+            }
             if wanted == Type::Bytes {
                 self.frozen_bytes(cx, arg)?;
             }

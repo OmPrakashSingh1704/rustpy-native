@@ -1,0 +1,21 @@
+import base64, binascii, random
+def attempt(f):
+    try: print(f())
+    except ValueError as e: print(type(e).__name__, e)
+print(base64.b64encode(b"hello"), base64.b64decode("aGVsbG8="), base64.urlsafe_b64encode(b"\xff\xfe\xfd"), base64.urlsafe_b64decode("__79"), base64.b64encode(b"\xff\xfe\xfd", b"-_"), base64.b64decode(b"-_79", b"-_"))
+print(base64.b32encode(b"hi there"), base64.b32decode("NBUSA5DIMVZGK==="), base64.b32hexencode(b"xyz"), base64.b16encode(b"\x01\xab"), base64.b16decode("01AB"), base64.b16decode("01ab", casefold=True))
+print(base64.encodebytes(bytes(range(100))), base64.decodebytes(b"aGk=\n"), binascii.hexlify(b"abc"), binascii.hexlify(b"abcd", "-", 2), binascii.unhexlify("616263"), binascii.crc32(b"hello"), binascii.crc32(b"lo", binascii.crc32(b"hel")))
+attempt(lambda: base64.b16decode("0g")); attempt(lambda: binascii.unhexlify("abc")); attempt(lambda: binascii.unhexlify("zz")); attempt(lambda: base64.b64decode("é")); attempt(lambda: base64.b32decode("A"))
+try: base64.b64decode("a")
+except binascii.Error as e: print("error", e)
+for n in [-3, -2, -1, 0, 1, 2, 3, 9]: print(binascii.hexlify(b'abcdefg', ':', n), binascii.b2a_hex(b'ab', b'_', n))
+random.seed(1)
+for i in range(150):
+    d = bytes([random.randrange(256) for _ in range(random.randrange(20))])
+    e = base64.b64encode(d)
+    if base64.b64decode(e) != d or base64.b32decode(base64.b32encode(d)) != d: print("bad")
+    print(e, base64.b32encode(d), base64.urlsafe_b64encode(d), base64.b32hexencode(d), binascii.crc32(d))
+    t = "".join([random.choice("AQgw+/== \n-") for _ in range(random.randrange(10))])
+    attempt(lambda: base64.b64decode(t)); attempt(lambda: base64.b64decode(t, validate=True))
+    t = "".join([random.choice("AAQZ7=") for _ in range(8)])
+    attempt(lambda: base64.b32decode(t))

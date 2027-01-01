@@ -157,8 +157,8 @@ fn classes() {
     assert!(matches!(right.kind, ExprKind::Binary { op: BinaryOp::MatMul, .. }));
     assert_eq!(error("class A(B, B): pass\n"), "1:12 duplicate base class 'B'");
     assert_eq!(
-        error("if x:\n  class A: pass\n"),
-        "2:3 classes can only be defined at the top level, in a function or directly in a class"
+        error("class A:\n  if x:\n    class B: pass\n"),
+        "3:5 a class in a class must be directly in its body, not in a block there"
     );
 }
 

@@ -9,6 +9,7 @@
 use crate::error::Pos;
 use crate::parser::ast::*;
 use crate::semantic::{assigned_names, target_names};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// The names that exist without an import.
@@ -40,9 +41,10 @@ pub fn is_builtin(name: &str) -> bool {
 pub enum Meaning<T> {
     /// Nothing yet, or a builtin.
     Unbound,
-    /// The function, class or variable of the scope itself.
+    /// The variable of the scope itself.
     Own,
-    Import(T),
+    /// What an import gives, or one of the definitions with that name.
+    Is(T),
 }
 
 /// What each name can stand for. Names that are missing are unbound.
@@ -96,6 +98,10 @@ impl<T: Clone + PartialEq> State<T> {
 /// What the import statements of a scope give, by the places of the statements.
 pub type Imports<T> = HashMap<(u32, u32), Vec<(String, Meaning<T>)>>;
 
+/// The names that functions and classes have in the program, and what they then stand
+/// for, by the names that the loader gave them. Others are variables of the scope.
+pub type Definitions<T> = HashMap<String, (String, T)>;
+
 pub fn key(pos: Pos) -> (u32, u32) {
     (pos.line, pos.col)
 }
@@ -103,8 +109,18 @@ pub fn key(pos: Pos) -> (u32, u32) {
 /// The meanings of the names in a module or function.
 pub struct Flow<T> {
     imports: Imports<T>,
-    /// The names that this is about: those that an import gives a meaning.
+    definitions: Definitions<T>,
+    /// What holds before the definitions.
+    places: RefCell<HashMap<String, State<T>>>,
+    /// What holds whenever a function or the methods of a class can run, for definitions
+    /// in blocks. Other branches do not matter to them.
+    later_of: HashMap<String, State<T>>,
+    /// While that is worked out: the definition where the walk starts.
+    start: Option<String>,
+    /// The names that this is about: those that an import or definition gives a meaning.
     tracked: HashSet<String>,
+    /// Those of them that are also variables.
+    variables: HashSet<String>,
     /// Names that other scopes change as well, at any time.
     shared: HashSet<String>,
     /// Before the statement that is being resolved.
@@ -125,16 +141,22 @@ pub struct Flow<T> {
 pub struct Outer<T>(Vec<State<T>>);
 
 /// What holds after a statement.
-pub struct After<T>(Option<State<T>>);
+pub struct After<T>(Option<(State<T>, State<T>)>);
 
 impl<T: Clone + PartialEq> Flow<T> {
     /// `own` are the names that have a meaning from the start, such as parameters.
-    pub fn new<'a>(body: &[Stmt], imports: Imports<T>, shared: HashSet<String>, own: impl Iterator<Item = &'a String>) -> Flow<T> {
-        let given = imports.values().flatten().filter(|(_, meaning)| matches!(meaning, Meaning::Import(_)));
-        let tracked: HashSet<String> = given.map(|(name, _)| name.clone()).collect();
+    pub fn new<'a>(body: &[Stmt], imports: Imports<T>, definitions: Definitions<T>, shared: HashSet<String>, own: impl Iterator<Item = &'a String>) -> Flow<T> {
+        let given = imports.values().flatten().filter(|(_, meaning)| matches!(meaning, Meaning::Is(_)));
+        let given = given.map(|(name, _)| name).chain(definitions.values().map(|(name, _)| name));
+        let tracked: HashSet<String> = given.cloned().collect();
         let mut flow = Flow {
             imports,
+            definitions,
+            places: RefCell::default(),
+            later_of: HashMap::new(),
+            start: None,
             tracked,
+            variables: HashSet::new(),
             shared,
             now: State::default(),
             later: State::default(),
@@ -146,8 +168,15 @@ impl<T: Clone + PartialEq> Flow<T> {
         if flow.tracked.is_empty() {
             return flow;
         }
+        assigned_names(body, &mut flow.variables);
+        let imported = flow.imports.values().flatten().filter(|(_, meaning)| *meaning == Meaning::Own);
+        flow.variables.extend(imported.map(|(name, _)| name.clone()));
+        let mut inside = Vec::new();
+        definitions_in(body, &mut inside);
+        flow.variables.extend(inside.into_iter().filter(|name| !flow.definitions.contains_key(*name)).cloned());
         for name in own.filter(|name| flow.tracked.contains(*name)) {
             flow.now.bind(name, Meaning::Own);
+            flow.variables.insert(name.clone());
         }
         // What holds while each statement runs, and then from there to the end.
         let mut state = flow.now.clone();
@@ -165,15 +194,33 @@ impl<T: Clone + PartialEq> Flow<T> {
             later.merge(seen);
             seen.clone_from(&later);
         }
+        for (index, stmt) in body.iter().enumerate() {
+            let mut inside = Vec::new();
+            stmt.parts().1.into_iter().for_each(|block| definitions_in(block, &mut inside));
+            for name in inside.into_iter().filter(|name| flow.definitions.contains_key(*name)) {
+                flow.start = Some(name.clone());
+                let mut later = State::dead();
+                let mut state = flow.step(stmt, State::dead(), &mut later).1;
+                for stmt in &body[index + 1..] {
+                    if can_call(stmt) {
+                        later.merge(&state);
+                    }
+                    state = flow.step(stmt, state, &mut later).1;
+                }
+                later.merge(&state);
+                flow.later_of.insert(name.clone(), later);
+            }
+        }
+        flow.start = None;
         flow
     }
 
     /// For a module that has run.
     pub fn ended(imports: &HashMap<String, T>) -> Flow<T> {
-        let mut flow = Flow::new(&[], HashMap::new(), HashSet::new(), std::iter::empty());
+        let mut flow = Flow::new(&[], HashMap::new(), HashMap::new(), HashSet::new(), std::iter::empty());
         for (name, binding) in imports {
             flow.tracked.insert(name.clone());
-            flow.now.bind(name, Meaning::Import(binding.clone()));
+            flow.now.bind(name, Meaning::Is(binding.clone()));
         }
         flow.later = flow.now.clone();
         flow
@@ -181,6 +228,11 @@ impl<T: Clone + PartialEq> Flow<T> {
 
     pub fn is_tracked(&self, name: &str) -> bool {
         self.tracked.contains(name)
+    }
+
+    /// Whether the scope has a variable of that name.
+    pub fn is_variable(&self, name: &str) -> bool {
+        self.variables.contains(name)
     }
 
     /// Whether an import also assigns a variable of that name.
@@ -193,7 +245,34 @@ impl<T: Clone + PartialEq> Flow<T> {
         self.find(if later { &self.later } else { &self.now }, name)
     }
 
-    /// What the names with imports stand for at the end.
+    /// What a name can stand for where a definition is.
+    pub fn at(&self, name: &str, definition: &str) -> Option<Vec<Meaning<T>>> {
+        if !self.tracked.contains(name) {
+            return None;
+        }
+        self.places.borrow().get(definition).map(|state| self.find(state, name))
+    }
+
+    /// Whether a name can have no meaning at the end.
+    pub fn is_unsure(&self, name: &str) -> bool {
+        self.find(&self.end, name).contains(&Meaning::Unbound)
+    }
+
+    /// The names that a statement gives a meaning other than a variable.
+    pub fn given(&self, stmt: &Stmt) -> Vec<(String, T)> {
+        match &stmt.kind {
+            StmtKind::Import(_) | StmtKind::ImportFrom { .. } => {
+                let found = self.imports.get(&key(stmt.pos)).into_iter().flatten();
+                found.filter_map(|(name, meaning)| if let Meaning::Is(it) = meaning { Some((name.clone(), it.clone())) } else { None }).collect()
+            }
+            StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) => {
+                self.definitions.get(name).cloned().into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the names stand for at the end.
     pub fn at_end(&self) -> impl Iterator<Item = (&String, Vec<Meaning<T>>)> {
         self.tracked.iter().map(|name| (name, self.find(&self.end, name)))
     }
@@ -214,16 +293,22 @@ impl<T: Clone + PartialEq> Flow<T> {
         if let Some(later) = index.and_then(|index| self.all_later.get(index)) {
             self.later = later.clone();
         }
+        let outer = self.later.clone();
+        if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
+            if let Some(later) = self.later_of.get(name) {
+                self.later = later.clone();
+            }
+        }
         let (mut blocks, after) = self.step(stmt, self.now.clone(), &mut State::dead());
         blocks.reverse();
         self.blocks = blocks;
-        After(Some(after))
+        After(Some((after, outer)))
     }
 
     /// Goes to the end of the statement.
     pub fn leave(&mut self, after: After<T>) {
         if let Some(after) = after.0 {
-            self.now = after;
+            (self.now, self.later) = after;
         }
     }
 
@@ -275,7 +360,27 @@ impl<T: Clone + PartialEq> Flow<T> {
             }
             StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) => {
                 let mut state = before;
-                self.bind_own(&mut state, HashSet::from([name.clone()]));
+                if self.start.is_none() {
+                    self.places.borrow_mut().insert(name.clone(), state.clone());
+                }
+                if let Some((visible, meaning)) = self.definitions.get(name) {
+                    match self.places.borrow().get(name) {
+                        Some(place) if self.start.as_ref() == Some(name) => {
+                            state.clone_from(place);
+                            state.dead = false;
+                        }
+                        _ => {}
+                    }
+                    state.bind(visible, Meaning::Is(meaning.clone()));
+                } else {
+                    self.bind_own(&mut state, HashSet::from([name.clone()]));
+                }
+                (Vec::new(), state)
+            }
+            StmtKind::Delete(names) => {
+                let mut state = before;
+                names.iter().for_each(|name| target_names(name, &mut targets));
+                targets.iter().filter(|name| self.tracked.contains(*name)).for_each(|name| state.bind(name, Meaning::Unbound));
                 (Vec::new(), state)
             }
             StmtKind::Return(_) | StmtKind::Raise { .. } | StmtKind::Break | StmtKind::Continue => {
@@ -297,6 +402,7 @@ impl<T: Clone + PartialEq> Flow<T> {
                 self.walk(body, start, &mut all);
                 let mut start = all.clone();
                 self.bind_own(&mut start, targets);
+                self.walk(body, start.clone(), &mut all);
                 let mut after = self.walk(else_body, all.clone(), seen);
                 after.merge(&all);
                 seen.merge(&all);
@@ -349,22 +455,36 @@ impl<T: Clone + PartialEq> Flow<T> {
     }
 }
 
+/// Collects the names of the functions and classes in a block.
+fn definitions_in<'a>(body: &'a [Stmt], out: &mut Vec<&'a String>) {
+    for stmt in body {
+        if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
+            out.push(name);
+        }
+        stmt.parts().1.into_iter().for_each(|block| definitions_in(block, out));
+    }
+}
+
 fn only_imports(body: &[Stmt]) -> bool {
     body.iter().all(|stmt| matches!(stmt.kind, StmtKind::Import(_) | StmtKind::ImportFrom { .. } | StmtKind::Pass))
 }
 
 /// Whether a statement can call functions that are defined before it.
 fn can_call(stmt: &Stmt) -> bool {
-    let is_plain = |e: &Expr| match &e.kind {
-        ExprKind::Integer(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None | ExprKind::Name(_) => true,
-        ExprKind::Lambda(def) => def.params.iter().all(|param| param.default.is_none()),
-        _ => false,
-    };
     match &stmt.kind {
         StmtKind::Import(_) | StmtKind::ImportFrom { .. } | StmtKind::Pass | StmtKind::Global(_) | StmtKind::Nonlocal(_) | StmtKind::Declare { .. } => false,
         StmtKind::Expr(value) | StmtKind::Assign { value, .. } => !is_plain(value),
         StmtKind::FunctionDef(def) => !def.decorators.is_empty() || def.params.iter().any(|param| param.default.as_ref().is_some_and(|e| !is_plain(e))),
         StmtKind::ClassDef(def) => !def.decorators.is_empty() || !def.bases.is_empty() || def.body.iter().any(can_call),
         _ => true,
+    }
+}
+
+/// Whether an expression always gives the same and calls nothing.
+pub fn is_plain(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Integer(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None | ExprKind::Name(_) => true,
+        ExprKind::Lambda(def) => def.params.iter().all(|param| param.default.is_none()),
+        _ => false,
     }
 }

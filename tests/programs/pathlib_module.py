@@ -1,0 +1,37 @@
+import os, glob, shutil, tempfile, fnmatch
+from pathlib import Path
+p = Path("a") / "b" / "c.tar.gz"
+print(p.as_posix(), p.name, p.stem, p.suffix, p.suffixes, p.parent.as_posix(), p.parts, [q.as_posix() for q in p.parents])
+print(p.with_name("x.txt").as_posix(), p.with_suffix(".zip").as_posix(), p.with_stem("new").as_posix(), p.with_suffix("").as_posix(), Path("a", "b/../c", "./d").as_posix(), Path(), Path("").name == "")
+print(p.relative_to("a").as_posix(), p.is_relative_to("a/b"), p.is_relative_to("x"), Path("a/b").relative_to("a/c", walk_up=True).as_posix(), p.match("*.gz"), p.match("b/*"), p.match("a/*"), p.is_absolute())
+print(p == Path("a/b/c.tar.gz"), p != Path("b"), Path("a") < Path("b"), len({Path("x"), Path("x/")}), "q" / Path("r") == Path("q/r"), p.joinpath("x", "y").as_posix(), Path(".bashrc").suffix == "", Path("a.").suffix == "", Path("a/..").name)
+def attempt(f):
+    try: print(f())
+    except (ValueError, OSError, NotImplementedError) as e: print(type(e).__name__, str(e).replace(os.sep * 2, "/"))
+attempt(lambda: p.relative_to("x")); attempt(lambda: p.with_suffix("zip")); attempt(lambda: p.with_name("")); 
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    print(root.exists(), root.is_dir(), os.path.isabs(folder))
+    (root / "one" / "two").mkdir(parents=True); (root / "one" / "two").mkdir(exist_ok=True)
+    print((root / "one" / "a.txt").write_text("hello\nworld\n"), (root / "one" / "a.txt").read_text())
+    print((root / "b.bin").write_bytes(b"\x00\x01"), (root / "b.bin").read_bytes())
+    (root / "one" / "two" / "c.txt").touch(); (root / ".hidden.txt").touch()
+    with open(root / "d.txt", "w") as f: f.write("x")
+    with (root / "d.txt").open() as f: print(f.read())
+    rel = lambda found: sorted([Path(q).relative_to(root).as_posix() for q in found])
+    print(rel(root.iterdir()), rel(root.glob("*.txt")), rel(root.rglob("*.txt")), rel(root.glob("**/two")), rel(root.glob("one/*")), rel(root.glob("**")), rel(root.glob("*/two/c.txt")), rel(root.glob("[bd].*")))
+    print(rel(glob.glob(os.path.join(folder, "*"))), rel(glob.glob(folder + "/**/*.txt", recursive=True)), rel(glob.glob(folder + "/*/a.???")), rel(glob.glob(folder + "/one/nope")), glob.escape("a[1]*"))
+    for where, folders, files in os.walk(folder): print(Path(where).relative_to(root).as_posix(), sorted(folders), sorted(files))
+    try: (root / "one").mkdir()
+    except FileExistsError as e: print("exists")
+    try: (root / "nope").unlink()
+    except FileNotFoundError: print("not found")
+    (root / "nope").unlink(missing_ok=True)
+    new = (root / "d.txt").rename(root / "e.txt"); print(new.name, new.exists(), (root / "d.txt").exists())
+    print(Path(shutil.copy(root / "e.txt", root / "one")).name, (root / "one" / "e.txt").read_text())
+    shutil.copytree(root / "one", root / "copy"); print(rel((root / "copy").rglob("*")))
+    shutil.move(str(root / "b.bin"), str(root / "one")); print((root / "one" / "b.bin").is_file(), (root / "b.bin").exists())
+    shutil.rmtree(root / "copy"); print((root / "copy").exists(), os.path.exists(root / "one"), os.path.getsize(root / "e.txt"))
+print(os.path.exists(folder))
+print([fnmatch.fnmatch(a, b) for a, b in [("a.py", "*.py"), ("ab", "a?"), ("a", "[!a]"), ("b", "[a-c]"), ("]", "[]]"), ("a*b", "a[*]b"), ("abcabd", "*ab?d"), ("x", ""), ("", "*"), ("[a", "[a")]], fnmatch.filter(["a.c", "b.h"], "*.c"), fnmatch.fnmatchcase("A", "a"))
+print(os.path.normpath("a/./b/../c//d").replace(os.sep, "/"), os.path.relpath("a/b", "a/c").replace(os.sep, "/"), os.path.commonprefix(["abc", "abd"]), os.path.abspath("x") == os.path.join(os.getcwd(), "x"), os.path.expanduser("~") == str(Path.home()), Path.cwd() == Path(os.getcwd()), Path("x").resolve() == Path.cwd() / "x")

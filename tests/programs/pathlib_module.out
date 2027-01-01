@@ -1,0 +1,28 @@
+a/b/c.tar.gz c.tar.gz c.tar .gz ['.tar', '.gz'] a/b ('a', 'b', 'c.tar.gz') ['a/b', 'a', '.']
+a/b/x.txt a/b/c.tar.zip a/b/new.gz a/b/c.tar a/b/../c/d . True
+b/c.tar.gz True False ../b True True False False
+True True True 1 True a/b/c.tar.gz/x/y True True ..
+ValueError 'a/b/c.tar.gz' is not in the subpath of 'x'
+ValueError Invalid suffix 'zip'
+ValueError Invalid name ''
+True True True
+12 hello
+world
+
+2 b'\x00\x01'
+x
+['.hidden.txt', 'b.bin', 'd.txt', 'one'] ['.hidden.txt', 'd.txt'] ['.hidden.txt', 'd.txt', 'one/a.txt', 'one/two/c.txt'] ['one/two'] ['one/a.txt', 'one/two'] ['.', '.hidden.txt', 'b.bin', 'd.txt', 'one', 'one/a.txt', 'one/two', 'one/two/c.txt'] ['one/two/c.txt'] ['b.bin', 'd.txt']
+['b.bin', 'd.txt', 'one'] ['d.txt', 'one/a.txt', 'one/two/c.txt'] ['one/a.txt'] [] a[[]1][*]
+. ['one'] ['.hidden.txt', 'b.bin', 'd.txt']
+one ['two'] ['a.txt']
+one/two [] ['c.txt']
+exists
+not found
+e.txt True False
+e.txt x
+['copy/a.txt', 'copy/e.txt', 'copy/two', 'copy/two/c.txt']
+True False
+False True 1
+False
+[True, True, False, True, True, True, False, False, True, True] ['a.c'] False
+a/c/d ../b ab True True True True

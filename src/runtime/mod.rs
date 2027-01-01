@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("alloc.rs"), include_str!("hash.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("json.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("alloc.rs"), include_str!("hash.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("json.rs"), include_str!("copying.rs"), include_str!("hashes.rs"), include_str!("system.rs"));
 
 /// The part that is only in modules for CPython.
 pub const PYTHON_SOURCE: &str = include_str!("python.rs");
@@ -154,6 +154,8 @@ runtime! {
     INT_SHR = "py_int_shr"(I64, I64, I64) -> I64 or error;
     // (base, exponent, modulus)
     ROUND_FLOAT = "py_round_float"(F64, I64) -> Ptr or error;
+    FLOAT_RATIO = "py_float_ratio"(F64, Bool, I64) -> Ptr or error;
+    FLOAT_IS_INTEGER = "py_float_is_integer"(F64) -> Bool;
     // The second argument is the number of digits.
     ROUND_FLOAT_TO = "py_round_float_to"(F64, I64, I64) -> F64 or error;
     ROUND_INT = "py_round_int"(Ptr, I64) -> Ptr;
@@ -604,6 +606,8 @@ natives! {
     "file_print"(Text, Truth) -> Nothing;
     // (path, which question)
     "os_is"(Text, Int) -> Truth;
+    "os_path"(Text) -> Text;
+    "os_real"(Text) -> Text;
     "os_size"(Text) -> Int;
     // (path, what to do)
     "os_change"(Text, Int) -> Nothing;
@@ -617,6 +621,12 @@ natives! {
     "count_items"(Entries, Values) -> Truth;
     // Makes the next permutation, for itertools. (the items, what is left to do at each place)
     "permute"(Values, Values) -> Truth;
+    // Replaces the only item of a list by its copy. (the list, whether it is a deep copy)
+    "copy"(Values, Truth) -> Nothing;
+    // (the algorithm, the state so far, whole blocks) gives the next state
+    "hash_add"(Int, Data, Data) -> Data;
+    // (the algorithm, the state so far, the rest, the number of all bytes)
+    "hash_end"(Int, Data, Data, Int) -> Data;
     "json_read"(Text) -> Json;
     "json_problem"() -> Text;
     "json_problem_place"() -> Int;

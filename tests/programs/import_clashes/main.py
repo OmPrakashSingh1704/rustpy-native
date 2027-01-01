@@ -32,3 +32,11 @@ print(side)
 from shapes import side
 
 print(side)
+
+# Definitions of which that file chooses one
+import chosen
+
+print(chosen.pick(1), chosen.use(), chosen.Kind.number, chosen.first())
+from chosen import *
+
+print(pick(1), Kind().number, first(), type(Kind()).__name__)

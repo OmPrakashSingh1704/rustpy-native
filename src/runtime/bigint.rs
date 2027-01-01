@@ -919,6 +919,39 @@ pub extern "C" fn py_float_to_big(value: f64, line: i64) -> u64 {
     big_of_float(value)
 }
 
+/// The numerator or denominator of the fraction that a float is.
+#[no_mangle]
+pub extern "C" fn py_float_ratio(value: f64, denominator: u8, line: i64) -> u64 {
+    if value.is_nan() {
+        return raise(line, "ValueError: cannot convert NaN to integer ratio");
+    }
+    if value.is_infinite() {
+        return raise(line, "OverflowError: cannot convert Infinity to integer ratio");
+    }
+    // It is the mantissa times a power of two.
+    let bits = value.to_bits();
+    let (fraction, exponent) = (bits & ((1 << 52) - 1), (bits >> 52 & 0x7ff) as i32);
+    let mantissa = if exponent == 0 { fraction } else { fraction | 1 << 52 };
+    let halves = (1075 - exponent.max(1)).max(0) as u32;
+    if mantissa == 0 || halves <= mantissa.trailing_zeros() {
+        return if denominator == 0 { big_of_float(value) } else { big_of_i128(1) };
+    }
+    let common = mantissa.trailing_zeros();
+    if denominator == 0 {
+        let size = (mantissa >> common) as i128;
+        return big_of_i128(if value < 0.0 { -size } else { size });
+    }
+    match halves - common {
+        power @ 0..=100 => big_of_i128(1 << power),
+        power => new_big(false, shift_left(&[1], power as usize)),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn py_float_is_integer(value: f64) -> u8 {
+    (value.is_finite() && value.fract() == 0.0) as u8
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn py_big_add(a: u64, b: u64) -> u64 {
     if a & b & 1 != 0 {

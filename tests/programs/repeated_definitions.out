@@ -1,0 +1,36 @@
+one
+two
+2
+1
+2
+1 2 2 False False True A_4 <__main__.A_4 obj
+1 2 1
+P_6(x=1) P_6(x=2, y=5) True False
+Q_6(x=1, y=2, z=3)
+Q_7(x=1, z=2) P_7(a='s')
+A_8(x=1, y=2, z=3)
+(1, 2, 'outer_9.<locals>.A')
+2
+1
+5
+5
+1
+2
+20
+2
+3
+1
+1 2 False f_16 f_16
+P(x=1) P(x=1, y=2)
+<function f_18
+(1, 2)
+(1, 2)
+3
+1
+5 1
+5
+1
+class
+3
+1
+2

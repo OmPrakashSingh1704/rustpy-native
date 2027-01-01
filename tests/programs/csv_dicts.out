@@ -1,0 +1,8 @@
+{'name': 'Ann', 'age': '3'} Ann
+{'name': 'Bob', 'age': '4'} Bob
+['x', 'y'] [{'x': '1', 'y': '2'}] 1
+{'a': '1', 'b': '2', 'c': '-'}
+['a,b\r\n', '1,x\r\n', ',y\r\n', '2,z\r\n']
+dict contains fields not in fieldnames: 'c'
+30
+['n', 'sq'] [['0', '0'], ['1', '1'], ['2', '4'], ['3', '9'], ['4', '16']]

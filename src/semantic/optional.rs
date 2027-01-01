@@ -31,7 +31,7 @@ pub fn operand_error(op: BinaryOp, update: bool, left: &str, right: &str) -> Str
     }
 }
 
-fn fact(name: &str) -> String {
+pub(super) fn fact(name: &str) -> String {
     format!("{name}?")
 }
 
@@ -141,11 +141,39 @@ impl<'a> Analyzer<'a> {
         let unlike = unlike(cx.scoped(name));
         if let Some(known) = &mut cx.flow {
             known.remove(&unlike);
-            if matches!(ty, Type::Optional(_) | Type::None | Type::Unknown) {
+            // The type of an object includes None.
+            if ty.can_be_none() || ty == Type::Unknown {
                 known.remove(&fact);
             } else {
                 known.insert(fact);
             }
+        }
+    }
+
+    /// Whether an object is known not to be None, which its type does not say.
+    pub(super) fn is_certain(&self, cx: &Context, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::New { .. } => true,
+            ExprKind::Load { var, name, .. } => value.ty.is_nullable() && self.is_some(cx, *var, name),
+            ExprKind::Cast { value, .. } | ExprKind::Unwrap { value, .. } => self.is_certain(cx, value),
+            _ => false,
+        }
+    }
+
+    /// Remembers that a variable that was assigned now is not None.
+    pub(super) fn note_certain(&self, cx: &mut Context, name: &str) {
+        let fact = fact(cx.scoped(name));
+        if let Some(known) = &mut cx.flow {
+            known.insert(fact);
+        }
+    }
+
+    /// The same for all variables that one value was assigned to.
+    pub(super) fn note_certain_target(&self, cx: &mut Context, target: &ast::Expr) {
+        match &target.kind {
+            ast::ExprKind::Name(name) => self.note_certain(cx, name),
+            ast::ExprKind::Chain(targets) => targets.iter().for_each(|target| self.note_certain_target(cx, target)),
+            _ => {}
         }
     }
 
@@ -177,6 +205,9 @@ impl<'a> Analyzer<'a> {
             (ExprKind::None, _) if !same => of(b),
             _ => Vec::new(),
         };
+        if let Some(facts) = self.pattern_facts(cx, condition, outcome) {
+            return facts;
+        }
         match &condition.kind {
             ExprKind::Not(e) => self.facts(cx, e, !outcome),
             ExprKind::Truthy(e) if e.ty == Type::Bool => self.facts(cx, e, outcome),
@@ -208,6 +239,16 @@ impl<'a> Analyzer<'a> {
             ExprKind::Or(a, b) if !outcome => [self.facts(cx, a, false), self.facts(cx, b, false)].concat(),
             _ => Vec::new(),
         }
+    }
+
+    /// Whether this is a function and certainly not None.
+    pub(super) fn is_function(&self, cx: &Context, value: &Expr) -> bool {
+        matches!(value.ty, Type::Function(_))
+            && match &value.kind {
+                ExprKind::Function { .. } => true,
+                ExprKind::Load { var, name, checked: false } => self.is_some(cx, *var, name),
+                _ => false,
+            }
     }
 
     /// Prepares a value for a use that None does not allow. `message` is the

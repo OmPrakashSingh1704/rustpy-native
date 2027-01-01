@@ -53,6 +53,9 @@ pub(super) fn default_capture(function: &str, param: &str) -> String {
 
 /// The part of a function's name that is in the source.
 pub(super) fn label(key: &str) -> &str {
+    if key.contains(VERSION_MARK) {
+        return label(Box::leak(unversioned(key).into_boxed_str()));
+    }
     key.split(['@', MODULE_MARK]).next().unwrap()
 }
 
@@ -326,6 +329,10 @@ impl<'a> Scanner<'a, '_> {
 
     fn statement(&mut self, stmt: &'a ast::Stmt) -> Result<()> {
         match &stmt.kind {
+            // Those of the module that `analyze_with` found.
+            ast::StmtKind::FunctionDef(def) if self.frames.len() == 1 && def.decorators.is_empty() && self.functions.contains_key(&def.name) => {
+                self.function(def, def.name.clone(), stmt.pos)?;
+            }
             ast::StmtKind::FunctionDef(def) => {
                 def.decorators.iter().try_for_each(|expr| self.expr(expr))?;
                 self.function(def, nested_key(&def.name, stmt.pos), stmt.pos)?;

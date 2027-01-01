@@ -168,6 +168,7 @@ with FastAPI.
 - `async def`, `await`, and `asyncio` with `run`, `create_task`, `gather` and `sleep`
 - `if`/`elif`/`else`, `while`, `for` over ranges, lists, tuples, strings, dicts,
   `enumerate`, `zip` and `reversed`, `break`, `continue`, loop `else`
+- `match` with all kinds of patterns. `__match_args__` must be written out in the class
 - functions, also nested ones, with recursion, `global` and `nonlocal`; `lambda`;
   decorators of functions, with and without arguments
 - functions, methods, classes and builtins as values: `f = obj.method`,
@@ -196,6 +197,11 @@ with FastAPI.
 - modules: `import` of your own files and packages; `math` and `cmath`; parts of `random`,
   `sys`, `time`, `os` and `os.path`; `deque`, `Counter`, `defaultdict` and `OrderedDict` from
   `collections`; most of `itertools`; `datetime` with fixed time zones
+- annotations, which only help to type empty containers; type parameters, as in `def first[T](...)`,
+  `class Box[T]:` and `Box[int](1)`; `type Pair = ...` and other names for types, in annotations and
+  `isinstance`; from `typing`: `TypeVar`, `Generic`, `Protocol`, `TypedDict`, `NewType`, `cast`,
+  `overload`, `TYPE_CHECKING` and what only annotations use. Types have no value when the program
+  runs, so `print(Pair)` does not work
 - `namedtuple` and `typing.NamedTuple` at the top level of a file, with the names of the fields written out
 - `dataclasses`: `@dataclass` with its options except `weakref_slot`, `field`, `asdict`, `astuple`, `replace`, `fields`,
   `is_dataclass`, `InitVar` and `KW_ONLY`. Defaults cannot be read from the class, as in `Point.x`,
@@ -205,6 +211,14 @@ with FastAPI.
 - `functools`: `reduce`, `partial` and `wraps` of your own functions, `cache`, `lru_cache` and `cached_property`,
   `cmp_to_key` and `total_ordering`. Functions with a cache only take positional arguments
 - `abc`: `ABC`, `ABCMeta` and `abstractmethod`
+- `copy`, also of objects that refer to themselves, but without `__copy__` and `__deepcopy__`; `pathlib`, where
+  `PurePath` is the same as `Path`; `glob`, `fnmatch`, and parts of `shutil` and `tempfile`
+- `csv` with the three dialects that Python has; `base64` without Ascii85 and Base85; `binascii`;
+  `hashlib` with MD5, SHA-1, SHA-2 and SHA-3
+- `fractions`; `statistics` of integers and floats, without `NormalDist`, `kde` and `median_grouped`;
+  `contextmanager`, `suppress`, `closing` and `nullcontext` from `contextlib`
+- `bisect`, `heapq` and `textwrap`; `string` without `Formatter`; `operator` without `attrgetter`, `methodcaller`,
+  `abs`, `index`, `matmul` and `length_hint`
 - regular expressions: most of `re`, except for patterns of bytes, `\N{...}`
   and `Match.regs`. If a pattern has several groups, `findall` needs one that is a constant.
   Patterns that keep CPython busy for years end soon

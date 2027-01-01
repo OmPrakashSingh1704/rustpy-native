@@ -31,12 +31,17 @@ def rmdir(path):
     __os_change(path, 2)
 
 
+def fspath(path):
+    return __os_path(path)
+
+
 def makedirs(name, exist_ok=False):
-    head = path.dirname(name.rstrip("/\\") if _WINDOWS else name.rstrip("/"))
+    folder = __os_path(name)
+    head = path.dirname(folder.rstrip("/\\") if _WINDOWS else folder.rstrip("/"))
     if head and not path.exists(head):
         makedirs(head, True)
-    if not (exist_ok and path.isdir(name)):
-        __os_change(name, 1)
+    if not (exist_ok and path.isdir(folder)):
+        __os_change(folder, 1)
 
 
 def rename(src, dst):
@@ -49,6 +54,26 @@ def replace(src, dst):
 
 def listdir(path="."):
     return __os_list(path)
+
+
+def walk(top, topdown=True):
+    folder = __os_path(top)
+    try:
+        names = __os_list(folder)
+    except OSError:
+        return
+    folders = [name for name in names if path.isdir(path.join(folder, name))]
+    files = [name for name in names if not path.isdir(path.join(folder, name))]
+    if topdown:
+        yield folder, folders, files
+    # The program can have changed the list.
+    for name in folders:
+        inside = path.join(folder, name)
+        if not path.islink(inside):
+            for found in walk(inside, topdown):
+                yield found
+    if not topdown:
+        yield folder, folders, files
 
 
 def getcwd():

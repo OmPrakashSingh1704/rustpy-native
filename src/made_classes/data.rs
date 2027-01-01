@@ -131,6 +131,10 @@ impl Walker<'_> {
         let names: Vec<String> = given.iter().map(|field| format!("'{}', ", field.name)).collect();
         // The type checker reads this for `replace`.
         text += &format!("    @staticmethod\n    def {}():\n        return ({})\n", ARGUMENTS, names.concat());
+        if option(options, "match_args", true)? {
+            let places: Vec<String> = given.iter().filter(|field| !field.keyword_only).map(|field| format!("'{}', ", field.name)).collect();
+            text += &format!("    @staticmethod\n    def {}():\n        return ({})\n", MATCH_ARGS, places.concat());
+        }
         if frozen {
             text += &format!(
                 "    def {FROZEN}(self, name):\n        if name:\n            raise LIB_FrozenInstanceError_IN_dataclasses(f\"cannot assign to field {{name!r}}\")\n        return self\n"

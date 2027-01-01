@@ -1,0 +1,12 @@
+7 circle with 6 text
+Square False True False False
+Circle False True False False
+Door True False False True
+NamedDoor True True True True
+shut
+nothing to shut
+nothing to shut
+nothing to shut
+Protocols cannot be instantiated
+Can't instantiate abstract class Broken without an implementation for abstract method 'read'
+Can't instantiate abstract class Source without an implementation for abstract method 'read'

@@ -1,0 +1,41 @@
+5
+in
+t
+closed
+invalid literal for int() with base 10: 'x'
+fine
+none
+1
+2
+-1 1
+< a
+aa
+> a
+< b
+> b
+got inside
+quiet x
+end
+RuntimeError generator didn't yield
+body 2
+RuntimeError generator didn't stop
+body 3
+ValueError other
+body 4
+RuntimeError generator didn't stop after throw()
+body 5
+after 5
+body 6
+after 6
+stop s
+< o
+< i
+> i
+> o
+ooii
+< 0
+> 0
+< 1
+> 1
+< 2
+> 2

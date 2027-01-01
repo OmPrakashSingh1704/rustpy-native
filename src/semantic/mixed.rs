@@ -128,6 +128,11 @@ fn members_of(ty: Type) -> Option<&'static str> {
     })
 }
 
+/// Whether values of a builtin type have a method or attribute.
+pub(super) fn has_member(ty: Type, name: &str) -> bool {
+    members_of(ty).is_some_and(|all| all.split_whitespace().any(|member| member == name))
+}
+
 impl<'a> Analyzer<'a> {
     // ---- What is known about variables ----
 
@@ -165,6 +170,11 @@ impl<'a> Analyzer<'a> {
     fn fact_of(name: &str, types: &[Type]) -> String {
         let keys: Vec<String> = types.iter().map(|ty| key(*ty)).collect();
         format!("{}{}", types_fact(name), keys.join(" "))
+    }
+
+    /// That a variable has a value of this type now.
+    pub(super) fn fact_of_value(&self, name: &str, ty: Type) -> String {
+        Self::fact_of(name, &ty.members())
     }
 
     /// What the outcome of `isinstance` says about a variable.
@@ -635,6 +645,18 @@ impl<'a> Analyzer<'a> {
         (defines(a) && other(b)) || (defines(b) && other(a))
     }
 
+    /// Whether the types say that values are different, without asking any method.
+    pub(super) fn never_equal(&self, a: Type, b: Type) -> bool {
+        let alone = |ty: Type, other: Type| {
+            let Type::Class(class) = ty else { return false };
+            let is_builtin = !other.is_mixed() && !matches!(other, Type::Class(_) | Type::None | Type::Unknown | Type::Optional(_));
+            // A named tuple is equal to other tuples.
+            let asks = if self.has_plain_equality(class) { other.is_tuple() } else { self.has_method(class, "__eq__") };
+            is_builtin && !asks && class.0.value.is_none()
+        };
+        a.is_unlike(b) || a.is_other_kind(b) || alone(a, b) || alone(b, a)
+    }
+
     /// Types `left == right` or `left != right` for those.
     pub(super) fn equality(&mut self, cx: &mut Context, left: Expr, op: ast::CompareOp, right: Expr, pos: Pos) -> Result<Expr> {
         let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
@@ -643,13 +665,19 @@ impl<'a> Analyzer<'a> {
             let right = values.pop().expect("there are two");
             let left = values.remove(0);
             let ask = |ty| matches!(ty, Type::Class(class) if s.has_method(class, "__eq__"));
+            let is_row = |ty| matches!(ty, Type::Class(class) if s.has_plain_equality(class));
             let (object, other) = match (left.ty, right.ty) {
+                (a, b) if s.never_equal(a, b) => return Ok(boolean(ExprKind::Bool(differs))),
+                (a, b) if is_row(a) && b.is_tuple() || is_row(b) && a.is_tuple() => {
+                    let (row, other) = if is_row(a) { (left, right) } else { (right, left) };
+                    let row = Box::new(s.tuple_in(cx, row)?);
+                    return Ok(boolean(ExprKind::Compare { first: row, rest: vec![(op, other)] }));
+                }
                 (Type::Class(_), Type::Class(_)) | (Type::None, _) | (_, Type::None) => {
                     return Ok(boolean(ExprKind::Compare { first: Box::new(left), rest: vec![(op, right)] }));
                 }
                 (a, _) if ask(a) => (left, right),
                 (_, b) if ask(b) => (right, left),
-                (a, b) if a.is_unlike(b) => return Ok(boolean(ExprKind::Bool(differs))),
                 _ => return Ok(boolean(ExprKind::Compare { first: Box::new(left), rest: vec![(op, right)] })),
             };
             // The object could be None.

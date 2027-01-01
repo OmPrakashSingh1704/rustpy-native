@@ -138,6 +138,8 @@ pub(super) fn known(condition: &Expr) -> Option<bool> {
             _ => return None,
         };
         match value.ty {
+            // See `is_function`.
+            Type::Function(_) if matches!(&value.kind, ExprKind::Unwrap { value, .. } if is_loaded(value)) => Some(false),
             Type::Class(_) | Type::Function(_) | Type::Unknown => None,
             Type::Optional(_) => None,
             ty => is_loaded(value).then_some(ty == Type::None),

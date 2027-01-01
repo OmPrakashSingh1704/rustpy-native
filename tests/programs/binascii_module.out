@@ -1,0 +1,242 @@
+ b''
+ b''
+A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+= b''
+= Leading padding not allowed
+  b''
+  Only base64 data is allowed
+AA Incorrect padding
+AA Incorrect padding
+A= Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A= Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A  Only base64 data is allowed
+=A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=A Leading padding not allowed
+== b''
+== Leading padding not allowed
+=  b''
+=  Leading padding not allowed
+ A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ A Only base64 data is allowed
+ = b''
+ = Only base64 data is allowed
+   b''
+   Only base64 data is allowed
+AAA Incorrect padding
+AAA Incorrect padding
+AA= Incorrect padding
+AA= Incorrect padding
+AA  Incorrect padding
+AA  Only base64 data is allowed
+A=A Incorrect padding
+A=A Discontinuous padding not allowed
+A== Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A== Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=  Only base64 data is allowed
+A A Incorrect padding
+A A Only base64 data is allowed
+A = Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A = Only base64 data is allowed
+A   Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A   Only base64 data is allowed
+=AA Incorrect padding
+=AA Leading padding not allowed
+=A= Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=A= Leading padding not allowed
+=A  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=A  Leading padding not allowed
+==A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+==A Leading padding not allowed
+=== b''
+=== Leading padding not allowed
+==  b''
+==  Leading padding not allowed
+= A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+= A Leading padding not allowed
+= = b''
+= = Leading padding not allowed
+=   b''
+=   Leading padding not allowed
+ AA Incorrect padding
+ AA Only base64 data is allowed
+ A= Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ A= Only base64 data is allowed
+ A  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ A  Only base64 data is allowed
+ =A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ =A Only base64 data is allowed
+ == b''
+ == Only base64 data is allowed
+ =  b''
+ =  Only base64 data is allowed
+  A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+  A Only base64 data is allowed
+  = b''
+  = Only base64 data is allowed
+    b''
+    Only base64 data is allowed
+AAAA b'\x00\x00\x00'
+AAAA b'\x00\x00\x00'
+AAA= b'\x00\x00'
+AAA= b'\x00\x00'
+AAA  Incorrect padding
+AAA  Only base64 data is allowed
+AA=A Incorrect padding
+AA=A Discontinuous padding not allowed
+AA== b'\x00'
+AA== b'\x00'
+AA=  Incorrect padding
+AA=  Only base64 data is allowed
+AA A Incorrect padding
+AA A Only base64 data is allowed
+AA = Incorrect padding
+AA = Only base64 data is allowed
+AA   Incorrect padding
+AA   Only base64 data is allowed
+A=AA Incorrect padding
+A=AA Discontinuous padding not allowed
+A=A= Incorrect padding
+A=A= Discontinuous padding not allowed
+A=A  Incorrect padding
+A=A  Discontinuous padding not allowed
+A==A Incorrect padding
+A==A Discontinuous padding not allowed
+A=== Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=== Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==  Only base64 data is allowed
+A= A Incorrect padding
+A= A Only base64 data is allowed
+A= = Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A= = Only base64 data is allowed
+A=   Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=   Only base64 data is allowed
+A AA Incorrect padding
+A AA Only base64 data is allowed
+A A= Incorrect padding
+A A= Only base64 data is allowed
+A A  Incorrect padding
+A A  Only base64 data is allowed
+A =A Incorrect padding
+A =A Only base64 data is allowed
+A == Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A == Only base64 data is allowed
+A =  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A =  Only base64 data is allowed
+A  A Incorrect padding
+A  A Only base64 data is allowed
+A  = Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A  = Only base64 data is allowed
+A    Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A    Only base64 data is allowed
+=AAA Incorrect padding
+=AAA Leading padding not allowed
+=AA= Incorrect padding
+=AA= Leading padding not allowed
+=AA  Incorrect padding
+=AA  Leading padding not allowed
+=A=A Incorrect padding
+=A=A Leading padding not allowed
+=A== Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=A== Leading padding not allowed
+=A=  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=A=  Leading padding not allowed
+=A A Incorrect padding
+=A A Leading padding not allowed
+=A = Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=A = Leading padding not allowed
+=A   Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=A   Leading padding not allowed
+==AA Incorrect padding
+==AA Leading padding not allowed
+==A= Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+==A= Leading padding not allowed
+==A  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+==A  Leading padding not allowed
+===A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+===A Leading padding not allowed
+==== b''
+==== Leading padding not allowed
+===  b''
+===  Leading padding not allowed
+== A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+== A Leading padding not allowed
+== = b''
+== = Leading padding not allowed
+==   b''
+==   Leading padding not allowed
+= AA Incorrect padding
+= AA Leading padding not allowed
+= A= Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+= A= Leading padding not allowed
+= A  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+= A  Leading padding not allowed
+= =A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+= =A Leading padding not allowed
+= == b''
+= == Leading padding not allowed
+= =  b''
+= =  Leading padding not allowed
+=  A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=  A Leading padding not allowed
+=  = b''
+=  = Leading padding not allowed
+=    b''
+=    Leading padding not allowed
+ AAA Incorrect padding
+ AAA Only base64 data is allowed
+ AA= Incorrect padding
+ AA= Only base64 data is allowed
+ AA  Incorrect padding
+ AA  Only base64 data is allowed
+ A=A Incorrect padding
+ A=A Only base64 data is allowed
+ A== Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ A== Only base64 data is allowed
+ A=  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ A=  Only base64 data is allowed
+ A A Incorrect padding
+ A A Only base64 data is allowed
+ A = Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ A = Only base64 data is allowed
+ A   Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ A   Only base64 data is allowed
+ =AA Incorrect padding
+ =AA Only base64 data is allowed
+ =A= Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ =A= Only base64 data is allowed
+ =A  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ =A  Only base64 data is allowed
+ ==A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ ==A Only base64 data is allowed
+ === b''
+ === Only base64 data is allowed
+ ==  b''
+ ==  Only base64 data is allowed
+ = A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+ = A Only base64 data is allowed
+ = = b''
+ = = Only base64 data is allowed
+ =   b''
+ =   Only base64 data is allowed
+  AA Incorrect padding
+  AA Only base64 data is allowed
+  A= Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+  A= Only base64 data is allowed
+  A  Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+  A  Only base64 data is allowed
+  =A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+  =A Only base64 data is allowed
+  == b''
+  == Only base64 data is allowed
+  =  b''
+  =  Only base64 data is allowed
+   A Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+   A Only base64 data is allowed
+   = b''
+   = Only base64 data is allowed
+     b''
+     Only base64 data is allowed

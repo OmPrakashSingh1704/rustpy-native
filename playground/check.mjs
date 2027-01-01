@@ -54,7 +54,7 @@ for (const { name, source } of examples) {
 
 // These need files or input, the last digits of the system's math library, or a
 // larger stack than in a browser.
-const LEFT_OUT = ["arithmetic", "bytes", "combined_files", "exception_files", "file_encodings", "file_objects", "files", "generator_modules", "json_deep", "json_files", "math_module", "system_module"];
+const LEFT_OUT = ["arithmetic", "bytes", "combined_files", "csv_dicts", "exception_files", "file_encodings", "file_objects", "files", "generator_modules", "json_deep", "json_files", "math_module", "pathlib_module", "system_module"];
 const tests = new URL("../tests/programs/", import.meta.url);
 const names = readdirSync(tests).filter((name) => name.endsWith(".py")).map((name) => name.slice(0, -3));
 const chosen = names.filter((name) => !LEFT_OUT.includes(name));
