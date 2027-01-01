@@ -19,7 +19,7 @@ body {
   margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 system-ui, sans-serif;
 }
 /* Leaves a glimpse of what follows. */
-.app { height: 100vh; height: 100dvh; min-height: 640px; display: flex; flex-direction: column; }
+.app { height: 100vh; height: 100dvh; min-height: 760px; display: flex; flex-direction: column; }
 header { display: flex; flex-wrap: wrap; gap: 8px 40px; justify-content: space-between; align-items: end; padding: 16px 20px 12px; }
 h1 { margin: 0; font: 700 22px/1.2 var(--code); color: var(--rust); display: flex; align-items: center; gap: 10px; }
 header p { margin: 4px 0 0; max-width: 62ch; color: var(--quiet); }
@@ -76,7 +76,8 @@ footer.error { color: var(--bad); }
 .race a { justify-self: start; }
 .race[hidden] { display: none; }
 #add-third { justify-self: start; grid-column: 1 / -1; font-size: 13px; }
-.native-times { margin: 12px 20px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+/* Below the first screen, so that it takes no height from the editor. */
+.native-times { margin: 0 20px 20px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 .native-times h2 { margin: 0; font-size: 15px; }
 .native-times p { margin: 2px 0 8px; max-width: 80ch; }
 .native-times small { display: block; margin-top: 8px; max-width: 100ch; font-size: 13px; color: var(--quiet); }
@@ -88,7 +89,7 @@ th:first-child { padding-left: 0; text-align: left; }
 th:last-child, td:last-child { padding-right: 0; }
 tbody th span { margin-left: 8px; color: var(--quiet); font-size: 13px; }
 @media (max-width: 800px) {
-  .native-times { margin: 12px 12px 0; }
+  .native-times { margin: 0 12px 12px; }
   tbody th span { display: none; }
   .app { height: auto; }
   .speed { margin: 12px 12px 0; grid-template-columns: 1fr; }
