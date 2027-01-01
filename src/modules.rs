@@ -10,7 +10,7 @@
 //! functions of the runtime, whose names start with two underscores.
 
 use crate::copies::{is_copied, original, Copies};
-use crate::error::{err, CompileError, Pos, Result, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, RANGE, SLICE};
+use crate::error::{err, CompileError, Pos, Result, ASYNCIO, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, RANGE, SLICE};
 use crate::lexer::{self, token::{Token, TokenKind}};
 use crate::made_classes::{self, Registry};
 use crate::named_tuples;
@@ -74,9 +74,6 @@ const UNPACKING: &[(&str, Option<&str>)] = &[
     ("abs", None),
 ];
 
-/// Its functions are builtins of the compiler, so there is no file for it.
-const ASYNCIO: &str = "asyncio";
-
 /// The files of a program.
 pub struct Sources {
     /// Where to look for modules. Without it, only library modules exist.
@@ -124,12 +121,20 @@ impl Sources {
 }
 
 /// What an imported name stands for.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Binding {
     Module(usize),
     Name(String),
     /// The module `typing`.
     Typing,
+    /// The module `asyncio`, for which there is no file.
+    Asyncio,
+}
+
+impl Binding {
+    fn is_asyncio(&self) -> bool {
+        matches!(self, Binding::Asyncio) || matches!(self, Binding::Name(name) if name.ends_with(ASYNCIO))
+    }
 }
 
 struct Unit {
@@ -217,6 +222,35 @@ fn is_public(name: &str) -> bool {
     !name.starts_with('_')
 }
 
+/// Rejects what `asyncio` does not have here.
+pub(crate) fn check_asyncio_name(name: &str, pos: Pos) -> Result<()> {
+    match name {
+        "run" | "create_task" | "gather" | "sleep" => Ok(()),
+        _ => err(pos, format!("'asyncio.{name}' is not supported yet; there are run, create_task, gather and sleep")),
+    }
+}
+
+/// Collects the names that functions and classes declare as `global`.
+fn declared(body: &[Stmt], out: &mut HashSet<String>) {
+    for stmt in body {
+        if let StmtKind::FunctionDef(FunctionDef { body, .. }) | StmtKind::ClassDef(ClassDef { body, .. }) = &stmt.kind {
+            global_names(body, out);
+            declared(body, out);
+        }
+        stmt.parts().1.into_iter().for_each(|block| declared(block, out));
+    }
+}
+
+/// Collects the names of functions and classes, also in blocks.
+fn defined(body: &[Stmt], out: &mut HashSet<String>) {
+    for stmt in body {
+        if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
+            out.insert(name.clone());
+        }
+        stmt.parts().1.into_iter().for_each(|block| defined(block, out));
+    }
+}
+
 /// The arguments of a call that ends the program.
 fn exit_arguments(expr: &Expr) -> Option<Vec<Expr>> {
     match &expr.kind {
@@ -301,15 +335,6 @@ impl Loader<'_> {
         let mut variables = HashSet::new();
         let mut definitions = HashSet::new();
         assigned_names(&body, &mut variables);
-        fn declared(body: &[Stmt], out: &mut HashSet<String>) {
-            for stmt in body {
-                if let StmtKind::FunctionDef(FunctionDef { body, .. }) | StmtKind::ClassDef(ClassDef { body, .. }) = &stmt.kind {
-                    global_names(body, out);
-                    declared(body, out);
-                }
-                stmt.parts().1.into_iter().for_each(|block| declared(block, out));
-            }
-        }
         declared(&body, &mut variables);
         for stmt in &body {
             if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
@@ -342,6 +367,9 @@ impl Loader<'_> {
             self.find("_builtins", Pos::default())?;
         }
         let imports = self.load_imports(unit, &body)?;
+        if imports.iter().any(|(_, binding, _)| binding.is_asyncio()) {
+            self.check_asyncio(unit, &body, HashMap::new())?;
+        }
         // What a module assigns itself is a variable, also if it is imported too.
         for (name, binding, copied) in imports {
             if copied {
@@ -376,6 +404,48 @@ impl Loader<'_> {
             names.extend(self.imported(unit, stmt)?);
         }
         Ok(names)
+    }
+
+    /// A name has one meaning in a whole scope: its own variable or function, or else the
+    /// last import. Rejects scopes where that is wrong for something from `asyncio`.
+    /// `known` has the parameters; imported names have a binding.
+    fn check_asyncio(&mut self, unit: usize, body: &[Stmt], mut known: HashMap<String, Option<Binding>>) -> Result<()> {
+        // Imports from `asyncio` that something may have used already. A function of
+        // that name would count from the start.
+        let mut used = HashSet::new();
+        for stmt in body {
+            let clash = |name: &str| {
+                err(stmt.pos, format!("'{name}' is imported from 'asyncio' and also something else in this scope; give one of them another name"))
+            };
+            let block = std::slice::from_ref(stmt);
+            let mut own = HashSet::new();
+            defined(block, &mut own);
+            if let Some(name) = own.intersection(&used).next() {
+                return clash(name);
+            }
+            assigned_names(block, &mut own);
+            global_names(block, &mut own);
+            declared(block, &mut own);
+            known.extend(own.into_iter().map(|name| (name, None)));
+            for (name, binding, _) in self.load_imports(unit, block)? {
+                let is_asyncio = binding.is_asyncio();
+                let new = Some(binding);
+                match known.get(&name) {
+                    Some(old) if *old != new && (is_asyncio || old.as_ref().is_some_and(Binding::is_asyncio)) => return clash(&name),
+                    _ => known.insert(name, new),
+                };
+            }
+            let runs = match &stmt.kind {
+                StmtKind::Import(_) | StmtKind::ImportFrom { .. } => false,
+                StmtKind::FunctionDef(def) => !def.decorators.is_empty() || def.params.iter().any(|param| param.default.is_some()),
+                _ => true,
+            };
+            if runs {
+                let from_asyncio = known.iter().filter(|(_, binding)| binding.as_ref().is_some_and(Binding::is_asyncio));
+                used.extend(from_asyncio.map(|(name, _)| name.clone()));
+            }
+        }
+        Ok(())
     }
 
     fn is_global(&self, unit: usize, name: &str) -> bool {
@@ -495,10 +565,8 @@ impl Loader<'_> {
         match &stmt.kind {
             StmtKind::Import(names) => {
                 for ImportedName { name, alias, pos } in names {
-                    if name == ASYNCIO {
-                        if alias.is_some() {
-                            return err(*pos, "'asyncio' cannot have another name here; use 'import asyncio'");
-                        }
+                    if name == "asyncio" {
+                        found.push((alias.clone().unwrap_or(name.clone()), Binding::Asyncio, false));
                         continue;
                     }
                     if TYPING.contains(&name.as_str()) {
@@ -520,8 +588,11 @@ impl Loader<'_> {
                     found.push((alias.clone().unwrap_or(name.clone()), Binding::Name(name.clone()), false));
                 }
             }
-            StmtKind::ImportFrom { level: 0, module, .. } if module == ASYNCIO => {
-                return err(stmt.pos, "names cannot be imported from 'asyncio'; use 'import asyncio'");
+            StmtKind::ImportFrom { level: 0, module, names } if module == "asyncio" => {
+                for ImportedName { name, alias, pos } in names {
+                    check_asyncio_name(name, *pos)?;
+                    found.push((alias.clone().unwrap_or(name.clone()), Binding::Name(format!("{name}{ASYNCIO}")), false));
+                }
             }
             StmtKind::ImportFrom { level, module, names } => {
                 let full = self.absolute(unit, *level, module, stmt.pos)?;
@@ -797,6 +868,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
         match self.module(object)? {
             None | Some(Binding::Name(_)) => Ok(None),
             Some(Binding::Typing) => Ok(Some(name.into())),
+            Some(Binding::Asyncio) => Ok(Some(format!("{name}{ASYNCIO}"))),
             Some(Binding::Module(unit)) if name == "__name__" => Ok(Some(format!("'{}", self.loader.units[unit].name))),
             Some(Binding::Module(unit)) => match self.loader.member(unit, name, pos)? {
                 Binding::Name(mut name) => {
@@ -841,14 +913,13 @@ impl<'l, 'a> Resolver<'l, 'a> {
         annotation.args.iter_mut().for_each(|arg| self.annotation(arg));
     }
 
-    /// The assignments that `from module import variable` consists of, and what
-    /// stays of `import asyncio`.
+    /// The assignments that `from module import variable` consists of.
     fn copies(&mut self, stmt: &Stmt) -> Result<Vec<Stmt>> {
         let mut out = Vec::new();
-        if matches!(&stmt.kind, StmtKind::Import(names) if names.iter().any(|item| item.name == ASYNCIO)) {
-            out.push(Stmt { kind: StmtKind::ImportAsyncio, pos: stmt.pos });
-        }
         for (name, binding, copied) in self.loader.imported(self.unit, stmt)? {
+            if binding.is_asyncio() {
+                continue;
+            }
             // The importer can also use the name for a variable of its own.
             let (Binding::Name(from), true) = (binding, copied || self.is_variable(&name)) else { continue };
             let mut target = name;
@@ -1072,7 +1143,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 }
             }
             StmtKind::Import(_) | StmtKind::ImportFrom { .. } => unreachable!("handled by `block`"),
-            StmtKind::Nonlocal(_) | StmtKind::ImportAsyncio | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } => {}
+            StmtKind::Nonlocal(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass | StmtKind::Declare { .. } => {}
         }
         Ok(())
     }
@@ -1143,6 +1214,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
         }
         let member = self.member(object, name, pos)?;
+        if let Some(function) = member.as_ref().and_then(|member| member.strip_suffix(ASYNCIO)) {
+            return err(pos, format!("'asyncio.{function}' cannot be changed"));
+        }
         if let (Some(name), Some(assigned)) = (&member, self.assigned.last_mut()) {
             assigned.push(name.clone());
         }
@@ -1174,6 +1248,10 @@ impl<'l, 'a> Resolver<'l, 'a> {
         }
         let mut scope = HashMap::new();
         self.imports(&def.body, &mut scope)?;
+        if self.loader.load_imports(self.unit, &def.body)?.iter().any(|(_, binding, _)| binding.is_asyncio()) {
+            let params = def.params.iter().map(|param| (param.name.clone(), None)).collect();
+            self.loader.check_asyncio(self.unit, &def.body, params)?;
+        }
         let mut names: HashSet<String> = def.params.iter().map(|param| param.name.clone()).collect();
         assigned_names(&def.body, &mut names);
         fn nested(body: &[Stmt], names: &mut HashSet<String>) {

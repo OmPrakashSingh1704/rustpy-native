@@ -276,6 +276,8 @@ macro_rules! runtime_errors {
 runtime_errors! {
     set_remove: "s = {(1, 'a')}\ns.remove((2, 'b'))"
         => "line 3: KeyError: (2, 'b')";
+    set_remove_set: "s = {1}\nsets = {frozenset([2])}\nsets.remove(s)"
+        => "line 4: KeyError: {1}";
     set_pop_empty: "s = {1}\ns.pop()\ns.pop()"
         => "line 4: KeyError: 'pop from an empty set'";
     set_changed_in_loop: "s = {1, 2, 3}\nfor x in s:\n  s.add(x + 10)"
@@ -479,9 +481,24 @@ fn generator_errors() {
     assert_eq!(error("def f(): yield 1\nprint(len(f()))\n"), "2:7 len() does not support iterator[int] here");
     assert_eq!(error("asyncio.run(5)\n"), "1:1 name 'asyncio' is not defined");
     assert_eq!(error("import asyncio\nasyncio.run(5)\n"), "2:8 asyncio.run() needs a coroutine, not int");
-    assert!(error("import asyncio\nasyncio.wait_for(1, 2)\n").contains("'asyncio.wait_for' is not supported yet"));
-    assert!(error("from asyncio import run\n").contains("use 'import asyncio'"));
-    assert!(error("import asyncio as a\n").contains("use 'import asyncio'"));
+    assert!(error("import asyncio\nasyncio.wait_for(1, timeout=2)\n").contains("'asyncio.wait_for' is not supported yet"));
+    let known = "is not supported yet; there are run, create_task, gather and sleep";
+    assert_eq!(error("from asyncio import run, Queue\n"), format!("1:26 'asyncio.Queue' {known}"));
+    assert_eq!(error("from asyncio import *\n"), format!("1:21 'asyncio.*' {known}"));
+    assert_eq!(error("import asyncio as aio\naio.Queue()\n"), format!("2:4 'asyncio.Queue' {known}"));
+    assert_eq!(error("import asyncio as aio\nasyncio.run(5)\n"), "2:1 name 'asyncio' is not defined");
+    assert_eq!(error("import asyncio as aio\nx = aio\n"), "2:5 'aio' is a module, which can only be used as in 'aio.something'");
+    assert_eq!(error("import asyncio as aio\naio.run = 5\n"), "2:1 'asyncio.run' cannot be changed");
+    for value in ["from asyncio import run as go\nf = go\n", "import asyncio\nf = asyncio.run\n"] {
+        assert!(error(value).ends_with("'asyncio.run' can only be called, not used as a value"));
+    }
+    // Names whose meaning changes in a way that the compiler does not see.
+    for clash in ["def run(x): pass\nfrom asyncio import run\n", "run = 5\nimport asyncio as run\n", "from asyncio import run\nprint()\ndef run(x): pass\n",
+        "from asyncio import run\nfrom math import sqrt as run\n", "try:\n  from asyncio import run\nexcept ImportError:\n  run = None\n",
+        "def f(run):\n  from asyncio import run\nf(1)\n",
+        "def f():\n  from asyncio import run\n  from math import sqrt as run\nf()\n", "def f():\n  if 1:\n    class run: pass\n  from asyncio import run\nf()\n", "def f():\n  global run\n  from asyncio import run\nf()\n"] {
+        assert!(error(clash).contains("'run' is imported from 'asyncio' and also something else in this scope"), "{clash}");
+    }
 }
 
 #[test]
@@ -740,6 +757,8 @@ fn everyday_type_errors() {
     assert_eq!(error("x = 1.5 << 1\n"), "1:9 unsupported operand types for <<: float and int");
     assert_eq!(error("a, *b, c = (1,)\n"), "1:1 cannot unpack 1 values into at least 2 targets");
     assert_eq!(error("frozenset([1]).add(2)\n"), "1:15 frozenset[int] has no method 'add'");
+    assert_eq!(error("{frozenset([1])}.add({1})\n"), "1:22 set[int] cannot be in a set, because it can change");
+    assert_eq!(error("{1} in {frozenset([1]): 2}\n"), "1:1 set[int] cannot be a dict key, because it can change");
     assert_eq!(error("x = [1]\ntuple(x)[0] = 2\n"), "2:1 tuples cannot be changed");
     assert_eq!(error("'a'.nope()\n"), "1:4 method 'nope' of str with 0 argument(s) is not supported yet");
     assert_eq!(error("(x := 1) + (x := 'a')\n"), "1:10 unsupported operand types for +: int and str");
@@ -844,6 +863,8 @@ fn import_errors() {
     assert_eq!(error("from math import foo\n"), "1:18 'math.foo' is not supported yet, or does not exist");
     assert_eq!(error("import math\nx = math\n"), "2:5 'math' is a module, which can only be used as in 'math.something'");
     assert_eq!(error("import math\nmath.sqrt('a')\n"), "2:11 this must be float, not str");
+    assert_eq!(error("import random\nrandom.choices('ab', 3)\n"), "2:7 in this call of a library function: cannot iterate over int");
+    assert_eq!(error("import random\nrandom.sample('ab', 2, [1, 1])\n"), "2:7 'sample' takes 2 argument(s), got 3");
     assert_eq!(error("print(1, file=5)\n"), "1:15 print() needs an object with a method 'write' here, not int");
     assert_eq!(error("def f(math):\n  return math.pi\nimport math\nf(1)\n"), "2:14 int has no attribute 'pi'");
     let (_dir, mut sources) = folder(&[("main.py", "def f():\n  import other\nf()\n"), ("other.py", "")]);

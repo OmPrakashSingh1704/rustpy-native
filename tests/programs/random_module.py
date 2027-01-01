@@ -36,6 +36,8 @@ def attempt(action):
         print("ValueError", error)
     except IndexError as error:
         print("IndexError", error)
+    except (TypeError, OverflowError) as error:
+        print(type(error).__name__, error)
 
 
 nothing: list[int] = []
@@ -44,3 +46,29 @@ attempt(lambda: random.randrange(0))
 attempt(lambda: random.randrange(1, 5, 0))
 attempt(lambda: random.choice(nothing))
 attempt(lambda: len(random.sample([1, 2], 3)))
+
+# Cumulative weights and counts
+random.seed(3)
+print(random.choices("abc", cum_weights=[1, 3, 9], k=10), random.choices([1, 2], None, cum_weights=(0.5, 2)))
+print(random.choices("abc", [2 ** 53, 1, 2 ** 60], k=4), random.choices("abc", (w * w for w in range(3)), k=4), random.choices("abc", [True, False, 2.5], k=4))
+print(random.sample(["red", "blue"], 5, counts=[4, 2]), random.sample("abc", counts=(1000, 1, 3000), k=12))
+print(random.sample("ab", 3, counts=[2 ** 62, 2 ** 61]), random.sample("abc", 2, counts=[True, False, True]), random.sample(nothing, 0, counts=nothing))
+maybe = [None, [1, 5]]
+for weights in maybe:
+    for cum_weights in maybe:
+        attempt(lambda: random.choices("ab", weights, cum_weights=cum_weights, k=3))
+    attempt(lambda: random.sample("ab", 2, counts=weights))
+attempt(lambda: random.choices("ab", cum_weights=[1, 2, 3]))
+attempt(lambda: random.choices("ab", cum_weights=[1, 0]))
+attempt(lambda: random.choices("ab", cum_weights=[1, float("inf")]))
+attempt(lambda: random.choices("ab", [float("nan"), 1]))
+attempt(lambda: random.choices(nothing, nothing))
+attempt(lambda: random.choices(nothing, cum_weights=nothing))
+attempt(lambda: random.sample("ab", 1, counts=[1]))
+attempt(lambda: random.sample("ab", 1, counts=[1, 2.0]))
+attempt(lambda: random.sample("ab", 1, counts=[1, -2]))
+attempt(lambda: random.sample("ab", 1, counts=[0, 0]))
+attempt(lambda: random.sample("ab", 4, counts=[1, 2]))
+attempt(lambda: random.sample("ab", 1, counts=[2 ** 62, 2 ** 62]))
+attempt(lambda: random.sample({0: "a", 1: "b"}, 1, counts=[1, 2]))
+print(random.random())

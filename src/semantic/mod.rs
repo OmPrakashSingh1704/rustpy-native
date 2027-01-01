@@ -30,8 +30,9 @@ mod sets;
 mod text;
 pub mod typed;
 
-use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, LOCALS, MODULE_MARK, RANGE, SLICE};
+use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, ASYNCIO, LOCALS, MODULE_MARK, RANGE, SLICE};
 use crate::made_classes;
+use crate::modules::check_asyncio_name;
 use crate::named_tuples::TUPLE;
 use crate::parser::ast::{self, BinaryOp, LogicalOp, UnaryOp};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -166,7 +167,6 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         module_cells,
         callables: Vec::new(),
         live: Vec::new(),
-        has_asyncio: exceptions::any_statement(&module.body, &|stmt| matches!(stmt.kind, ast::StmtKind::ImportAsyncio)),
         uses_not_implemented: exceptions::any_statement(&module.body, &|stmt| {
             matches!(&stmt.kind, ast::StmtKind::Return(Some(value)) if exceptions::gives_not_implemented(value))
         }),
@@ -485,8 +485,6 @@ struct Analyzer<'a> {
     callables: Vec<Callable>,
     /// Which instances the finished program needs. Set before the last round.
     live: Vec<bool>,
-    /// Whether the program imports `asyncio`.
-    has_asyncio: bool,
     /// Whether the program contains `return NotImplemented`.
     uses_not_implemented: bool,
     exceptions: exceptions::Known,
@@ -941,6 +939,10 @@ impl<'a> Analyzer<'a> {
             if self.functions.contains_key(name) || BUILTINS.contains(&name) || SEQUENCE_BUILTINS.contains(&name) {
                 return err(pos, format!("function '{name}' can only be called, not used as a value"));
             }
+            if let Some(name) = name.strip_suffix(ASYNCIO) {
+                check_asyncio_name(name, pos)?;
+                return err(pos, format!("'asyncio.{name}' can only be called, not used as a value"));
+            }
             return err(pos, format!("name '{name}' is not defined"));
         };
         let checked = cx.flow.as_ref().is_some_and(|assigned| !assigned.contains(cx.scoped(name)));
@@ -1085,7 +1087,7 @@ impl<'a> Analyzer<'a> {
     fn statement(&mut self, cx: &mut Context, stmt: &ast::Stmt) -> Result<Option<Stmt>> {
         let pos = stmt.pos;
         Ok(Some(match &stmt.kind {
-            ast::StmtKind::Pass | ast::StmtKind::Declare { .. } | ast::StmtKind::ImportAsyncio | ast::StmtKind::Global(_) | ast::StmtKind::Nonlocal(_) => return Ok(None),
+            ast::StmtKind::Pass | ast::StmtKind::Declare { .. } | ast::StmtKind::Global(_) | ast::StmtKind::Nonlocal(_) => return Ok(None),
             ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom { .. } => unreachable!("`modules` resolves imports"),
             ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) | ast::StmtKind::If { .. } | ast::StmtKind::Delete(_) => unreachable!("handled by `block`"),
             ast::StmtKind::Expr(expr) => {
@@ -1890,9 +1892,6 @@ impl<'a> Analyzer<'a> {
             return Ok(call);
         }
         if let Some(call) = self.class_call(cx, object, name, args, keywords, pos)? {
-            return Ok(call);
-        }
-        if let Some(call) = self.asyncio_call(cx, object, name, args, keywords, pos)? {
             return Ok(call);
         }
         let object = Box::new(self.expr(cx, object)?);
@@ -3471,7 +3470,10 @@ impl<'a> Analyzer<'a> {
                 return self.call_with(cx, callee, args, keywords, pos);
             }
             ast::ExprKind::Call { function, args, keywords } => {
-                return self.call(cx, function, args, keywords, pos);
+                return match function.strip_suffix(ASYNCIO) {
+                    Some(name) => self.asyncio_call(cx, name, args, keywords, pos),
+                    None => self.call(cx, function, args, keywords, pos),
+                };
             }
         };
         Ok(Expr { kind, ty, pos })
@@ -3730,6 +3732,9 @@ impl<'a> Analyzer<'a> {
         let mixed = item.ty.is_mixed() && !inside.is_mixed() && !matches!(container.ty, Type::Class(_) | Type::Unknown);
         if mixed || container.ty.is_mixed() {
             return self.mixed_contains(cx, item, container, negated, pos);
+        }
+        if container.ty.is_set() {
+            item = self.set_key(cx, &container, item);
         }
         if (container.ty.is_set() || matches!(container.ty, Type::List(_) | Type::Dict(..))) && item.ty != Type::None && inside.is_unlike(item.ty) {
             if let (false, Some(reason)) = (matches!(container.ty, Type::List(_)), item.ty.unhashable()) {

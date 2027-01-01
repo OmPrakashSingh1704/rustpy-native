@@ -23,6 +23,8 @@ caught bad value -1 AreaError
 []
 again bad value -1
 True 42
+(1, 2) main's run main's aio [1] x!deep
+3 4 5
 Report(size=3, name='a')
 Report.__init__() got an unexpected keyword argument 'color'
 the main program

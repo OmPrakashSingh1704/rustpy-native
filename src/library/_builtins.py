@@ -62,6 +62,14 @@ def _merge(first, second):
     return result
 
 
+# sets.remove(key), where the key is a set
+def _remove_set(sets, key):
+    size = len(sets)
+    sets.discard(key)
+    if len(sets) == size:
+        raise KeyError(key)
+
+
 # f(**first, **second)
 def _join_options(first, second):
     result = {}

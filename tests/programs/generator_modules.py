@@ -58,3 +58,62 @@ async def main():
 
 
 print(asyncio.run(main()))
+
+import asyncio as aio
+from asyncio import create_task, gather, run, run as start, sleep as pause
+
+
+async def slow(n):
+    await pause(0)
+    return n
+
+
+async def both():
+    task = create_task(slow(1))
+    return await task, await gather(slow(2), slow(3)), await aio.gather(*[slow(4), slow(5)])
+
+
+print(run(both()), aio.run(slow(6)), start(slow(7)))
+
+
+# The names can mean something else in a scope.
+class Runner:
+    run = 5
+    pause = run + 1
+
+    def start(self, aio):
+        return aio, run(slow(Runner.run)), self.pause
+
+
+def parameters(asyncio, run):
+    return asyncio.start(run), aio.run(slow(run))
+
+
+def local_function():
+    def run(x):
+        return f"ran {x}"
+    aio = [1, 2]
+    return run(aio)
+
+
+def local_import():
+    import asyncio as loop
+    from asyncio import run as go
+
+    def inner():
+        return loop.run(slow(8)), go(slow(9))
+    return inner()
+
+
+print(parameters(Runner(), 10), local_function(), local_import(), [run for run in range(3)])
+
+# Here the last one counts.
+from asyncio import sleep as later, gather as group
+
+
+def group(x):
+    return x * 2
+
+
+later = "now"
+print(group(4), later.upper())
