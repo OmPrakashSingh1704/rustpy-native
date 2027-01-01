@@ -132,6 +132,7 @@ programs!(
     dict_ends,
     dict_sizes,
     dicts,
+    direct_numbers,
     encodings,
     enum_values,
     enums,

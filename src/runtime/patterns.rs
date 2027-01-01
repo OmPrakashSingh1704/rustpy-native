@@ -178,6 +178,7 @@ impl WithText for FindOne {
         let mut matcher = regex::Matcher::new(patterns().all[self.pattern as usize], text);
         let mut out = Vec::new();
         if matcher.find(self.from, self.goal, usize::MAX) {
+            out.reserve_exact(2 * matcher.groups() + 3);
             matcher.push_spans(&mut out);
         }
         out

@@ -1256,7 +1256,7 @@ pub mod regex {
 
     impl<'p, T: Text> Matcher<'p, T> {
         pub fn new(program: &'p Program, text: T) -> Matcher<'p, T> {
-            Matcher { program, text, slots: vec![NOWHERE; program.slots], stack: Vec::new(), full: false, not_empty_at: NOWHERE }
+            Matcher { program, text, slots: vec![NOWHERE; program.slots], stack: Vec::with_capacity(16), full: false, not_empty_at: NOWHERE }
         }
 
         /// Finds a match from a position on. Then `spans` has its groups.
@@ -1300,6 +1300,10 @@ pub mod regex {
             }
             let last = self.slots[2 * self.program.groups + 2];
             out.push(if last == NOWHERE { -1 } else { last as i64 });
+        }
+
+        pub fn groups(&self) -> usize {
+            self.program.groups
         }
 
         pub fn span(&self, group: usize) -> Option<(usize, usize)> {

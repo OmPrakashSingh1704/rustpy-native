@@ -4293,6 +4293,27 @@ impl PySet {
             return;
         }
         (*this).reserve(other.len);
+        let kind = (*this).kind;
+        let has_removed = (*this).fill != (*this).len;
+        if (*this).fill > 0 && !has_removed && kind == other.kind && matches!(kind, KIND_INT | KIND_BIG) && !std::ptr::eq(this, source) {
+            // There is room for all items, and comparing small integers needs only their words.
+            for place in other.live() {
+                if kind == KIND_BIG && !is_small(place.key) {
+                    PySet::add(this, place.hash, place.key);
+                    continue;
+                }
+                let this = &mut *this;
+                let free = search(this.table.len(), place.hash, |at| match &this.table[at] {
+                    Place { hash: FREE, .. } => Some(Some(at)),
+                    found => (found.hash == place.hash && found.key == place.key).then_some(None),
+                });
+                if let Some(at) = free {
+                    this.table[at] = *place;
+                    (this.len, this.fill) = (this.len + 1, this.fill + 1);
+                }
+            }
+            return;
+        }
         if (*this).fill > 0 {
             each_item(source, 0, |place| {
                 PySet::add(this, place.hash, place.key);
@@ -4823,6 +4844,16 @@ impl Spec {
         result
     }
 
+    /// Whether numbers only need a sign, and padding in front.
+    fn is_simple(&self) -> bool {
+        self.separator.is_none()
+            && !self.alternate
+            && !self.no_negative_zero
+            && matches!(self.align, '>' | '=')
+            && self.fill.is_ascii()
+            && self.width <= 64
+    }
+
     /// Puts together a number: `digits` is its integer part, `rest` what comes
     /// after that.
     fn number(&self, negative: bool, prefix: &str, digits: &str, rest: &str, group: usize) -> *const PyStr {
@@ -4919,8 +4950,57 @@ fn group_digits(digits: &str, separator: char, group: usize, least: usize) -> St
     String::from_utf8(result).unwrap()
 }
 
+/// Writes a number with `decimals` digits after the point directly into a new text.
+/// Most formats only need this, and it takes no steps in between. For a spec that
+/// [`Spec::is_simple`].
+fn simple_number(negative: bool, mut value: u64, decimals: usize, spec: &Spec) -> *const PyStr {
+    let sign = match spec.sign {
+        _ if negative => b'-',
+        '-' => 0,
+        sign => sign as u8,
+    };
+    let mut digits = 1;
+    let mut rest = value / 10;
+    while rest > 0 {
+        digits += 1;
+        rest /= 10;
+    }
+    let size = digits.max(decimals + 1) + (decimals > 0) as usize;
+    let total = (size + (sign != 0) as usize).max(spec.width);
+    let result = heap::allocate(total);
+    unsafe {
+        let start = bytes(result) as *mut u8;
+        let mut at = total;
+        let mut put = |c: u8| {
+            at -= 1;
+            start.add(at).write(c);
+        };
+        for i in 0..size {
+            if decimals > 0 && i == decimals {
+                put(b'.');
+            } else {
+                put(b'0' + (value % 10) as u8);
+                value /= 10;
+            }
+        }
+        let missing = total - size - (sign != 0) as usize;
+        if sign != 0 && spec.align == '>' {
+            put(sign);
+        }
+        (0..missing).for_each(|_| put(spec.fill as u8));
+        if sign != 0 && spec.align != '>' {
+            put(sign);
+        }
+        ((*result).len, (*result).chars) = (total, total);
+    }
+    result
+}
+
 fn format_int(n: i64, spec: &Spec, line: i64) -> *const PyStr {
     let size = n.unsigned_abs();
+    if matches!(spec.kind, ' ' | 'd') && spec.precision.is_none() && spec.is_simple() {
+        return simple_number(n < 0, size, 0, spec);
+    }
     let mut buffer = [0; 20];
     let text;
     let (prefix, digits) = match spec.kind {
@@ -4967,6 +5047,12 @@ fn exponent_text(exponent: i32) -> String {
 fn format_float(n: f64, spec: &Spec, line: i64) -> *const PyStr {
     if spec.precision.is_some_and(|p| p > MAX_PRECISION) {
         fail(line, "ValueError: precision too big");
+    }
+    if spec.kind == 'f' && spec.is_simple() {
+        let decimals = spec.precision.unwrap_or(6);
+        if let Some(value) = fixed_digits(n.abs(), decimals) {
+            return simple_number(n.is_sign_negative(), value as u64, decimals, spec);
+        }
     }
     let percent = spec.kind == '%';
     let size = if percent { n.abs() * 100.0 } else { n.abs() };

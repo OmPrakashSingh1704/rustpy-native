@@ -951,7 +951,36 @@ pub unsafe extern "C" fn py_big_mul(a: u64, b: u64) -> u64 {
             return big_of_i128(result);
         }
     }
+    if is_small(b) {
+        return times_small(a, b as i64 >> 1);
+    }
+    if is_small(a) {
+        return times_small(b, a as i64 >> 1);
+    }
     big(a).times(&big(b))
+}
+
+/// Writes the product directly into the new number. `a` has at least two digits.
+unsafe fn times_small(a: u64, by: i64) -> u64 {
+    if by == 0 {
+        return 1;
+    }
+    let object = a as *const PyStr;
+    check_alive(object);
+    let len = (*object).len / 8;
+    let digits = std::slice::from_raw_parts(bytes(object) as *const u64, len);
+    let result = heap::allocate((len + 1) * 8);
+    let out = bytes(result) as *mut u64;
+    let (size, mut carry) = (by.unsigned_abs(), 0);
+    for (i, digit) in digits.iter().enumerate() {
+        let (low, high) = multiply_add(*digit, size, carry, 0);
+        out.add(i).write(low);
+        carry = high;
+    }
+    out.add(len).write(carry);
+    (*result).len = (len + (carry != 0) as usize) * 8;
+    (*result).chars = (((*object).chars != 0) != (by < 0)) as usize;
+    result as u64
 }
 
 /// `a // b` and `a % b`
