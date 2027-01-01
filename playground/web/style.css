@@ -76,7 +76,20 @@ footer.error { color: var(--bad); }
 .race a { justify-self: start; }
 .race[hidden] { display: none; }
 #add-third { justify-self: start; grid-column: 1 / -1; font-size: 13px; }
+.native-times { margin: 12px 20px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.native-times h2 { margin: 0; font-size: 15px; }
+.native-times p { margin: 2px 0 8px; max-width: 80ch; }
+.native-times small { display: block; margin-top: 8px; max-width: 100ch; font-size: 13px; color: var(--quiet); }
+.scroll { overflow-x: auto; }
+table { width: 100%; max-width: 800px; border-collapse: collapse; }
+th, td { padding: 5px 8px; border-top: 1px solid var(--line); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 400; }
+thead th { border-top: 0; color: var(--quiet); }
+th:first-child { padding-left: 0; text-align: left; }
+th:last-child, td:last-child { padding-right: 0; }
+tbody th span { margin-left: 8px; color: var(--quiet); font-size: 13px; }
 @media (max-width: 800px) {
+  .native-times { margin: 12px 12px 0; }
+  tbody th span { display: none; }
   .app { height: auto; }
   .speed { margin: 12px 12px 0; grid-template-columns: 1fr; }
   .race { grid-template-columns: 78px 1fr 84px; gap: 8px; }
