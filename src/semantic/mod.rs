@@ -2531,9 +2531,11 @@ impl<'a> Analyzer<'a> {
 
     /// Library functions and methods take anything iterable, but `range` is not a
     /// value here. Iterators and containers only need its items one by one,
-    /// other modules get a list. `None` if there is nothing to change.
+    /// other modules get a list. `random` also takes ranges that are too large for
+    /// one, as an object. `None` if there is nothing to change.
     pub(super) fn library_arguments(&self, name: &str, args: &[ast::Expr]) -> Option<Vec<ast::Expr>> {
-        if !args.iter().any(|arg| self.is_builtin_call(arg, "range")) {
+        let is_random = name.ends_with(&format!("{MODULE_MARK}random"));
+        if is_random || !args.iter().any(|arg| self.is_builtin_call(arg, "range")) {
             return None;
         }
         let function = if ["itertools", "collections"].iter().any(|module| name.contains(&format!("{MODULE_MARK}{module}"))) { "iter" } else { "list" };

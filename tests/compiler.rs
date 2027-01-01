@@ -225,6 +225,7 @@ programs!(
     print_unpacked,
     property_targets,
     random_module,
+    random_ranges,
     range_values,
     regex,
     regex_patterns,

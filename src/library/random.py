@@ -79,10 +79,7 @@ def choices(population, weights=None, *, cum_weights=None, k=1):
             return _weighted(population, bounds, k)
         return _weighted(population, sums, k, True)
     else:
-        n = len(population)
-        if n == 0 and k > 0:
-            raise IndexError("list index out of range")
-        size = n + 0.0
+        size = len(population) + 0.0
         return [population[int(__random_random() * size)] for _ in range(k)]
 
 
