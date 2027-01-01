@@ -329,6 +329,14 @@ impl Analyzer<'_> {
         Ok(())
     }
 
+    /// The next round finds the types of missing keys again, as they can have got
+    /// wider since the last one.
+    pub(super) fn forget_keys(&mut self) {
+        if let Some(types) = &mut self.exceptions.origins[KEY] {
+            types.clear();
+        }
+    }
+
     /// Notes that a KeyError can have a key of this type.
     pub(super) fn can_miss(&mut self, key: Type, pos: Pos) -> Result<()> {
         self.made_by_runtime(KEY, key, pos)

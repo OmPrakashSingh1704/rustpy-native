@@ -362,6 +362,8 @@ runtime! {
     EXCEPTION_KINDS = "py_exception_kinds"(I64, I64);
     // The kinds of the items of tuples among them.
     EXCEPTION_TUPLE = "py_exception_tuple"(I64, Ptr);
+    // The whole type of their items, if more than the items of tuples must change.
+    EXCEPTION_SHAPE = "py_exception_shape"(Ptr);
     // Takes ownership of the second exception, the cause of the first.
     EXCEPTION_CAUSE = "py_exception_cause"(Ptr, Ptr);
     // Around the blocks that handle an exception, for programs that need it.

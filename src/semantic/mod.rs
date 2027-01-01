@@ -552,6 +552,7 @@ impl<'a> Analyzer<'a> {
         for instance in &mut self.instances {
             instance.visited = false;
         }
+        self.forget_keys();
         self.body(0, &module.body)?;
         self.class_hooks()
     }
