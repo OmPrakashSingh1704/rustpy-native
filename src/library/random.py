@@ -1,6 +1,6 @@
 # The same algorithms as in CPython, so that a seed gives the same numbers.
 
-from math import ceil as _ceil, cos as _cos, exp as _exp, log as _log, pi as _pi, sin as _sin, sqrt as _sqrt
+from math import ceil as _ceil, cos as _cos, exp as _exp, isfinite as _isfinite, log as _log, pi as _pi, sin as _sin, sqrt as _sqrt
 
 # What gauss() has left over: nothing or one number.
 _spare: list[float] = []
@@ -54,24 +54,62 @@ def choice(seq):
     return seq[__random_below(len(seq))]
 
 
-def choices(population, weights=None, *, k=1):
-    n = len(population)
-    if weights is None:
+def choices(population, weights=None, *, cum_weights=None, k=1):
+    if cum_weights is not None:
+        if weights is not None:
+            raise TypeError("Cannot specify both weights and cumulative weights")
+        return _weighted(population, cum_weights, k)
+    elif weights is not None:
+        # Integers are added exactly, as long as there are only integers.
+        whole = 0
+        sums: list[int] = []
+        total = 0.0
+        bounds: list[float] = []
+        for weight in weights:
+            if isinstance(weight, int) and not bounds:
+                whole += weight
+                sums.append(whole)
+            else:
+                if sums and not bounds:
+                    total += whole
+                    bounds = [bound + 0.0 for bound in sums]
+                total += weight
+                bounds.append(total)
+        if bounds:
+            return _weighted(population, bounds, k)
+        return _weighted(population, sums, k, True)
+    else:
+        n = len(population)
         if n == 0 and k > 0:
             raise IndexError("list index out of range")
         size = n + 0.0
         return [population[int(__random_random() * size)] for _ in range(k)]
-    else:
-        if len(weights) != n:
-            raise ValueError("The number of weights does not match the population")
-        total = 0.0
-        bounds: list[float] = []
-        for weight in weights:
-            total += weight
-            bounds.append(total)
-        if total <= 0.0:
-            raise ValueError("Total of weights must be greater than zero")
-        return [population[_place(bounds, __random_random() * total, n - 1)] for _ in range(k)]
+
+
+def _weighted(population, bounds, k, whole=False):
+    n = len(population)
+    if len(bounds) != n:
+        raise ValueError("The number of weights does not match the population")
+    total = bounds[-1] + 0.0
+    if total <= 0.0:
+        raise ValueError("Total of weights must be greater than zero")
+    if not _isfinite(total):
+        raise ValueError("Total of weights must be finite")
+    if whole:
+        # Comparing integers with integers gives the same, and is faster.
+        return [population[_place(bounds, int(__random_random() * total), n - 1)] for _ in range(k)]
+    return [population[_place(bounds, __random_random() * total, n - 1)] for _ in range(k)]
+
+
+def _sums(numbers):
+    sums = []
+    for number in numbers:
+        if sums:
+            total = total + number
+        else:
+            total = number
+        sums.append(total)
+    return sums
 
 
 def _place(bounds, x, high):
@@ -92,15 +130,37 @@ def shuffle(x):
         x[i], x[j] = x[j], x[i]
 
 
-def sample(population, k):
+def sample(population, k, *, counts=None):
+    if isinstance(population, dict):
+        raise TypeError("Population must be a sequence.  For dicts or sets, use sorted(d).")
     n = len(population)
+    if counts is not None:
+        sums = _sums(counts)
+        if len(sums) != n:
+            raise ValueError("The number of counts does not match the population")
+        total = sums[-1] if sums else 0
+        if not isinstance(total, int):
+            raise TypeError("Counts must be integers")
+        if total < 0:
+            raise ValueError("Counts must be non-negative")
+        if total >= 2 ** 63:
+            raise OverflowError("Python int too large to convert to C ssize_t")
+        return [population[_place(sums, place, n - 1)] for place in _sample(None, total, k)]
+    return _sample(population, n, k)
+
+
+def _sample(population, n, k):
+    # None stands for range(n).
     if not 0 <= k <= n:
         raise ValueError("Sample larger than population or is negative")
     size = 21
     if k > 5:
         size += 4 ** _ceil(_log(k * 3, 4))
     if n <= size:
-        pool = list(population)
+        if population is None:
+            pool = list(range(n))
+        else:
+            pool = list(population)
         picked = pool[:0]
         for i in range(k):
             j = __random_below(n - i)
@@ -115,7 +175,10 @@ def sample(population, k):
             j = __random_below(n)
         seen[j] = True
         places.append(j)
-    return [population[place] for place in places]
+    if population is None:
+        return places
+    else:
+        return [population[place] for place in places]
 
 
 def uniform(a, b):
