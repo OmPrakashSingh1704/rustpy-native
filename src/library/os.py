@@ -55,7 +55,7 @@ def getcwd():
     return __os_folder()
 
 
-def getenv(key, default):
+def getenv(key, default=None):
     if __os_has_variable(key):
         return __os_variable(key)
     return default
