@@ -572,6 +572,25 @@ fn class_member_errors() {
 }
 
 #[test]
+fn attribute_builtin_errors() {
+    let error_in = |line: &str| error(&format!("class A: pass\na = A()\nn = 'x'\n{line}\n"));
+    let form = "setattr() is only supported as in setattr(object, \"name\", value)";
+    for call in ["setattr(a, 'x')", "setattr(a, 'x', value=1)", "setattr(*[a, 'x', 1])"] {
+        assert_eq!(error_in(call), format!("4:1 {form}"));
+    }
+    for name in ["n", "f'{n}'"] {
+        assert!(error_in(&format!("setattr(a, {name}, 1)")).ends_with("the name of the attribute must be written out, as in setattr(object, \"name\", value)"));
+    }
+    for name in ["a b", "class", "", "\u{fb01}", "__class__"] {
+        assert_eq!(error_in(&format!("setattr(a, '{name}', 1)")), format!("4:12 setattr() does not support the name {name:?}"));
+    }
+    assert_eq!(error_in("y = setattr(a, 'x', 1)"), "4:5 setattr() is only supported as a statement of its own");
+    assert_eq!(error_in("f = lambda: setattr(a, 'x', 1)"), "4:13 setattr() is only supported as a statement of its own");
+    assert_eq!(error_in("getattr(a, 'x', 1)"), "4:1 getattr() is only supported as in getattr(object, \"name\")");
+    assert_eq!(error_in("hasattr(a, 'x')"), "4:1 hasattr() is not supported yet");
+}
+
+#[test]
 fn local_class_errors() {
     assert_eq!(error("def f():\n  n = 0\n  class A:\n    def g(self): return n\n  n = 1\n  return A().g()\nf()\n"),
         "4:5 a method cannot use the variable 'n' of a function around its class, because it can change after the class is defined; keep it in an object or a list");

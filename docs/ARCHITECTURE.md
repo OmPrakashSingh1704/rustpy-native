@@ -158,6 +158,8 @@ several functions in the same way as a call.
 
 If code outside of a class assigns an attribute that no method assigns, the analysis notes it
 and starts again with that attribute (`analyze_types` in `src/semantic/mod.rs`).
+`src/modules.rs` turns `setattr(obj, "x", value)` into such an assignment. If the value
+might change what the name of the object means, or the object is not a name, a hidden variable holds it meanwhile.
 
 A class in a function gets a name such as `f.<locals>.C` and is one class for the whole
 program, however often the function runs. The variables of the function that its methods use

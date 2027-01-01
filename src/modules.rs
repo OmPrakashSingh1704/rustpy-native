@@ -16,7 +16,7 @@ use crate::made_classes::{self, Registry};
 use crate::named_tuples;
 use crate::parser::{self, ast::*};
 use crate::patterns::{self, Texts};
-use crate::semantic::{assigned_names, global_names, local_classes, name_inner_classes, target_names};
+use crate::semantic::{assigned_names, global_names, local_classes, name_inner_classes, named_names, target_names};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -754,6 +754,8 @@ struct Resolver<'l, 'a> {
     scopes: Vec<HashMap<String, Local>>,
     /// For each function around, the variables of modules that it assigns.
     assigned: Vec<Vec<String>>,
+    /// For each function around, its variables that no other function assigns.
+    own: Vec<HashSet<String>>,
     /// For each function around, its variables with constant texts. Only for
     /// programs that use `re`.
     texts: Vec<Texts>,
@@ -769,7 +771,7 @@ struct Resolver<'l, 'a> {
 
 impl<'l, 'a> Resolver<'l, 'a> {
     fn new(loader: &'l mut Loader<'a>, unit: usize, copy: Option<String>) -> Resolver<'l, 'a> {
-        Resolver { loader, unit, scopes: Vec::new(), assigned: Vec::new(), texts: Vec::new(), copy, asks: false, path: String::new() }
+        Resolver { loader, unit, scopes: Vec::new(), assigned: Vec::new(), own: Vec::new(), texts: Vec::new(), copy, asks: false, path: String::new() }
     }
 
     /// Replaces the name of a class by the one of the copy for this place.
@@ -1038,6 +1040,11 @@ impl<'l, 'a> Resolver<'l, 'a> {
 
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         let pos = stmt.pos;
+        if let StmtKind::Expr(e) = &stmt.kind {
+            if let Some((object, name, Some(value))) = self.named_attribute(e)? {
+                stmt.kind = self.set_attribute(object, name, value, pos);
+            }
+        }
         match &mut stmt.kind {
             StmtKind::Expr(e) => {
                 self.expr(e)?;
@@ -1264,6 +1271,17 @@ impl<'l, 'a> Resolver<'l, 'a> {
         nested(&def.body, &mut names);
         let mut globals = HashSet::new();
         global_names(&def.body, &mut globals);
+        fn remove_shared(body: &[Stmt], own: &mut HashSet<String>) {
+            for stmt in body {
+                match &stmt.kind {
+                    StmtKind::Global(names) | StmtKind::Nonlocal(names) => own.retain(|name| !names.contains(name)),
+                    StmtKind::FunctionDef(FunctionDef { body, .. }) | StmtKind::ClassDef(ClassDef { body, .. }) => remove_shared(body, own),
+                    _ => stmt.parts().1.into_iter().for_each(|block| remove_shared(block, own)),
+                }
+            }
+        }
+        let mut own = names.clone();
+        remove_shared(&def.body, &mut own);
         let dot = if self.path.is_empty() { "" } else { "." };
         let path = format!("{}{dot}{}{LOCALS}", self.path, def.name.split(MODULE_MARK).next().unwrap_or_default());
         let mut classes = Vec::new();
@@ -1289,6 +1307,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             });
         }
         self.texts.push(texts);
+        self.own.push(own);
         self.scopes.push(scope);
         self.assigned.push(Vec::new());
         let outer = std::mem::replace(&mut self.path, path);
@@ -1296,6 +1315,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
         self.path = outer;
         self.scopes.pop();
         self.texts.pop();
+        self.own.pop();
         let assigned = self.assigned.pop().expect("just pushed");
         done?;
         if !assigned.is_empty() {
@@ -1322,6 +1342,72 @@ impl<'l, 'a> Resolver<'l, 'a> {
         exprs.iter_mut().try_for_each(|e| self.expr(e))
     }
 
+    fn is_builtin(&self, name: &str) -> bool {
+        !self.is_defined(name) && !self.loader.units[self.unit].imports.contains_key(name)
+    }
+
+    /// The parts of `getattr(object, "name")` or `setattr(object, "name", value)`.
+    fn named_attribute(&self, expr: &Expr) -> Result<Option<(Expr, String, Option<Expr>)>> {
+        let ExprKind::Call { function, args, keywords } = &expr.kind else { return Ok(None) };
+        let (count, form) = match &function[..] {
+            "getattr" => (2, "getattr(object, \"name\")"),
+            "setattr" => (3, "setattr(object, \"name\", value)"),
+            "hasattr" => (0, ""),
+            _ => return Ok(None),
+        };
+        if !self.is_builtin(function) {
+            return Ok(None);
+        }
+        if count == 0 {
+            return err(expr.pos, "hasattr() is not supported yet");
+        }
+        if args.len() != count || !keywords.is_empty() || args.iter().any(|arg| matches!(arg.kind, ExprKind::Starred(_))) {
+            return err(expr.pos, format!("{function}() is only supported as in {form}"));
+        }
+        let ExprKind::Str(name) = &args[1].kind else {
+            return err(args[1].pos, format!("the name of the attribute must be written out, as in {form}"));
+        };
+        // Python changes some other letters in names, but not in this text.
+        let is_name = |token: &Token| matches!(&token.kind, TokenKind::Identifier(word) if word == name);
+        let is_special = count == 3 && name.starts_with("__") && name.ends_with("__");
+        if !name.is_ascii() || is_special || !lexer::tokenize(name).is_ok_and(|tokens| tokens.first().is_some_and(is_name)) {
+            return err(args[1].pos, format!("{function}() does not support the name {name:?}"));
+        }
+        Ok(Some((args[0].clone(), name.clone(), args.get(2).cloned())))
+    }
+
+    /// `object.name = value`, but with the object evaluated first.
+    fn set_attribute(&self, object: Expr, name: String, value: Expr, pos: Pos) -> StmtKind {
+        use ExprKind::{BigInteger, Bool, Bytes, Float, Integer, Name, None as Nothing, Str};
+        let is_constant = matches!(value.kind, Integer(_) | BigInteger(_) | Float(_) | Str(_) | Bytes(_) | Bool(_) | Nothing);
+        // Nothing can change what the name of a class, function or module means.
+        if is_constant || matches!(&object.kind, Name(name) if !self.is_variable(name)) {
+            return StmtKind::AssignAttribute { object, name, annotation: None, value };
+        }
+        // Whether the value cannot give the name another object.
+        let is_stable = |name: &String| {
+            let mut named = HashSet::new();
+            named_names(&value, &mut named);
+            matches!(value.kind, Name(_)) || !named.contains(name) && self.own.last().is_some_and(|own| own.contains(name))
+        };
+        let assign = |object| StmtKind::AssignAttribute { object, name, annotation: None, value: value.clone() };
+        let steps = if matches!(&object.kind, Name(name) if is_stable(name)) {
+            [StmtKind::Expr(object.clone()), assign(object)]
+        } else {
+            let hidden = format!("setattr@{}:{}", pos.line, pos.col);
+            let variable = Expr { kind: Name(hidden.clone()), pos };
+            let body = vec![Stmt { kind: assign(variable.clone()), pos }];
+            // Nothing keeps the object after the statement, also if the value raises an error.
+            let finally_body = vec![Stmt { kind: StmtKind::Delete(vec![variable]), pos }];
+            [
+                StmtKind::Assign { name: hidden, annotation: None, value: object },
+                StmtKind::Try { body, handlers: Vec::new(), else_body: Vec::new(), finally_body },
+            ]
+        };
+        let condition = Expr { kind: Bool(true), pos };
+        StmtKind::If { condition, body: steps.map(|kind| Stmt { kind, pos }).into(), else_body: Vec::new() }
+    }
+
     /// Replaces uses of builtins and operators that are written in Python, see
     /// `src/library/_builtins.py`.
     fn replace_builtin(&self, expr: &mut Expr) {
@@ -1329,9 +1415,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             return;
         }
         let pos = expr.pos;
-        let is_builtin = |function: &str, name: &str| {
-            function == name && !self.is_defined(name) && !self.loader.units[self.unit].imports.contains_key(name)
-        };
+        let is_builtin = |function: &str, name: &str| function == name && self.is_builtin(name);
         let call = |name: &str, args| {
             ExprKind::Call { function: format!("{name}{MODULE_MARK}_builtins"), args, keywords: Vec::new() }
         };
@@ -1478,8 +1562,12 @@ impl<'l, 'a> Resolver<'l, 'a> {
     }
 
     fn expr(&mut self, expr: &mut Expr) -> Result<()> {
-        self.replace_builtin(expr);
         let pos = expr.pos;
+        match self.named_attribute(expr)? {
+            Some((_, _, Some(_))) => return err(pos, "setattr() is only supported as a statement of its own"),
+            Some((object, name, None)) => expr.kind = ExprKind::Attribute { object: Box::new(object), name },
+            None => self.replace_builtin(expr),
+        }
         match &mut expr.kind {
             ExprKind::Integer(_) | ExprKind::BigInteger(_) | ExprKind::Float(_) | ExprKind::Imaginary(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Bool(_) | ExprKind::None => {}
             ExprKind::Name(name) if name == "__name__" && self.unit != 0 && !self.is_defined(name) => {
