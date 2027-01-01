@@ -69,6 +69,17 @@
   <button id="add-third" title="An interpreter for Python that is written in Rust">Compare with RustPython too (29 MB)</button>
   <small id="speed-about">All run as WebAssembly in your browser, without the time to load or compile. The time of natrix includes a few µs in which each run sets up its memory. <a href="https://github.com/natrix-lang/natrix-lang#speed">Native programs compared</a>. <a href="https://rustpython.github.io">RustPython</a> has its own <a href="rustpython-license.txt">license</a>.</small>
 </section>
+<section class="native-times" aria-labelledby="native-title">
+  <h2 id="native-title">Native programs, with PyPy</h2>
+  <p>PyPy writes machine code while a program runs, which a browser does not allow. So these times were measured before, outside of the browser.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Program</th><th scope="col">natrix</th><th scope="col"><a href="https://pypy.org">PyPy</a> {{PYPY}}</th><th scope="col">CPython {{PYTHON}}</th></tr></thead>
+    <tbody>
+{{ROWS}}
+    </tbody>
+  </table></div>
+  <small>Best of {{ROUNDS}} runs of the whole process on {{SYSTEM}}, so starting is included. These programs are short. PyPy gets faster the longer a program runs, and can overtake natrix, for example where a program makes many small objects.</small>
+</section>
 <footer id="status" role="status">Loading the compiler (1.7 MB)…</footer>
 </div>
 <script src="examples.js"></script>

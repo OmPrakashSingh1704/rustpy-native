@@ -2,60 +2,77 @@
  "python": "3.13.1",
  "system": "Windows 11 with an Intel Core i5-1335U",
  "rounds": 7,
+ "pypy": "8.1.1",
  "results": [
   {
    "name": "mandelbrot",
    "about": "arithmetic with floats",
-   "python": 534,
+   "python": 441,
+   "pypy": 54,
    "native": 22
   },
   {
    "name": "methods",
    "about": "calling a method 3 million times",
-   "python": 530,
-   "native": 32
+   "python": 435,
+   "pypy": 40,
+   "native": 24
   },
   {
    "name": "sorting",
    "about": "a list of a million numbers",
-   "python": 502,
-   "native": 31
-  },
-  {
-   "name": "matmul",
-   "about": "nested lists of floats",
-   "python": 198,
-   "native": 16
+   "python": 438,
+   "pypy": 177,
+   "native": 30
   },
   {
    "name": "fib",
    "about": "recursive calls",
-   "python": 278,
-   "native": 25
+   "python": 235,
+   "pypy": 54,
+   "native": 19
+  },
+  {
+   "name": "matmul",
+   "about": "nested lists of floats",
+   "python": 160,
+   "pypy": 45,
+   "native": 14
   },
   {
    "name": "sieve",
    "about": "a list of 2 million flags",
-   "python": 192,
-   "native": 24
+   "python": 155,
+   "pypy": 64,
+   "native": 23
   },
   {
    "name": "dict_count",
    "about": "a dict with numbers as keys",
-   "python": 429,
-   "native": 73
+   "python": 364,
+   "pypy": 62,
+   "native": 56
   },
   {
    "name": "tree",
    "about": "a binary tree of objects",
-   "python": 168,
-   "native": 51
+   "python": 146,
+   "pypy": 102,
+   "native": 35
   },
   {
    "name": "word_count",
    "about": "splitting text, a dict of words",
-   "python": 122,
-   "native": 78
+   "python": 99,
+   "pypy": 83,
+   "native": 56
+  },
+  {
+   "name": "only starting",
+   "about": "a program that prints 1",
+   "python": 20,
+   "pypy": 31,
+   "native": 6
   }
  ]
 }

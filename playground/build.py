@@ -58,6 +58,18 @@ for path in [root / "examples" / f"{name}.py" for name in ORDER] + [root / "benc
 wrong = 'total = 0\nfor n in [1, 2, 3]:\n    total += n\n\n# This is found before the program runs:\nprint(total + "six")\n'
 examples.append({"name": "a type error", "source": wrong})
 
+
+def native_times():
+    """The rows of the table with the results of benchmarks/run.py."""
+    found = json.loads((root / "benchmarks" / "results.json").read_text("utf-8"))
+    rows = []
+    for result in found["results"]:
+        times = [result[key] for key in ("native", "pypy", "python")]
+        cells = "".join(f"<td>{f'<b>{took} ms</b>' if took == min(times) else f'{took} ms'}</td>" for took in times)
+        rows.append(f"<tr><th scope=\"row\">{result['name'].replace('_', ' ')} <span>{result['about']}</span></th>{cells}</tr>")
+    return {"ROWS": "\n".join(rows), **{key.upper(): str(found[key]) for key in ("python", "pypy", "rounds", "system")}}
+
+
 shutil.copytree(here / "web", site, dirs_exist_ok=True)
 built = target / "wasm32-unknown-unknown" / "release"
 shutil.copy(built / "natrix_playground.wasm", site / "natrix.wasm")
@@ -73,5 +85,9 @@ for path in [*site.glob("*.js"), site / "index.html"]:
     if path.name != "examples.js":
         text = re.sub(rf'"((?:\./)?(?:{"|".join(map(re.escape, names))}))"', rf'"\1?v={version}"', path.read_text("utf-8"))
         path.write_text(text, "utf-8", newline="\n")
+page = (site / "index.html").read_text("utf-8")
+for key, value in native_times().items():
+    page = page.replace(f"{{{{{key}}}}}", value)
+(site / "index.html").write_text(page, "utf-8", newline="\n")
 run("node", str(here / "check.mjs"), str(site), input=json.dumps(expected).encode())
 print(f"The page is in {site}")

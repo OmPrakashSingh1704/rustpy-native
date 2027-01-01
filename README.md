@@ -59,21 +59,23 @@ different result; the few differences are listed in the
 
 ## Speed
 
-| Program | CPython 3.13 | natrix | Faster |
+| Program | CPython 3.13 | PyPy 8.1 | natrix |
 | --- | ---: | ---: | ---: |
-| `mandelbrot`: arithmetic with floats | 534 ms | 22 ms | 24x |
-| `methods`: calling a method 3 million times | 530 ms | 32 ms | 17x |
-| `sorting`: a list of a million numbers | 502 ms | 31 ms | 16x |
-| `matmul`: nested lists of floats | 198 ms | 16 ms | 12x |
-| `fib`: recursive calls | 278 ms | 25 ms | 11x |
-| `sieve`: a list of 2 million flags | 192 ms | 24 ms | 8.1x |
-| `dict_count`: a dict with numbers as keys | 429 ms | 73 ms | 5.9x |
-| `tree`: a binary tree of objects | 168 ms | 51 ms | 3.3x |
-| `word_count`: splitting text, a dict of words | 122 ms | 78 ms | 1.6x |
+| `mandelbrot`: arithmetic with floats | 441 ms | 54 ms | 22 ms |
+| `methods`: calling a method 3 million times | 435 ms | 40 ms | 24 ms |
+| `sorting`: a list of a million numbers | 438 ms | 177 ms | 30 ms |
+| `fib`: recursive calls | 235 ms | 54 ms | 19 ms |
+| `matmul`: nested lists of floats | 160 ms | 45 ms | 14 ms |
+| `sieve`: a list of 2 million flags | 155 ms | 64 ms | 23 ms |
+| `dict_count`: a dict with numbers as keys | 364 ms | 62 ms | 56 ms |
+| `tree`: a binary tree of objects | 146 ms | 102 ms | 35 ms |
+| `word_count`: splitting text, a dict of words | 99 ms | 83 ms | 56 ms |
+| Only starting: a program that prints 1 | 20 ms | 31 ms | 6 ms |
 
 Best of 7 runs of the whole process, on Windows 11 with an Intel Core i5-1335U. These
-are small programs that suit a compiler; measure your own. `python benchmarks/run.py`
-repeats the comparison.
+are small programs that suit a compiler; measure your own. PyPy gets faster the longer a
+program runs, and can overtake natrix, for example where a program makes many small
+objects. `python benchmarks/run.py --pypy PROGRAM` repeats the comparison.
 
 ## Install
 
