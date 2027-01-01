@@ -11,11 +11,43 @@ datetime.datetime(2024, 3, 1, 0, 0)
 datetime.datetime(2026, 1, 5, 0, 0)
 datetime.datetime(1900, 1, 1, 0, 0)
 datetime.datetime(1900, 1, 1, 1, 2)
+datetime.datetime(2024, 2, 29, 23, 59, 58)
+datetime.datetime(2024, 2, 29, 1, 2, 3)
+datetime.datetime(1900, 1, 1, 13, 0)
+datetime.datetime(1900, 1, 1, 7, 8, 9)
+datetime.datetime(1900, 3, 1, 0, 0)
+datetime.datetime(2024, 3, 3, 0, 0)
+datetime.datetime(2024, 3, 3, 0, 0)
+datetime.datetime(2022, 12, 26, 0, 0)
+datetime.datetime(1, 1, 7, 0, 0)
+datetime.datetime(1901, 1, 6, 0, 0)
+datetime.datetime(2024, 1, 1, 0, 0)
+datetime.datetime(2021, 1, 1, 0, 0)
+datetime.datetime(2024, 12, 30, 0, 0)
+datetime.datetime(2024, 3, 6, 0, 0)
+datetime.datetime(1900, 3, 9, 0, 0)
 time data '2024' does not match format '%Y-%m'
 time data '2024-13-01' does not match format '%Y-%m-%d'
 day is out of range for month
 unconverted data remains: x
 'Q' is a bad directive in format '%Q'
+time data '13/01/24' does not match format '%x'
+time data '7' does not match format '%w'
+time data '0' does not match format '%u'
+unconverted data remains: 4
+unconverted data remains: 4
+Invalid week: 53
+Invalid week: 0
+ISO year directive '%G' must be used with the ISO week directive '%V' and a weekday directive ('%A', '%a', '%w', or '%u').
+Day of the year directive '%j' is not compatible with ISO year directive '%G'. Use '%Y' instead.
+ISO week directive '%V' is incompatible with the year directive '%Y'. Use the ISO year '%G' instead.
+ISO week directive '%V' must be used with the ISO year directive '%G' and a weekday directive ('%A', '%a', '%w', or '%u').
+0001-01-01 00:00:00
+year 10000 is out of range
+year 10000 is out of range
+stray % in format '%Y %'
+time data 'z' does not match format '%z'
+redefinition of group name 'Y'
 1 day, 9:00:00.001000 datetime.timedelta(days=1, seconds=32400, microseconds=1000) -2 days, 14:59:59.999000 datetime.timedelta(days=-2, seconds=53999, microseconds=999000) 2 days, 18:00:00.002000 11:00:00.000333 4:42:51.428714 33.00000027777778 33 0:00:00.001000 3:18:00.000100 1 day, 9:00:00.001000 1 32400 1000
 0:00:00 datetime.timedelta(0) 7 days, 0:00:00 0:00:00.300000 -1 day, 0:00:00 [datetime.timedelta(days=1), datetime.timedelta(days=2)] (3, datetime.timedelta(seconds=10800)) False
 2024-05-06 07:08:00+00:00 datetime.datetime(2024, 5, 6, 7, 8, tzinfo=datetime.timezone.utc) 2024-05-06 12:38:00+05:30 datetime.datetime(2024, 5, 6, 12, 38, tzinfo=datetime.timezone(datetime.timedelta(seconds=19800))) BRT True 1714979280.0 UTC+05:30 UTC datetime.timezone(datetime.timedelta(days=-1, seconds=75600), 'BRT') 0:00:00 UTC

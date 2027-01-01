@@ -8,11 +8,19 @@ print(a, repr(a), a + timedelta(seconds=2), a.isoformat(), a.date(), a.time(), a
 print(a - datetime(2024, 1, 1), (a - datetime(2024, 1, 1)).total_seconds(), a > datetime(2024, 1, 1), a == a.replace())
 print(a.strftime("%Y-%m-%d %H:%M:%S.%f %y %b %B %a %I %p %U %W %w %V %G %u %% %c %x %X"), f"{a:%H:%M}", f"{d}", f"{a}")
 for text, form in [("2024-01-02 03:04:05", "%Y-%m-%d %H:%M:%S"), ("5 Mar 99 11:07 PM", "%d %b %y %I:%M %p"), ("20240305", "%Y%m%d"),
-                   ("12/25/2023T01:02:03.5+0530", "%m/%d/%YT%H:%M:%S.%f%z"), ("2024 061", "%Y %j"), ("Monday, January 5 2026", "%A, %B %d %Y"), ("12 AM", "%I %p"), ("1:2", "%H:%M")]:
+                   ("12/25/2023T01:02:03.5+0530", "%m/%d/%YT%H:%M:%S.%f%z"), ("2024 061", "%Y %j"), ("Monday, January 5 2026", "%A, %B %d %Y"), ("12 AM", "%I %p"), ("1:2", "%H:%M"),
+                   ("Thu Feb 29 23:59:58 2024", "%c"), ("02/29/24  1:2:03", "%x %X"), ("%c 13 %I", "%%c %H %%I"), ("5 PM 07:08:09", "%I %p %X"), ("02 29 061", "%m %d %j"),
+                   ("2024 9 0", "%Y %U %w"), ("2024-09-7", "%Y-%W-%u"), ("2023 0 Monday", "%Y %W %A"), ("0001 0 0", "%Y %W %w"), ("53 sun", "%U %a"), ("2024 9", "%Y %U"),
+                   ("2020-W53-5", "%G-W%V-%u"), ("2025 1 Mon", "%G %V %a"), ("2024 9 2 3", "%Y %U %u %w"), ("2020 53 9 5", "%G %V %U %u")]:
     print(repr(datetime.strptime(text, form)))
-for text, form in [("2024", "%Y-%m"), ("2024-13-01", "%Y-%m-%d"), ("2023-02-30", "%Y-%m-%d"), ("2024-01-01x", "%Y-%m-%d"), ("a", "%Q")]:
+for text, form in [("2024", "%Y-%m"), ("2024-13-01", "%Y-%m-%d"), ("2023-02-30", "%Y-%m-%d"), ("2024-01-01x", "%Y-%m-%d"), ("a", "%Q"),
+                   ("13/01/24", "%x"), ("7", "%w"), ("0", "%u"), ("54", "%U"), ("54", "%V"), ("2024 53 1", "%G %V %u"), ("2024 0 1", "%G %V %u"), ("2024 1", "%G %V"), ("2024 001", "%G %j"),
+                   ("2024 1 1", "%Y %V %u"), ("1 1", "%V %u"), ("0001 0 1", "%Y %W %u"), ("9999 53 5", "%Y %W %u"), ("9999 52 6", "%G %V %u"), ("2024", "%Y %"), ("z", "%z")]:
     try: print(datetime.strptime(text, form))
     except ValueError as e: print(e)
+try: datetime.strptime("Thu Feb 29 23:59:58 2024 2024", "%c %Y")
+except ValueError: print("ValueError")
+except Exception as e: print(str(e)[:30])
 t = timedelta(days=1.5, hours=-3, milliseconds=1, microseconds=0.5)
 print(t, repr(t), -t, repr(-t), t * 2, t / 3, t // 7, t / timedelta(hours=1), t // timedelta(hours=1), t % timedelta(hours=1), t * 0.1, abs(-t), t.days, t.seconds, t.microseconds)
 print(timedelta(), repr(timedelta()), timedelta(weeks=1), timedelta(seconds=0.1 + 0.2), timedelta(-1), sorted([timedelta(2), timedelta(1)]), divmod(timedelta(1), timedelta(hours=7)), bool(timedelta()))

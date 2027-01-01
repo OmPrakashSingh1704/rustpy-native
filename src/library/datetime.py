@@ -984,7 +984,13 @@ def _from_iso_week(year, week, day):
         raise ValueError(f"Invalid week: {week}")
     if not 1 <= day <= 7:
         raise ValueError(f"Invalid weekday: {day} (range is [1, 7])")
-    return _from_ordinal(first + (week - 1) * 7 + day - 1)
+    return _date_at(first + (week - 1) * 7 + day - 1)
+
+
+def _date_at(n):
+    if n < 1 or n > 3652059:
+        raise ValueError(f"year {0 if n < 1 else 10000} is out of range")
+    return _from_ordinal(n)
 
 
 def _digits(text, start, count):
@@ -1069,15 +1075,54 @@ def _read_time(text, whole):
     return hour, minute, second, us, timezone(timedelta(0, 0, -offset if text[at] == "-" else offset))
 
 
-def _strptime(text, form):
+def _greatest(c):
+    # The greatest value of a directive for a number.
+    if c == "Y" or c == "G":
+        return 9999
+    if c == "m" or c == "I":
+        return 12
+    if c == "d":
+        return 31
+    if c == "H":
+        return 23
+    if c == "M":
+        return 59
+    if c == "S":
+        return 61
+    if c == "w":
+        return 6
+    if c == "u":
+        return 7
+    if c == "y":
+        return 99
+    return 366 if c == "j" else 53
+
+
+def _strptime(text, format):
+    # %c, %x and %X stand for other directives.
+    form = "%%".join([part.replace("%c", "%a %b %d %X %Y").replace("%x", "%m/%d/%y").replace("%X", "%H:%M:%S")
+                      for part in format.split("%%")])
+    directives = [part[:1] for piece in form.split("%%") for part in piece.split("%")[1:]]
+    for c in directives:
+        if not c.strip():
+            raise ValueError(f"stray % in format '{format}'")
+        if c == "Z":
+            raise ValueError("strptime() does not support %Z here")
+        if c not in "aAbBdfGHIjmMpSuUVwWyYz":
+            raise ValueError(f"'{c}' is a bad directive in format '{format}'")
+    for k, c in enumerate(directives):
+        if directives.index(c) < k:
+            # An re.PatternError in CPython, so not a ValueError.
+            raise Exception(f"redefinition of group name {c!r}")
     year, month, day, hour, minute, second, us = 1900, 1, 1, 0, 0, 0, 0
     yearday = 0
-    has_year = False
-    afternoon = -1
+    weekday = week = iso_year = iso_week = -1
+    sunday = 0
+    has_year = half_day = afternoon = False
     zone = None
     at = 0
     i = 0
-    failure = f"time data {text!r} does not match format {form!r}"
+    failure = f"time data {text!r} does not match format {format!r}"
     while i < len(form):
         c = form[i]
         i += 1
@@ -1094,22 +1139,22 @@ def _strptime(text, form):
                 raise ValueError(failure)
             at += 1
             continue
-        if i == len(form):
-            raise ValueError(f"stray %% in format {form!r}".replace("%%", "%"))
         c = form[i]
         i += 1
-        if c == "F" or c == "T" or c == "D" or c == "R":
-            raise ValueError(f"'{c}' is a bad directive in format {form!r}")
-        if c in "YmdHMSyjI":
-            most = {"Y": 9999, "m": 12, "d": 31, "H": 23, "M": 59, "S": 61, "y": 99, "j": 366, "I": 12}[c]
-            least = 1 if c in "mdjI" else 0
-            size = {"Y": 4, "j": 3}.get(c, 2)
+        if c in "YGymdjHIMSUWVwu":
+            most = _greatest(c)
+            least = 1 if c in "mdjIVu" else 0
+            size = 4 if most == 9999 else 3 if most == 366 else 1 if most < 10 else 2
+            if c in "dHI" and text[at:at + 1] == " ":
+                at += 1
+                size = 1
             value = _digits(text, at, size)
-            if c not in "Yy":
+            if c not in "YGy":
                 while size > 1 and not least <= value <= most:
                     size -= 1
                     value = _digits(text, at, size)
-            if value < least:
+            # CPython lets %V match a single 0, which is then an invalid week.
+            if not (0 if c == "V" else least) <= value <= most:
                 raise ValueError(failure)
             at += size
             if c == "Y":
@@ -1124,15 +1169,24 @@ def _strptime(text, form):
                 day = value
             elif c == "j":
                 yearday = value
-            elif c == "H":
+            elif c == "H" or c == "I":
                 hour = value
-            elif c == "I":
-                hour = value
-                afternoon = max(afternoon, 0)
+                half_day = c == "I"
             elif c == "M":
                 minute = value
-            else:
+            elif c == "S":
                 second = value
+            elif c == "w":
+                weekday = (value + 6) % 7
+            elif c == "u":
+                weekday = value - 1
+            elif c == "G":
+                iso_year = value
+            elif c == "V":
+                iso_week = value
+            else:
+                week = value
+                sunday = 1 if c == "U" else 0
         elif c == "f":
             size = 0
             while size < 6 and _digits(text, at, size + 1) >= 0:
@@ -1154,14 +1208,16 @@ def _strptime(text, form):
                 raise ValueError(failure)
             if c in "bB":
                 month = found + 1
+            else:
+                weekday = found
         elif c == "p":
             half = text[at:at + 2].lower()
             if half not in ("am", "pm"):
                 raise ValueError(failure)
             at += 2
-            afternoon = 2 if half == "pm" else 1
+            afternoon = half == "pm"
         elif c == "z":
-            if text[at:at + 1].lower() == "z":
+            if text[at:at + 1] == "Z":
                 at += 1
                 zone = UTC
             else:
@@ -1176,26 +1232,45 @@ def _strptime(text, form):
                     raise ValueError("strptime() does not support seconds in %z here")
                 minutes = h * 60 + m
                 zone = timezone(timedelta(0, (-minutes if sign == "-" else minutes) * 60)) if minutes else UTC
-        elif c == "%":
+        else:
             if text[at:at + 1] != "%":
                 raise ValueError(failure)
             at += 1
-        elif c in "ZUWGVuwcxX":
-            raise ValueError(f"strptime() does not support %{c} here")
-        else:
-            raise ValueError(f"'{c}' is a bad directive in format {form!r}")
     if at != len(text):
         raise ValueError(f"unconverted data remains: {text[at:]}")
-    if "%I" in form and afternoon > 0:
-        hour = hour % 12 + (12 if afternoon == 2 else 0)
-    elif "%I" in form:
-        hour = hour % 12
-    if yearday:
-        if not has_year:
-            year = 1900
-        year, month, day = _from_ordinal(_to_ordinal(year, 1, 1) + yearday - 1)
-    if month == 2 and day == 29 and not has_year:
-        raise ValueError("day is out of range for month")
+    if half_day:
+        hour = hour % 12 + (12 if afternoon else 0)
+    if iso_year >= 0:
+        if yearday:
+            raise ValueError("Day of the year directive '%j' is not compatible with ISO year directive '%G'. "
+                             "Use '%Y' instead.")
+        if iso_week < 0 or weekday < 0:
+            raise ValueError("ISO year directive '%G' must be used with the ISO week directive '%V' and a weekday "
+                             "directive ('%A', '%a', '%w', or '%u').")
+    elif iso_week >= 0:
+        if not has_year or weekday < 0:
+            raise ValueError("ISO week directive '%V' must be used with the ISO year directive '%G' and a weekday "
+                             "directive ('%A', '%a', '%w', or '%u').")
+        raise ValueError("ISO week directive '%V' is incompatible with the year directive '%Y'. "
+                         "Use the ISO year '%G' instead.")
+    # Like CPython, work with a leap year for February 29 without a year, which 1900 then refuses.
+    leap_day = not has_year and month == 2 and day == 29
+    if leap_day:
+        year = 1904
+    if yearday or week >= 0 and weekday >= 0:
+        _check_date(year, 1, 1)
+        n = _to_ordinal(year, 1, 1)
+        if yearday:
+            n += yearday - 1
+        else:
+            # Week 1 starts with the first Sunday or Monday; `skipped` days of its week are in the last year.
+            skipped = (n + 6 + sunday) % 7
+            n += (weekday + sunday) % 7 - skipped + 7 * (week if skipped else max(week - 1, 0))
+        year, month, day = _date_at(n)
+    elif iso_year >= 0:
+        year, month, day = _from_iso_week(iso_year, iso_week, weekday + 1)
+    if leap_day:
+        year = 1900
     return datetime(year, month, day, hour, minute, second, us, zone)
 
 
