@@ -1075,10 +1075,27 @@ def _read_time(text, whole):
     return hour, minute, second, us, timezone(timedelta(0, 0, -offset if text[at] == "-" else offset))
 
 
-# The digits, least and greatest value of directives for numbers.
-_NUMBERS = {"Y": (4, 0, 9999), "G": (4, 0, 9999), "y": (2, 0, 99), "m": (2, 1, 12), "d": (2, 1, 31), "j": (3, 1, 366),
-            "H": (2, 0, 23), "I": (2, 1, 12), "M": (2, 0, 59), "S": (2, 0, 61), "U": (2, 0, 53), "W": (2, 0, 53),
-            "V": (2, 1, 53), "w": (1, 0, 6), "u": (1, 1, 7)}
+def _greatest(c):
+    # The greatest value of a directive for a number.
+    if c == "Y" or c == "G":
+        return 9999
+    if c == "m" or c == "I":
+        return 12
+    if c == "d":
+        return 31
+    if c == "H":
+        return 23
+    if c == "M":
+        return 59
+    if c == "S":
+        return 61
+    if c == "w":
+        return 6
+    if c == "u":
+        return 7
+    if c == "y":
+        return 99
+    return 366 if c == "j" else 53
 
 
 def _strptime(text, format):
@@ -1094,7 +1111,7 @@ def _strptime(text, format):
         if c not in "aAbBdfGHIjmMpSuUVwWyYz":
             raise ValueError(f"'{c}' is a bad directive in format '{format}'")
     for k, c in enumerate(directives):
-        if c in directives[:k]:
+        if directives.index(c) < k:
             # An re.PatternError in CPython, so not a ValueError.
             raise Exception(f"redefinition of group name {c!r}")
     year, month, day, hour, minute, second, us = 1900, 1, 1, 0, 0, 0, 0
@@ -1124,8 +1141,10 @@ def _strptime(text, format):
             continue
         c = form[i]
         i += 1
-        if c in _NUMBERS:
-            size, least, most = _NUMBERS[c]
+        if c in "YGymdjHIMSUWVwu":
+            most = _greatest(c)
+            least = 1 if c in "mdjIVu" else 0
+            size = 4 if most == 9999 else 3 if most == 366 else 1 if most < 10 else 2
             if c in "dHI" and text[at:at + 1] == " ":
                 at += 1
                 size = 1
