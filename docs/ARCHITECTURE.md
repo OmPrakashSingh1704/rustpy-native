@@ -115,6 +115,8 @@ that the pattern refers to. `src/runtime/patterns.rs` and `src/library/re.py` ma
 from it. What `findall` and `split` return depends on the groups of the pattern, but types must
 be known at compile time. So `src/patterns.rs` uses the same parser to look at patterns that are
 constants, and picks a variant such as `_findall_tuples`. At run time, that checks the pattern again.
+The class that `Pattern.groupindex` returns is in `src/library/_mappingproxy.py`, which is only loaded
+for programs with the word `groupindex`.
 
 `json.loads` returns a `Type::Json`: a mixed value (see above) that is a bool, number or text, or
 a list or dict of such values, each of which can also be `None`. The type contains itself, so its

@@ -117,3 +117,19 @@ try:
     m["zz"]
 except IndexError as e:
     print(e)
+# The numbers of the named groups, which cannot be changed.
+p = re.compile(r"(?P<b>x)(y)(?P<a>z)(?P<c>w(?P<d>q))?")
+g = p.groupindex
+print(g, repr(g), [g], f"{g} {g!r}", type(g).__name__, p.match("xyz").re.groupindex)
+print(g["a"], "a" in g, "zz" in g, len(g), list(g), list(reversed(g)), g.get("d"), g.get("zz"), g.get("zz", 0) + 1)
+print(g.keys(), g.values(), g.items(), dict(g), dict(p.groupindex), isinstance(g, dict))
+print(g == p.groupindex, g is p.groupindex, g == {"d": 5, "c": 4, "b": 1, "a": 3}, {"b": 1} == g, g != {}, g == 1)
+changed = g.copy()
+changed["n"] = 9
+print(changed, g, [name for name in p.groupindex], [f"{name}={i}" for name, i in p.groupindex.items()])
+try:
+    g["zz"]
+except KeyError as e:
+    print(repr(e))
+g = re.compile("(a)").groupindex
+print(g, repr(g), len(g), bool(g), list(g), dict(g), g.get("x", 0) + 1, g == {})

@@ -205,6 +205,15 @@ class Pattern:
         self.flags = __re_flags(handle)
         self.groups = __re_groups(handle)
 
+    @property
+    def groupindex(self):
+        found = {}
+        for i in range(1, self.groups + 1):
+            name = __re_name(self._handle, i)
+            if name:
+                found[name] = i
+        return mappingproxy(found)
+
     def _find(self, string, pos, endpos, how):
         spans = __re_find(self._handle, string, pos, endpos, how)
         return Match(self, string, pos, endpos, spans) if spans else None

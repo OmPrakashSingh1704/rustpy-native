@@ -202,7 +202,7 @@ with FastAPI.
 - `functools`: `reduce`, `partial` and `wraps` of your own functions, `cache`, `lru_cache` and `cached_property`,
   `cmp_to_key` and `total_ordering`. Functions with a cache only take positional arguments
 - `abc`: `ABC`, `ABCMeta` and `abstractmethod`
-- regular expressions: most of `re`, except for patterns of bytes, `\N{...}`, `Pattern.groupindex`
+- regular expressions: most of `re`, except for patterns of bytes, `\N{...}`
   and `Match.regs`. If a pattern has several groups, `findall` needs one that is a constant.
   Patterns that keep CPython busy for years end soon
 - `json`: `loads`, `load`, `dumps`, `dump` and `JSONDecodeError`, but not `cls`, `object_hook`
