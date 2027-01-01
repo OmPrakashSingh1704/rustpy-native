@@ -1,6 +1,6 @@
 """Checks that compiled programs are faster than CPython and RustPython:
 
-    python tests/speed.py
+    python tests/performance.py
 
 CPython is the one that runs this script; RustPython is downloaded. All three run
 `tests/speed/features.py`, which has a function for each feature, and the programs in
