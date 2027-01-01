@@ -481,9 +481,24 @@ fn generator_errors() {
     assert_eq!(error("def f(): yield 1\nprint(len(f()))\n"), "2:7 len() does not support iterator[int] here");
     assert_eq!(error("asyncio.run(5)\n"), "1:1 name 'asyncio' is not defined");
     assert_eq!(error("import asyncio\nasyncio.run(5)\n"), "2:8 asyncio.run() needs a coroutine, not int");
-    assert!(error("import asyncio\nasyncio.wait_for(1, 2)\n").contains("'asyncio.wait_for' is not supported yet"));
-    assert!(error("from asyncio import run\n").contains("use 'import asyncio'"));
-    assert!(error("import asyncio as a\n").contains("use 'import asyncio'"));
+    assert!(error("import asyncio\nasyncio.wait_for(1, timeout=2)\n").contains("'asyncio.wait_for' is not supported yet"));
+    let known = "is not supported yet; there are run, create_task, gather and sleep";
+    assert_eq!(error("from asyncio import run, Queue\n"), format!("1:26 'asyncio.Queue' {known}"));
+    assert_eq!(error("from asyncio import *\n"), format!("1:21 'asyncio.*' {known}"));
+    assert_eq!(error("import asyncio as aio\naio.Queue()\n"), format!("2:4 'asyncio.Queue' {known}"));
+    assert_eq!(error("import asyncio as aio\nasyncio.run(5)\n"), "2:1 name 'asyncio' is not defined");
+    assert_eq!(error("import asyncio as aio\nx = aio\n"), "2:5 'aio' is a module, which can only be used as in 'aio.something'");
+    assert_eq!(error("import asyncio as aio\naio.run = 5\n"), "2:1 'asyncio.run' cannot be changed");
+    for value in ["from asyncio import run as go\nf = go\n", "import asyncio\nf = asyncio.run\n"] {
+        assert!(error(value).ends_with("'asyncio.run' can only be called, not used as a value"));
+    }
+    // Names whose meaning changes in a way that the compiler does not see.
+    for clash in ["def run(x): pass\nfrom asyncio import run\n", "run = 5\nimport asyncio as run\n", "from asyncio import run\nprint()\ndef run(x): pass\n",
+        "from asyncio import run\nfrom math import sqrt as run\n", "try:\n  from asyncio import run\nexcept ImportError:\n  run = None\n",
+        "def f(run):\n  from asyncio import run\nf(1)\n",
+        "def f():\n  from asyncio import run\n  from math import sqrt as run\nf()\n", "def f():\n  if 1:\n    class run: pass\n  from asyncio import run\nf()\n", "def f():\n  global run\n  from asyncio import run\nf()\n"] {
+        assert!(error(clash).contains("'run' is imported from 'asyncio' and also something else in this scope"), "{clash}");
+    }
 }
 
 #[test]

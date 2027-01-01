@@ -84,6 +84,18 @@ try:
 except (KeyError, shapes.errors.AreaError) as e:
     print("again", e)
 print(1 <= randint(1, 3) <= 3, mine.twice(21))
+
+import jobs
+from jobs import run as real
+aio, asyncio = "main's aio", [1]
+
+
+def run(x):
+    return "main's run"
+
+
+print(jobs.both(), run(1), aio, asyncio, help_me('x'))
+print(jobs.run(jobs.job(3)), jobs.aio.run(jobs.job(4)), real(jobs.job(5)))
 from dataclasses import replace
 for changes in [{"size": 3}, {"color": 1}]:
     try:

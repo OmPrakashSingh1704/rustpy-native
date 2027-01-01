@@ -44,6 +44,10 @@ pub const SLICE: &str = "slice¦_builtins";
 /// The class of `range(...)` as a value, from `src/library/_range.py`.
 pub const RANGE: &str = "_Range¦_range";
 
+/// The ending of the functions of `asyncio`, which are builtins of the compiler.
+/// No file can have this name.
+pub const ASYNCIO: &str = "¦/asyncio";
+
 /// Removes the modules from all names in a text: `area¦shapes` is `area`.
 pub fn plain(text: &str) -> String {
     let text = one_pattern(text);

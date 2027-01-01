@@ -499,25 +499,21 @@ impl<'a> Analyzer<'a> {
 
     // ---- asyncio ----
 
-    /// Types a call such as `asyncio.run(...)`. `None` if it is something else.
+    /// Types a call of a function of `asyncio`, such as `run`.
     pub(super) fn asyncio_call(
         &mut self,
         cx: &mut Context,
-        module: &ast::Expr,
         name: &str,
         args: &[ast::Expr],
         keywords: &[(String, ast::Expr)],
         pos: Pos,
-    ) -> Result<Option<Expr>> {
-        let is_module = matches!(&module.kind, ast::ExprKind::Name(name) if name == "asyncio" && cx.scoped(name) == name);
-        if !self.has_asyncio || !is_module || self.is_local(cx, "asyncio") || self.module_names.contains("asyncio") {
-            return Ok(None);
-        }
+    ) -> Result<Expr> {
+        check_asyncio_name(name, pos)?;
         if let Some((option, _)) = keywords.first() {
             return err(pos, format!("asyncio.{name}() has no option '{option}' here"));
         }
         let wrap = |operation, arg, ty| Expr { kind: ExprKind::Async { operation, arg: Box::new(arg) }, ty, pos };
-        Ok(Some(match (name, args) {
+        Ok(match (name, args) {
             ("run" | "create_task", [coroutine]) => {
                 let mut coroutine = self.expr(cx, coroutine)?;
                 self.soften(&mut coroutine);
@@ -551,11 +547,8 @@ impl<'a> Analyzer<'a> {
                     _ => unknown(pos),
                 }
             }
-            ("run" | "create_task" | "sleep", _) => {
-                return err(pos, format!("asyncio.{name}() with {} argument(s) is not supported yet", args.len()));
-            }
-            _ => return err(pos, format!("'asyncio.{name}' is not supported yet; there are run, create_task, gather and sleep")),
-        }))
+            _ => return err(pos, format!("asyncio.{name}() with {} argument(s) is not supported yet", args.len())),
+        })
     }
 
     /// The type of the task that something awaitable gets.
