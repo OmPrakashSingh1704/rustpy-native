@@ -312,6 +312,16 @@ def set_operations():
     return n
 
 
+def sets_in_sets():
+    groups = {frozenset([i, i + 1]) for i in range(100)}
+    pair = {7, 8}
+    n = 0
+    for i in range(50000):
+        if pair in groups:
+            n += 1
+    return n
+
+
 def text_joining():
     s = ""
     for i in range(150000):
@@ -590,6 +600,7 @@ measure("dict_with_numbers", dict_with_numbers)
 measure("dict_with_texts", dict_with_texts)
 measure("dict_with_tuples", dict_with_tuples)
 measure("set_operations", set_operations)
+measure("sets_in_sets", sets_in_sets)
 measure("text_joining", text_joining)
 measure("split_and_join", split_and_join)
 measure("text_index", text_index)

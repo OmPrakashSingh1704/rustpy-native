@@ -36,3 +36,31 @@ class A:
 a = A()
 q = frozenset([a])
 print(a in q, len(q), next(iter(q)) is a)
+# A set is looked for in others as if it was a frozenset.
+s = {1, 2}
+sets = {frozenset([2, 1]), frozenset(["a"]), frozenset()}
+print(s in sets, s not in sets, {1} in sets, {"a"} in sets, set() in sets, s | {3} in sets, s in frozenset(sets))
+ints = {frozenset([1]), frozenset([3, 2])}
+mixed = {3, 2}
+print(mixed in ints, {2, "a"} in ints, {1} in {1, 2}, {1} in {1, frozenset([1])}, {1} in set())
+mixed.add("a")
+print(len(mixed), mixed in ints)
+options = {"a": {1}, "b": {2}}
+print([options.get(key) in ints for key in "abc"], options.get("c") in {None, frozenset([1])})
+for x in [1, {1}, frozenset([1])]:
+    if isinstance(x, set):
+        print(x in ints, x)
+def found(s, sets):
+    return s in sets
+print(found({1}, ints), found({"a"}, sets), found({1}, {1}))
+ints.discard({5})
+ints.discard({1})
+sets.remove(s)
+s.add(3)
+print(ints, len(sets), s)
+def missing(sets, key):
+    try:
+        sets.remove(key)
+    except KeyError as e:
+        return type(e.args[0]).__name__, str(e)
+print(missing(sets, {1}), missing({4}, {1}), missing({1}, {1} & {2}))
