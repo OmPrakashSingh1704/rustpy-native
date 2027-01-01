@@ -1453,6 +1453,7 @@ pub enum Method {
     StrZeros,
     /// `%`, with a tuple of the values
     StrPercent,
+    BytesPercent,
     /// (base)
     StrToFloat,
     Ord,

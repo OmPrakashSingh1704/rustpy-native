@@ -307,6 +307,19 @@ fn missing_key(key: &str, line: i64) -> ! {
     resume_unwind(Raised)
 }
 
+/// The same for bytes. Takes ownership of the key.
+fn missing_bytes(key: *const PyStr, line: i64) -> ! {
+    unsafe {
+        if !*CATCHING.0.get() {
+            let mut shown = String::new();
+            value_repr(KIND_BYTES, key as u64, &mut shown);
+            fail(line, &format!("KeyError: {shown}"));
+        }
+        throw(find_class("KeyError"), one_argument(argument(Origin::Key, KIND_BYTES, key as u64)), line);
+    }
+    resume_unwind(Raised)
+}
+
 /// Raises StopIteration with what a generator returned, unless that is None.
 /// Takes ownership of the value.
 unsafe fn raise_stop(kind: i64, value: u64, line: i64) {

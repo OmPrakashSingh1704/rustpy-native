@@ -1,0 +1,120 @@
+bytearray(b'AbcBxy\x01\x02!') 9 98 bytearray(b'bc') bytearray(b'!\x02\x01yxBcbA') b'AbcBxy\x01\x02!' True False [65, 98]
+bytearray(b'') bytearray(b'\x00\x00\x00') bytearray(b'\x01\x02') bytearray(b'h\xc3\xa9') bytearray(b'\x00\x01\x02') bytearray(b'AbcBxy\x01\x02!') bytearray
+bytearray(b'1ZZZ2Bxy3\x02!') 1ZZZ bytearray(b'1ZZZ2Bxy3\x02!q') b'q1ZZZ2Bxy3\x02!' bytearray(b'1ZZZ2Bxy3\x02!1ZZZ2Bxy3\x02!') bytearray(b'1ZZZ2Bxy3\x02!1ZZZ2Bxy3\x02!') [0, 0] False True
+bytearray(b'3yB2') 7 33 bytearray(b'3yB2')
+bytearray(b'3yB2z') 337942327a True False True False
+ValueError byte must be in range(0, 256)
+ValueError byte must be in range(0, 256)
+ValueError value not found in bytearray
+IndexError pop from empty bytearray
+bytearray index out of range
+bytearray index out of range
+[bytearray(b' a'), bytearray(b'b '), bytearray(b'c ')] bytearray(b'a,b ,c') 3 2 bytearray(b' a--b --c ') bytearray(b' A,B ,C ') True bytearray(b'x-y') [bytearray(b'a,b'), bytearray(b',c')]
+True False True False bytearray(b'\xff\x00')
+(1229, 1229, [2, 3, 5, 7, 11])
+(bytearray(b'ab'), bytearray(b'='), bytearray(b'cd=EF')) (bytearray(b'ab=cd'), bytearray(b'='), bytearray(b'EF')) [bytearray(b'ab=cd'), bytearray(b'EF')] [bytearray(b'a'), bytearray(b'b'), bytearray(b'c')] bytearray(b'Ab=Cd=Ef') bytearray(b'Ab=cd=ef') bytearray(b'AB=CD=ef')
+bytearray(b'=cd=EF') bytearray(b'ab=cd=') bytearray(b'**ab=cd=EF**') bytearray(b'ab=cd=EF  ') bytearray(b'..ab=cd=EF') bytearray(b'-0007')
+True False True bytearray(b'a   b') bytearray(b'5-x')
+[3, 98, 1208925819614629174706176] b'\x03\x01' b'\x01\x00'
+bytearray(b'\x07\x08\x03\xff') True
+False False False False False True
+TypeError
+TypeError
+bytearray(b'ab\x01\x02\x03\x07\x08\t')
+(3, 120, b'x') (3, 120, b'x') (2, 0, b'\x00')
+True bytearray(b'ab\x01\x02\x03\x07\x08\t\x01') 226 98 [1, 1] [(0, 97)]
+4 6 [bytearray(b'one two'), bytearray(b'three')] [bytearray(b'one '), bytearray(b'wo\nthree')] 12 1 2
+subsection not found
+1200000 64096922 532479
+bytearray(b'hello WORld') b'WORld' b'dlROW olleh' 11 104 100 [108, 32, 82] False
+98 True True [97, 98, 99] True 616263 3 True
+TypeError cannot modify read-only memory
+ValueError memoryview assignment: lvalue and rvalue have different structures
+ValueError memoryview: invalid value for format 'B'
+IndexError index out of bounds on dimension 1
+104
+ValueError operation forbidden on released memoryview object
+b'a-b-c' b'xy' b'hello' 26725
+b'lRO' b' ol' [] b'hloWRd'
+Buffer(b'xyz\x05') 5 True True
+<class 'bytearray'> <class 'memoryview'> True False
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x06') b'\x06' 1 b'\x06' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x06\x05\x04\x03\x02\x01') b'\x06\x05\x04\x03\x02\x01' 6 b'\x01\x02\x03\x04\x05\x06' b'\x05\x03\x01'
+True
+bytearray(b'\x02') b'\x02' 1 b'\x02' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x00\x01') b'\x00\x01' 2 b'\x01\x00' b'\x01'
+True
+bytearray(b'\x06\x04\x02') b'\x06\x04\x02' 3 b'\x02\x04\x06' b'\x04'
+True
+bytearray(b'\x06\x04\x02\x00') b'\x06\x04\x02\x00' 4 b'\x00\x02\x04\x06' b'\x04\x00'
+True
+bytearray(b'\x02\x03') b'\x02\x03' 2 b'\x03\x02' b'\x03'
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x06') b'\x06' 1 b'\x06' b''
+True
+bytearray(b'\x04') b'\x04' 1 b'\x04' b''
+True
+bytearray(b'\x00\x02\x04') b'\x00\x02\x04' 3 b'\x04\x02\x00' b'\x02'
+True
+bytearray(b'\x06') b'\x06' 1 b'\x06' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x02') b'\x02' 1 b'\x02' b''
+True
+bytearray(b'\x06') b'\x06' 1 b'\x06' b''
+True
+bytearray(b'\x02') b'\x02' 1 b'\x02' b''
+True
+bytearray(b'\x00') b'\x00' 1 b'\x00' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x04\x02\x00') b'\x04\x02\x00' 3 b'\x00\x02\x04' b'\x02'
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x06\x04') b'\x06\x04' 2 b'\x04\x06' b'\x04'
+True
+bytearray(b'\x02\x05') b'\x02\x05' 2 b'\x05\x02' b'\x05'
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x06') b'\x06' 1 b'\x06' b''
+True
+bytearray(b'\x06') b'\x06' 1 b'\x06' b''
+True
+bytearray(b'\x00\x01') b'\x00\x01' 2 b'\x01\x00' b'\x01'
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'\x06') b'\x06' 1 b'\x06' b''
+True
+bytearray(b'\x06\x05') b'\x06\x05' 2 b'\x05\x06' b'\x05'
+True
+bytearray(b'\x04') b'\x04' 1 b'\x04' b''
+True
+bytearray(b'\x06') b'\x06' 1 b'\x06' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True
+bytearray(b'') b'' 0 b'' b''
+True

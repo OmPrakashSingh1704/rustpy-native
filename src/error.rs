@@ -40,6 +40,9 @@ pub const LOCALS: &str = ".<locals>";
 
 /// The class of slices as values, from `src/library/_builtins.py`.
 pub const SLICE: &str = "slice¦_builtins";
+/// The same for `bytearray`.
+pub const BYTEARRAY: &str = "bytearray¦_bytearray";
+pub const MEMORYVIEW: &str = "memoryview¦_bytearray";
 
 /// The class of `range(...)` as a value, from `src/library/_range.py`.
 pub const RANGE: &str = "_Range¦_range";
@@ -63,7 +66,7 @@ pub fn plain(text: &str) -> String {
 /// Gives the classes for different patterns the same name, see `patterns.rs`.
 /// Those of builtins get the names that Python prints.
 fn one_pattern(text: &str) -> String {
-    let mut text = text.replace(RANGE, "range").replace(SLICE, "slice");
+    let mut text = text.replace(RANGE, "range").replace(SLICE, "slice").replace(BYTEARRAY, "bytearray").replace(MEMORYVIEW, "memoryview");
     for variant in ["", "_tuples", "_gaps", "_tuples_gaps"] {
         text = text.replace(&format!("_Pattern{variant}¦re"), "Pattern¦re");
     }

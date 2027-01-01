@@ -404,7 +404,7 @@ impl<'a> Analyzer<'a> {
         let data = &self.classes[class.0.id];
         let (name, lookup) = (&class.0.name, data.lookup.clone());
         let imported = with_module(name).contains(MODULE_MARK);
-        let module = if data.pos.line == 0 || imported || [RANGE, SLICE].contains(&&name[..]) { "" } else { "__main__." };
+        let module = if data.pos.line == 0 || imported || [RANGE, SLICE, BYTEARRAY, MEMORYVIEW].contains(&&name[..]) { "" } else { "__main__." };
         let description = match self.is_enum(class) {
             true => format!("enum '{}'", classes::last_part(name)),
             false => format!("class '{module}{}'", qualified(name)),

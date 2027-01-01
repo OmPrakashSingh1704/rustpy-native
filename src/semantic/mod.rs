@@ -30,7 +30,7 @@ mod sets;
 mod text;
 pub mod typed;
 
-use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, ASYNCIO, LOCALS, MODULE_MARK, RANGE, SLICE};
+use crate::error::{err, plain, qualified, with_module, CompileError, Pos, Result, ASYNCIO, BYTEARRAY, MEMORYVIEW, LOCALS, MODULE_MARK, RANGE, SLICE};
 use crate::made_classes;
 use crate::modules::check_asyncio_name;
 use crate::named_tuples::TUPLE;
@@ -3648,7 +3648,7 @@ impl<'a> Analyzer<'a> {
             return self.mixed_slice(cx, *base, [lower, upper, step], pos);
         }
         if let Type::Class(class) = base.ty {
-            if self.is_library_class(class) && class.0.name != RANGE {
+            if self.is_library_class(class) && ![RANGE, BYTEARRAY, MEMORYVIEW].contains(&&class.0.name[..]) {
                 return err(pos, format!("cannot slice {}", base.ty));
             }
             let bound = |bound: &Option<Box<ast::Expr>>| bound.as_ref().map_or(ast::Expr { kind: ast::ExprKind::None, pos }, |b| (**b).clone());
@@ -3835,7 +3835,10 @@ impl<'a> Analyzer<'a> {
         }
         if left.ty.some() == Type::Str && op == BinaryOp::Mod && !right.ty.is_mixed() {
             self.some(&mut left, optional::operand_error(op, false, "NoneType", &right.ty.python_name()));
-            return Ok(percent(left, right, pos));
+            return Ok(percent(Method::StrPercent, left, right, pos));
+        }
+        if left.ty == Type::Bytes && op == BinaryOp::Mod && !right.ty.is_mixed() {
+            return self.bytes_percent(cx, left, right, pos);
         }
         if left.ty.is_mixed() || right.ty.is_mixed() {
             return self.mixed_binary(cx, left, op, right, pos);
@@ -4293,13 +4296,13 @@ fn key_option(keywords: &[(String, ast::Expr)]) -> Option<&ast::Expr> {
 }
 
 /// `format % values`
-fn percent(format: Expr, values: Expr, pos: Pos) -> Expr {
+fn percent(method: Method, format: Expr, values: Expr, pos: Pos) -> Expr {
     let values = if values.ty.is_tuple() {
         values
     } else {
         Expr { ty: Type::tuple(vec![values.ty]), pos: values.pos, kind: ExprKind::Tuple(vec![values]) }
     };
-    let kind = ExprKind::Method { method: Method::StrPercent, object: Box::new(format), args: vec![values] };
+    let kind = ExprKind::Method { method, object: Box::new(format), args: vec![values] };
     Expr { kind, ty: Type::Str, pos }
 }
 

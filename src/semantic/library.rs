@@ -49,6 +49,9 @@ impl<'a> Analyzer<'a> {
             }
             self.soften(arg);
             let wanted = kind.to_type();
+            if wanted == Type::Bytes {
+                self.frozen_bytes(cx, arg)?;
+            }
             match wanted {
                 Type::Float => self.only_float(cx, arg, "TypeError: must be real number, not {}")?,
                 Type::Int => self.only_int(cx, arg, "TypeError: '{}' object cannot be interpreted as an integer")?,

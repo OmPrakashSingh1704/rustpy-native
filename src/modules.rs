@@ -10,7 +10,7 @@
 //! functions of the runtime, whose names start with two underscores.
 
 use crate::copies::{is_copied, original, Copies};
-use crate::error::{err, CompileError, Pos, Result, ASYNCIO, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, RANGE, SLICE};
+use crate::error::{err, CompileError, Pos, Result, ASYNCIO, BYTEARRAY, LIBRARY_FILES, LINE_BITS, LOCALS, MEMORYVIEW, MODULE_MARK, RANGE, SLICE};
 use crate::lexer::{self, token::{Token, TokenKind}};
 use crate::made_classes::{self, Registry};
 use crate::named_tuples;
@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 const LIBRARY: &[(&str, &str)] = &[
     ("_builtins", include_str!("library/_builtins.py")),
     ("_io", include_str!("library/_io.py")),
+    ("_bytearray", include_str!("library/_bytearray.py")),
     ("_maketrans", include_str!("library/_maketrans.py")),
     ("_mappingproxy", include_str!("library/_mappingproxy.py")),
     ("abc", include_str!("library/abc.py")),
@@ -47,7 +48,7 @@ const LIBRARY: &[(&str, &str)] = &[
 ];
 
 /// Python finds these before files next to the program.
-const BUILT_IN: &[&str] = &["_builtins", "_io", "_maketrans", "_mappingproxy", "_range", "cmath", "itertools", "math", "sys", "time"];
+const BUILT_IN: &[&str] = &["_builtins", "_bytearray", "_io", "_maketrans", "_mappingproxy", "_range", "cmath", "itertools", "math", "sys", "time"];
 
 /// Modules that only say something to other tools. Their names stay as they are.
 const TYPING: &[&str] = &["typing", "__future__"];
@@ -361,7 +362,7 @@ impl Loader<'_> {
                 self.find(module, Pos::default())?;
             }
         }
-        for (word, module) in [("range", "_range"), ("groupindex", "_mappingproxy")] {
+        for (word, module) in [("range", "_range"), ("bytearray", "_bytearray"), ("memoryview", "_bytearray"), ("groupindex", "_mappingproxy")] {
             if !library && tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == word)) {
                 self.find(module, Pos::default())?;
             }
@@ -808,6 +809,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
         }
         if name == "slice" && self.loader.units[self.unit].name != "_builtins" {
             return Some(Binding::Name(SLICE.into()));
+        }
+        if let ("bytearray" | "memoryview", true) = (name, self.loader.units.iter().any(|unit| unit.name == "_bytearray")) {
+            return Some(Binding::Name(if name == "bytearray" { BYTEARRAY } else { MEMORYVIEW }.into()));
         }
         if name == "mappingproxy" && self.loader.units[self.unit].name == "re" {
             return Some(Binding::Name(format!("mappingproxy{MODULE_MARK}_mappingproxy")));
@@ -1590,6 +1594,11 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 None => self.expr(object)?,
             },
             ExprKind::Call { function, args, keywords } => {
+                if function == "bytearray" && self.is_builtin(function) {
+                    // The class gets bytes, whatever the program gives.
+                    let call = ExprKind::Call { function: "bytes".into(), args: std::mem::take(args), keywords: std::mem::take(keywords) };
+                    args.push(Expr { kind: call, pos });
+                }
                 self.name(function, pos)?;
                 if let ("isinstance" | "issubclass", [value, class]) = (function.as_str(), &mut args[..]) {
                     self.expr(value)?;

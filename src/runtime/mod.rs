@@ -231,6 +231,7 @@ runtime! {
     STR_ZEROS = "py_str_zeros"(Ptr, I64) -> Ptr;
     // The second argument is a tuple with the values.
     STR_PERCENT = "py_str_percent"(Ptr, Ptr, I64) -> Ptr or error;
+    BYTES_PERCENT = "py_bytes_percent"(Ptr, Ptr, I64) -> Ptr or error;
     STR_CHARS = "py_str_chars"(Ptr) -> Ptr;
     LIST_SORT = "py_list_sort"(Ptr, Bool, I64) or error;
     LIST_SORTED = "py_list_sorted"(Ptr, Bool, I64) -> Ptr or error;
