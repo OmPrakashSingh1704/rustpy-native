@@ -177,6 +177,7 @@ with FastAPI.
   `@property` with setter and deleter, `@staticmethod`, `@classmethod` and other
   decorators of methods and classes; classes in
   classes and functions; new attributes from outside, as in `obj.x = 1`;
+  `setattr(obj, "x", 1)` as a statement and `getattr(obj, "x")`, with the name written out;
   other code in a class body
 - exceptions: `try` with `except`, `else` and `finally`, `raise`, `raise ... from`,
   `assert`, `with`, the builtin exception classes and subclasses of them, tuples of

@@ -7,3 +7,24 @@
 [0, 1, 2]
 1 0 5
 a 5
+object
+value
+read
+text 8
+8 0
+1 2 3
+new
+width 5
+class
+5 2 3 4
+no object
+1 x yy
+'Node' object has no attribute 'color'
+set
+closed
+closed
+after
+5 2 10 3
+receive
+1 a b
+1 2 True

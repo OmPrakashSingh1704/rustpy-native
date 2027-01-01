@@ -278,7 +278,7 @@ pub(crate) fn target_names(target: &ast::Expr, names: &mut HashSet<String>) {
 }
 
 /// Collects the names that `:=` assigns in an expression.
-fn named_names(expr: &ast::Expr, names: &mut HashSet<String>) {
+pub(crate) fn named_names(expr: &ast::Expr, names: &mut HashSet<String>) {
     if let ast::ExprKind::Named { name, .. } = &expr.kind {
         names.insert(name.clone());
     }
@@ -1422,6 +1422,9 @@ impl<'a> Analyzer<'a> {
                 return err(target.pos, format!("cannot delete '{name}', which belongs to the function around this one"));
             }
             let mut value = self.load(cx, name, target.pos)?;
+            if value.ty == Type::Unknown && !self.strict {
+                return Ok(Stmt::Expr(value));
+            }
             if let ExprKind::Unwrap { value: inside, .. } = value.kind {
                 value = *inside;
             }
