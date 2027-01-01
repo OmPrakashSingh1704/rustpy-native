@@ -45,6 +45,27 @@ impl<'a> Analyzer<'a> {
         Expr { ty: if let Type::Set(item) = set.ty { item.frozen() } else { set.ty }, ..set }
     }
 
+    /// What `in` and `discard` look for in a set. As in CPython, a set
+    /// counts as a frozenset there. What it is made of stays a set, so its items
+    /// get their type before, and only a variable gets the other type.
+    pub(super) fn set_key(&mut self, cx: &Context, set: &Expr, mut key: Expr) -> Expr {
+        let Type::Set(item) = key.ty.some() else { return key };
+        let known = set.ty.item().mix(item.frozen()).map_or(Vec::new(), Type::members);
+        if let Some(same) = known.iter().find(|ty| matches!(ty, Type::Frozen(_))) {
+            self.refine(cx, &mut key, same.item().set());
+        }
+        let (ty, pos) = (key.ty, key.pos);
+        let frozen = ty.some().item().frozen();
+        let frozen = if ty.can_be_none() { frozen.or_none() } else { frozen };
+        if let ExprKind::Load { .. } = key.kind {
+            return Expr { ty: frozen, ..key };
+        }
+        let name = format!("key@{}:{}:{ty}", pos.line, pos.col);
+        let var = self.hidden(cx.instance, name.clone(), ty);
+        let load = Expr { kind: ExprKind::Load { var, name, checked: false }, ty: frozen, pos };
+        Self::with_operands(vec![(var, key)], load)
+    }
+
     /// `frozenset(...)`
     pub(super) fn frozenset_of(&mut self, cx: &mut Context, arg: &ast::Expr, pos: Pos) -> Result<Expr> {
         let set = self.set_of(cx, arg, pos)?;
@@ -143,6 +164,14 @@ impl<'a> Analyzer<'a> {
             "add" | "discard" | "remove" => {
                 let [value] = args else { return err(pos, format!("{name}() takes exactly one argument, got {}", args.len())) };
                 let mut value = self.expr(cx, value)?;
+                if let ("remove", Type::Set(_)) = (name, value.ty.some()) {
+                    // The error has the set itself, not a frozenset.
+                    let given = Given::plain(vec![*set, value]);
+                    return self.call_directly(cx, &format!("_remove_set{MODULE_MARK}_builtins"), None, Some(given), pos);
+                }
+                if name == "discard" {
+                    value = self.set_key(cx, &set, value);
+                }
                 self.item_value(cx, &mut set, &mut value)?;
                 if name == "remove" {
                     self.can_miss(set.ty.item(), pos)?;

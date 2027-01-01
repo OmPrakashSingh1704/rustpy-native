@@ -276,6 +276,8 @@ macro_rules! runtime_errors {
 runtime_errors! {
     set_remove: "s = {(1, 'a')}\ns.remove((2, 'b'))"
         => "line 3: KeyError: (2, 'b')";
+    set_remove_set: "s = {1}\nsets = {frozenset([2])}\nsets.remove(s)"
+        => "line 4: KeyError: {1}";
     set_pop_empty: "s = {1}\ns.pop()\ns.pop()"
         => "line 4: KeyError: 'pop from an empty set'";
     set_changed_in_loop: "s = {1, 2, 3}\nfor x in s:\n  s.add(x + 10)"
@@ -721,6 +723,8 @@ fn everyday_type_errors() {
     assert_eq!(error("x = 1.5 << 1\n"), "1:9 unsupported operand types for <<: float and int");
     assert_eq!(error("a, *b, c = (1,)\n"), "1:1 cannot unpack 1 values into at least 2 targets");
     assert_eq!(error("frozenset([1]).add(2)\n"), "1:15 frozenset[int] has no method 'add'");
+    assert_eq!(error("{frozenset([1])}.add({1})\n"), "1:22 set[int] cannot be in a set, because it can change");
+    assert_eq!(error("{1} in {frozenset([1]): 2}\n"), "1:1 set[int] cannot be a dict key, because it can change");
     assert_eq!(error("x = [1]\ntuple(x)[0] = 2\n"), "2:1 tuples cannot be changed");
     assert_eq!(error("'a'.nope()\n"), "1:4 method 'nope' of str with 0 argument(s) is not supported yet");
     assert_eq!(error("(x := 1) + (x := 'a')\n"), "1:10 unsupported operand types for +: int and str");

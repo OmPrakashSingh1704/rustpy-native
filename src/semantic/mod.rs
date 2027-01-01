@@ -3728,6 +3728,9 @@ impl<'a> Analyzer<'a> {
         if mixed || container.ty.is_mixed() {
             return self.mixed_contains(cx, item, container, negated, pos);
         }
+        if container.ty.is_set() {
+            item = self.set_key(cx, &container, item);
+        }
         if (container.ty.is_set() || matches!(container.ty, Type::List(_) | Type::Dict(..))) && item.ty != Type::None && inside.is_unlike(item.ty) {
             if let (false, Some(reason)) = (matches!(container.ty, Type::List(_)), item.ty.unhashable()) {
                 return err(item.pos, format!("{} cannot be a key, because {reason}", item.ty));

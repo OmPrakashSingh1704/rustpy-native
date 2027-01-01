@@ -14,3 +14,11 @@ set {2}
 True
 frozenset({0, 1, 2}) frozenset({0, 1, 2}) False
 True 1 True
+True False False True True False True
+True False False True False
+3 False
+[True, False, False] True
+True {1}
+True True False
+{frozenset({2, 3})} 2 {1, 2, 3}
+('set', '{1}') ('set', '{1}') ('set', 'set()')

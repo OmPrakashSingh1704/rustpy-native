@@ -670,7 +670,7 @@ impl<'a> Analyzer<'a> {
     /// Types `item in container`.
     pub(super) fn mixed_contains(&mut self, cx: &Context, item: Expr, container: Expr, negated: bool, pos: Pos) -> Result<Expr> {
         let failure = |types: &[Type], _: &CompileError| match (types[0], types[1]) {
-            (item @ (Type::List(_) | Type::Dict(..) | Type::Set(_)), Type::Dict(..) | Type::Set(_) | Type::Frozen(_)) => {
+            (item @ (Type::List(_) | Type::Dict(..)), Type::Dict(..) | Type::Set(_) | Type::Frozen(_)) | (item @ Type::Set(_), Type::Dict(..)) => {
                 Some(format!("TypeError: unhashable type: '{}'", item.python_name()))
             }
             (_, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Tuple(_) | Type::Row(_) | Type::Class(_) | Type::Iterator(_)) => None,
