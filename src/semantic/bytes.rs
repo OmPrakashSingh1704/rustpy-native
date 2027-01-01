@@ -3,6 +3,11 @@
 
 use super::*;
 
+/// Whether this is a `bytearray` or `memoryview`, which most uses of bytes take too.
+fn is_bytearray(ty: Type) -> bool {
+    matches!(ty, Type::Class(class) if [BYTEARRAY, MEMORYVIEW].contains(&&class.0.name[..]))
+}
+
 impl<'a> Analyzer<'a> {
     pub(super) fn method_call(method: Method, object: Expr, args: Vec<Expr>, ty: Type) -> Expr {
         let pos = object.pos;
@@ -29,6 +34,35 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Makes bytes of a bytearray, for a use that takes both.
+    pub(super) fn frozen_bytes(&mut self, cx: &Context, value: &mut Expr) -> Result<()> {
+        if is_bytearray(value.ty) {
+            let pos = value.pos;
+            let object = std::mem::replace(value, Expr { kind: ExprKind::None, ty: Type::None, pos });
+            *value = self.invoke(cx, object, "__bytes__", Given::plain(Vec::new()), 0, pos)?;
+        }
+        Ok(())
+    }
+
+    /// Types `data % values`.
+    pub(super) fn bytes_percent(&mut self, cx: &Context, format: Expr, mut values: Expr, pos: Pos) -> Result<Expr> {
+        match &mut values.kind {
+            ExprKind::Tuple(items) => {
+                for item in &mut *items {
+                    self.frozen_bytes(cx, item)?;
+                }
+                values.ty = Type::tuple(items.iter().map(|item| item.ty).collect());
+            }
+            _ => self.frozen_bytes(cx, &mut values)?,
+        }
+        let is_object = |ty: &Type| matches!(ty.some(), Type::Class(_));
+        if matches!(values.ty, Type::Optional(_)) || is_object(&values.ty) || matches!(values.ty, Type::Tuple(items) if items.iter().any(is_object)) {
+            return err(pos, format!("cannot format {} here", values.ty));
+        }
+        let result = percent(Method::BytesPercent, Self::as_text(format), values, pos);
+        Ok(Expr { pos, ..Self::as_bytes(result) })
+    }
+
     /// Types an argument of a method that `str` and `bytes` share, as text.
     pub(super) fn part(&mut self, cx: &mut Context, arg: &ast::Expr, of: Type, number: bool) -> Result<Expr> {
         if of == Type::Str {
@@ -36,6 +70,7 @@ impl<'a> Analyzer<'a> {
         }
         let mut value = self.expr(cx, arg)?;
         self.some(&mut value, "TypeError: a bytes-like object is required, not 'NoneType'");
+        self.frozen_bytes(cx, &mut value)?;
         match value.ty {
             Type::Bytes => Ok(Self::as_text(value)),
             Type::Int | Type::Bool if number => Ok(Self::method_call(Method::BytesOfInt, value, Vec::new(), Type::Str)),
@@ -61,6 +96,32 @@ impl<'a> Analyzer<'a> {
                 return err(pos, format!("'bytes' object has no attribute '{name}'"));
             }
             _ => {}
+        }
+        if let ("join", [parts]) = (name, args) {
+            // Every item of `b"".join(items)` can be a bytearray instead. This is
+            // `b"".join([part if isinstance(part, bytes) else bytes(part) for part in items])`.
+            let ty = self.type_of(cx, parts)?;
+            let items = match ty {
+                Type::Tuple(items) => items.to_vec(),
+                _ => ty.item().members(),
+            };
+            if items.iter().any(|ty| is_bytearray(*ty)) && items.iter().all(|ty| is_bytearray(*ty) || *ty == Type::Bytes) {
+                let name = |name: &str| ast::Expr { kind: ast::ExprKind::Name(name.into()), pos };
+                let call = |function: &str, args| {
+                    let kind = ast::ExprKind::Call { function: function.into(), args, keywords: Vec::new() };
+                    Box::new(ast::Expr { kind, pos })
+                };
+                let item = ast::ExprKind::Conditional {
+                    condition: call("isinstance", vec![name("part"), name("bytes")]),
+                    then_value: Box::new(name("part")),
+                    else_value: call("bytes", vec![name("part")]),
+                };
+                let clause = ast::Clause { target: name("part"), iterable: parts.clone(), conditions: Vec::new() };
+                let list = self.comprehension(cx, &ast::Expr { kind: item, pos }, None, &[clause], pos)?;
+                let args = vec![Self::as_bytes(list)];
+                let joined = Self::method_call(Method::StrJoin, Self::as_text(*object), args, Type::Str);
+                return Ok(Self::as_bytes(joined));
+            }
         }
         let mut text = Self::as_text(*object);
         if let (ExprKind::Method { args, .. }, "splitlines") = (&mut text.kind, name) {
@@ -143,6 +204,9 @@ impl<'a> Analyzer<'a> {
             _ => {}
         }
         let mut list = if is_range { value } else { self.sequence(cx, source)? };
+        if list.ty == Type::Bool.list() {
+            return Ok(Self::method_call(Method::BytesOfList, list, Vec::new(), Type::Bytes));
+        }
         if !list.ty.suits(Type::Int.list()) {
             return err(list.pos, format!("bytes() needs integers, not {}", list.ty));
         }

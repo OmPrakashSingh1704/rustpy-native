@@ -2205,9 +2205,9 @@ impl<'a> Analyzer<'a> {
         Ok(Expr { kind: ExprKind::Truthy(Box::new(result)), ty: Type::Bool, pos })
     }
 
-    /// Library classes are only compared with their like.
+    /// Library classes are only compared with their like, and `bytearray` with bytes.
     fn orders(&self, ty: Type, name: &str) -> bool {
-        matches!(ty, Type::Class(class) if self.has_method(class, name) && !self.is_library_class(class))
+        matches!(ty, Type::Class(class) if self.has_method(class, name) && (!self.is_library_class(class) || class.0.name == BYTEARRAY))
     }
 
     pub(super) fn is_library_class(&self, class: Class) -> bool {
@@ -2224,7 +2224,11 @@ impl<'a> Analyzer<'a> {
             _ => return false,
         };
         let is_other = |ty: Type| !ty.is_mixed() && !matches!(ty, Type::Class(_) | Type::Unknown | Type::None | Type::Optional(_));
-        self.orders(a, name) && is_other(b) || self.orders(b, reflected) && is_other(a)
+        let fits = |object: Type, other: Type| match object {
+            Type::Class(class) if class.0.name == BYTEARRAY => other == Type::Bytes,
+            _ => is_other(other),
+        };
+        self.orders(a, name) && fits(a, b) || self.orders(b, reflected) && fits(b, a)
     }
 
     /// Types `object == None` for an object with `__eq__`. `None` if its method

@@ -81,6 +81,11 @@ types are worked out: global names of a module `shapes` get the ending `¦shapes
 its statements go where it is first imported. The rest of the compiler does not know
 about modules. The line number in a position also holds the number of the file.
 
+`src/rebinding.rs` finds what an imported name means at each statement, as a function,
+a variable or another import can have the same name. It follows the statements in the
+order in which they run. A function gets what the name means whenever the function can
+run. If that is not one thing, the name is an error.
+
 Library modules are Python files in `src/library`, embedded in the compiler. What they
 cannot do themselves they get from functions of the runtime in `src/runtime/library.rs`:
 a call of `__math_sin(x)` there runs `py_math_sin`. To add one, list it in `NATIVES` in

@@ -142,7 +142,7 @@ with FastAPI.
 
 ## What works
 
-- `int`, `float`, `complex`, `bool`, `str`, `bytes`, `None`; all arithmetic, bitwise,
+- `int`, `float`, `complex`, `bool`, `str`, `bytes`, `bytearray`, `memoryview`, `None`; all arithmetic, bitwise,
   comparison (also chained) and boolean operators; `a if c else b`
 - lists, including nested ones: indexing, slices (also `x[::2]`), `del`, `in`,
   `+`, `*`, `+=`, `==`, and the methods `append`, `clear`, `copy`, `count`, `extend`, `index`,

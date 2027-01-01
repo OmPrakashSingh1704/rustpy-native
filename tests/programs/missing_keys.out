@@ -1,0 +1,23 @@
+frozenset (frozenset({3}),) frozenset({3}) KeyError(frozenset({3}))
+frozenset (frozenset(),) frozenset() KeyError(frozenset())
+frozenset (frozenset({'y'}),) frozenset({'y'}) KeyError(frozenset({'y'}))
+frozenset (frozenset({frozenset({2.5})}),) frozenset({frozenset({2.5})}) KeyError(frozenset({frozenset({2.5})}))
+tuple ((5, frozenset({6})),) (5, frozenset({6})) KeyError((5, frozenset({6})))
+tuple (('q', frozenset({'r'})),) ('q', frozenset({'r'})) KeyError(('q', frozenset({'r'})))
+tuple ((1, (2, frozenset({(4, 'd')}))),) (1, (2, frozenset({(4, 'd')}))) KeyError((1, (2, frozenset({(4, 'd')}))))
+frozenset (frozenset({P(2)}),) frozenset({P(2)}) KeyError(frozenset({P(2)}))
+frozenset (frozenset({7}),) frozenset({7}) KeyError(frozenset({7}))
+tuple ((7, 8),) (7, 8) KeyError((7, 8))
+str ('nothing',) 'nothing' KeyError('nothing')
+frozenset (frozenset({2361183241434822606848}),) frozenset({2361183241434822606848}) KeyError(frozenset({2361183241434822606848}))
+frozenset (frozenset({5}),) frozenset({5}) KeyError(frozenset({5}))
+frozenset (frozenset({None}),) frozenset({None}) KeyError(frozenset({None}))
+tuple ((2, frozenset({2})),) (2, frozenset({2})) KeyError((2, frozenset({2})))
+tuple ((3, frozenset({3})),) (3, frozenset({3})) KeyError((3, frozenset({3})))
+tuple (('z', frozenset({'z'})),) ('z', frozenset({'z'})) KeyError(('z', frozenset({'z'})))
+tuple ((1, 2, frozenset({False})),) (1, 2, frozenset({False})) KeyError((1, 2, frozenset({False})))
+tuple (('w', frozenset({'w'})),) ('w', frozenset({'w'})) KeyError(('w', frozenset({'w'})))
+frozenset (frozenset({3, 4, 5}),) frozenset({3, 4, 5}) KeyError(frozenset({3, 4, 5}))
+True True
+[3, 4, 5] 3
+True 1000

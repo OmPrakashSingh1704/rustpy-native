@@ -195,6 +195,7 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::StrPad => (&rt::STR_PAD, true),
         Method::StrZeros => (&rt::STR_ZEROS, false),
         Method::StrPercent => (&rt::STR_PERCENT, true),
+        Method::BytesPercent => (&rt::BYTES_PERCENT, true),
         Method::StrToFloat => (&rt::STR_TO_FLOAT, true),
         Method::Ord => (&rt::ORD, true),
         Method::Chr => (&rt::CHR, true),

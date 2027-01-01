@@ -5201,6 +5201,21 @@ unsafe fn type_name(kind: i64, value: u64) -> &'static str {
 /// `format % values`, where the values are in a tuple.
 #[no_mangle]
 pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyTuple, line: i64) -> *const PyStr {
+    percent(format, values, false, line)
+}
+
+/// The same for bytes: in `format` and in the result, each character stands for a byte.
+#[no_mangle]
+pub unsafe extern "C" fn py_bytes_percent(format: *const PyStr, values: *const PyTuple, line: i64) -> *const PyStr {
+    percent(format, values, true, line)
+}
+
+/// The text in which each byte is a character.
+unsafe fn bytes_as_text(data: u64) -> String {
+    raw(data as *const PyStr).iter().map(|byte| *byte as char).collect()
+}
+
+unsafe fn percent(format: *const PyStr, values: *const PyTuple, for_bytes: bool, line: i64) -> *const PyStr {
     guard(|| {
         let chars: Vec<char> = text(format).chars().collect();
         let (tuple, values) = (values, tuple_items(values));
@@ -5245,9 +5260,19 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
                 }
                 let key = new_str(&chars[start..at].iter().collect::<String>());
                 at += 1;
-                let is_str = mapping.kind & 255 == KIND_STR;
-                let found = if is_str { PyDict::find(mapping, hash_key(KIND_STR, key as u64), key as u64) } else { None };
+                let key = if for_bytes {
+                    let data = py_bytes_from_text(key);
+                    py_release(key as *mut PyStr);
+                    data
+                } else {
+                    key
+                };
+                let wanted = if for_bytes { KIND_BYTES } else { KIND_STR };
+                let found = if mapping.kind & 255 == wanted { PyDict::find(mapping, hash_key(KIND_STR, key as u64), key as u64) } else { None };
                 let Some(index) = found else {
+                    if for_bytes {
+                        missing_bytes(key, line);
+                    }
                     let name = text(key).to_string();
                     py_release(key as *mut PyStr);
                     missing_key(&name, line);
@@ -5305,7 +5330,21 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
             }
             let (kind, value) = named.unwrap_or_else(&mut next);
             let (start, body) = match code {
+                's' | 'b' if for_bytes => {
+                    if kind != KIND_BYTES {
+                        let name = type_name(kind, value);
+                        fail(line, &format!("TypeError: %b requires a bytes-like object, or an object that implements __bytes__, not '{name}'"));
+                    }
+                    let mut body = bytes_as_text(value);
+                    if let Some(precision) = precision {
+                        body = body.chars().take(precision).collect();
+                    }
+                    zeros = false;
+                    (String::new(), body)
+                }
                 's' | 'r' | 'a' => {
+                    // In bytes, %r means %a.
+                    let code = if for_bytes { 'a' } else { code };
                     let mut body = String::new();
                     match kind {
                         KIND_STR if code == 's' => body.push_str(text(value as *const PyStr)),
@@ -5324,6 +5363,18 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
                     }
                     zeros = false;
                     (String::new(), body)
+                }
+                'c' if for_bytes => {
+                    let c = match kind {
+                        KIND_INT | KIND_BOOL | KIND_BIG => match u8::try_from(if kind == KIND_BIG { -1 } else { value as i64 }) {
+                            Ok(byte) => byte as char,
+                            Err(_) => fail(line, "OverflowError: %c arg not in range(256)"),
+                        },
+                        KIND_BYTES if raw(value as *const PyStr).len() == 1 => raw(value as *const PyStr)[0] as char,
+                        _ => fail(line, "TypeError: %c requires an integer in range(256) or a single byte"),
+                    };
+                    zeros = false;
+                    (String::new(), c.to_string())
                 }
                 'c' => {
                     let c = match kind {
@@ -5420,7 +5471,8 @@ pub unsafe extern "C" fn py_str_percent(format: *const PyStr, values: *const PyT
         }
         // Python accepts a single list or dict that is not used.
         if used < values.len() && !(values.len() == 1 && matches!(resolve(tuple_kind(tuple, 0), values[0]).0, KIND_LIST | KIND_DICT)) {
-            fail(line, "TypeError: not all arguments converted during string formatting");
+            let what = if for_bytes { "bytes" } else { "string" };
+            fail(line, &format!("TypeError: not all arguments converted during {what} formatting"));
         }
         new_str(&out)
     })

@@ -1,0 +1,21 @@
+print(b"%d items" % 3, b"%s" % b"ab\xff", b"%b|%5s|%-5s|%.1s" % (b"x", b"y", b"z", b"long"), b"%(key)s" % {b"key": b"v"})
+print(b"%5.2f|%x|%c%c|%%|%a|%r" % (1.5, 255, 65, b"Z", "hé", [1, b"\xff"]), b"%05d" % -3, b"\xff%d\xfe" % 2 ** 2, b"%*d" % (5, 7))
+def attempt(f):
+    try: print(f())
+    except (TypeError, ValueError, KeyError, OverflowError) as e: print(type(e).__name__, e, e.args)
+attempt(lambda: b"%s" % "text")
+attempt(lambda: b"%s" % 5)
+attempt(lambda: b"%c" % 256)
+attempt(lambda: b"%c" % b"ab")
+attempt(lambda: b"%c" % 2 ** 70)
+attempt(lambda: b"%d" % "a")
+attempt(lambda: b"%d %d" % 1)
+attempt(lambda: b"%d" % (1, 2))
+attempt(lambda: b"%(a)d" % {b"b": 1})
+attempt(lambda: b"%q" % 1)
+attempt(lambda: b"%" % ())
+n = 2 ** 70
+print(b"%d %x" % (n, n))
+line = b"HTTP/1.1 %d %s\r\n"
+line %= (200, b"OK")
+print(line, b",".join([b"a", b"b"]))

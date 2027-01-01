@@ -93,8 +93,10 @@ programs!(
     bits,
     bound_methods,
     builtin_values,
+    bytearrays,
     bytes,
     bytes_join_none,
+    bytes_percent,
     captured_defaults,
     captured_deletion,
     chain_map_counters,
@@ -164,6 +166,7 @@ programs!(
     generator_modules,
     generators,
     higher_order,
+    import_replaces,
     in_iterator_order,
     in_iterators,
     index_and_bytes,
@@ -192,6 +195,9 @@ programs!(
     math_module,
     members,
     methods,
+    missing_keys,
+    missing_keys_late,
+    missing_keys_mixed,
     mixed,
     mixed_aliases,
     mixed_classes,
@@ -225,6 +231,7 @@ programs!(
     print_unpacked,
     property_targets,
     random_module,
+    random_ranges,
     range_values,
     regex,
     regex_patterns,
@@ -806,6 +813,7 @@ macro_rules! import_tests {
 }
 import_tests! {
     imports: "imports";
+    import_clashes: "import_clashes";
     import_classes: "import_classes";
 }
 
@@ -873,6 +881,35 @@ fn import_errors() {
     assert_eq!(error.message, "import your own files at the top level of the program, not inside a function or block");
     let (_dir, mut sources) = folder(&[("main.py", "import main\n")]);
     assert_eq!(compile_files(&mut sources).err().unwrap().message, "'main' is the main file of this program, which cannot be imported");
+}
+
+/// An import replaces what had its name before. If only the running program shows
+/// what a name means, that is an error.
+#[test]
+fn import_clash_errors() {
+    let own = "def sqrt(x): return 'own'\n";
+    for (source, name) in [
+        // A function that runs before the import and after it
+        ("def f(): return sqrt(4)\nprint(f())\nfrom math import sqrt\nprint(f())\n", "sqrt"),
+        ("import sys\nif len(sys.argv) > 5:\n  from math import sqrt\nprint(sqrt(4))\n", "sqrt"),
+        ("for i in range(2):\n  print(sqrt(4))\n  from math import sqrt\n", "sqrt"),
+        ("n = 0\nwhile n < 2 and sqrt(4):\n  n += 1\n  from math import sqrt\n", "sqrt"),
+        ("try:\n  print(1 // 0)\n  from math import sqrt\nexcept ZeroDivisionError: pass\nprint(sqrt(4))\n", "sqrt"),
+        ("g = (sqrt(x) for x in [4])\nprint(list(g))\nfrom math import sqrt\n", "sqrt"),
+        ("class A:\n  def f(self): return sqrt(4)\nprint(A().f())\nfrom math import sqrt\n", "sqrt"),
+        // A builtin up to the import
+        ("def f(): return pow(2, 3)\nprint(f())\nfrom math import pow\n", "pow"),
+        ("import math\ndef f():\n  global math\n  math = 3\nprint(math.pi)\n", "math"),
+        ("def f():\n  import math\n  def g(): return math.pi\n  print(g())\n  math = 3\nf()\n", "math"),
+    ] {
+        let message = error(&format!("{own}{source}"));
+        assert!(message.contains(&format!("'{name}' is imported and also something else in its scope")), "{source}: {message}");
+    }
+    assert_eq!(error("def f():\n  print(sqrt(4))\n  from math import sqrt\nf()\n"), "2:9 'sqrt' is used before it is imported");
+    assert_eq!(error("print(math.pi)\nimport math\n"), "1:7 name 'math' is not defined");
+    let other = "import sys\ndef sqrt(x): return 1\nif len(sys.argv) > 5:\n  from math import sqrt\n";
+    let (_dir, mut sources) = folder(&[("main.py", "import other\nprint(other.sqrt(4))\n"), ("other.py", other)]);
+    assert!(compile_files(&mut sources).err().unwrap().message.contains("'sqrt' is imported and also something else"));
 }
 
 #[test]

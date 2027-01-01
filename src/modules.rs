@@ -10,12 +10,13 @@
 //! functions of the runtime, whose names start with two underscores.
 
 use crate::copies::{is_copied, original, Copies};
-use crate::error::{err, CompileError, Pos, Result, ASYNCIO, LIBRARY_FILES, LINE_BITS, LOCALS, MODULE_MARK, RANGE, SLICE};
+use crate::error::{err, CompileError, Pos, Result, ASYNCIO, BYTEARRAY, LIBRARY_FILES, LINE_BITS, LOCALS, MEMORYVIEW, MODULE_MARK, RANGE, SLICE};
 use crate::lexer::{self, token::{Token, TokenKind}};
 use crate::made_classes::{self, Registry};
 use crate::named_tuples;
 use crate::parser::{self, ast::*};
 use crate::patterns::{self, Texts};
+use crate::rebinding::{self, is_builtin, Flow, Meaning};
 use crate::semantic::{assigned_names, global_names, local_classes, name_inner_classes, named_names, target_names};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use std::path::{Path, PathBuf};
 const LIBRARY: &[(&str, &str)] = &[
     ("_builtins", include_str!("library/_builtins.py")),
     ("_io", include_str!("library/_io.py")),
+    ("_bytearray", include_str!("library/_bytearray.py")),
     ("_maketrans", include_str!("library/_maketrans.py")),
     ("_mappingproxy", include_str!("library/_mappingproxy.py")),
     ("abc", include_str!("library/abc.py")),
@@ -47,7 +49,7 @@ const LIBRARY: &[(&str, &str)] = &[
 ];
 
 /// Python finds these before files next to the program.
-const BUILT_IN: &[&str] = &["_builtins", "_io", "_maketrans", "_mappingproxy", "_range", "cmath", "itertools", "math", "sys", "time"];
+const BUILT_IN: &[&str] = &["_builtins", "_bytearray", "_io", "_maketrans", "_mappingproxy", "_range", "cmath", "itertools", "math", "sys", "time"];
 
 /// Modules that only say something to other tools. Their names stay as they are.
 const TYPING: &[&str] = &["typing", "__future__"];
@@ -130,6 +132,8 @@ enum Binding {
     Typing,
     /// The module `asyncio`, for which there is no file.
     Asyncio,
+    /// One of several things, which only the running program knows.
+    Unclear,
 }
 
 impl Binding {
@@ -149,7 +153,10 @@ struct Unit {
     definitions: HashSet<String>,
     variables: HashSet<String>,
     texts: Texts,
+    /// What imported names stand for at the end, if that is not in `variables`.
     imports: HashMap<String, Binding>,
+    /// What imported names stand for while the module runs.
+    flow: Option<Flow<Binding>>,
     resolved: Vec<Piece>,
     /// Whether its statements are part of the program already.
     placed: bool,
@@ -217,6 +224,11 @@ pub fn load(sources: &mut Sources, copies: &Copies) -> Result<Module> {
         }
     }
     Ok(Module { body })
+}
+
+/// Rejects a name that can be several things, one of them imported.
+fn unclear<T>(name: &str, pos: Pos) -> Result<T> {
+    err(pos, format!("'{name}' is imported and also something else in its scope, and only running the program shows which one this is; give one of them another name"))
 }
 
 fn is_public(name: &str) -> bool {
@@ -352,6 +364,7 @@ impl Loader<'_> {
             variables,
             texts: Texts::new(),
             imports: HashMap::new(),
+            flow: None,
             resolved: Vec::new(),
             placed: false,
         });
@@ -361,7 +374,7 @@ impl Loader<'_> {
                 self.find(module, Pos::default())?;
             }
         }
-        for (word, module) in [("range", "_range"), ("groupindex", "_mappingproxy")] {
+        for (word, module) in [("range", "_range"), ("bytearray", "_bytearray"), ("memoryview", "_bytearray"), ("groupindex", "_mappingproxy")] {
             if !library && tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == word)) {
                 self.find(module, Pos::default())?;
             }
@@ -373,14 +386,22 @@ impl Loader<'_> {
         if imports.iter().any(|(_, binding, _)| binding.is_asyncio()) {
             self.check_asyncio(unit, &body, HashMap::new())?;
         }
-        // What a module assigns itself is a variable, also if it is imported too.
-        for (name, binding, copied) in imports {
-            if copied {
-                self.units[unit].variables.insert(name);
-            } else if !self.is_global(unit, &name) {
-                self.units[unit].imports.insert(name, binding);
+        // What a module assigns itself is a variable, also if a function or class is
+        // imported with that name.
+        let copied = imports.into_iter().filter_map(|(name, _, copied)| copied.then_some(name));
+        self.units[unit].variables.extend(copied);
+        let variables = self.units[unit].variables.clone();
+        let mut shared = HashSet::new();
+        declared(&body, &mut shared);
+        let mut imports = rebinding::Imports::new();
+        self.meanings(unit, &body, &variables, &mut imports)?;
+        let flow = Flow::new(&body, imports, shared, std::iter::empty());
+        for (name, meanings) in flow.at_end() {
+            if let Some(binding) = only(&meanings) {
+                self.units[unit].imports.insert(name.clone(), binding);
             }
         }
+        self.units[unit].flow = Some(flow);
         let mut registry = std::mem::take(&mut self.registry);
         let made = made_classes::expand(&mut body, &mut registry, &|name| self.full_name(unit, name));
         self.registry = registry;
@@ -407,6 +428,25 @@ impl Loader<'_> {
             names.extend(self.imported(unit, stmt)?);
         }
         Ok(names)
+    }
+
+    /// Finds what the import statements of a scope give the names in it. Functions and
+    /// classes can also be values of a variable. `variables` are those of the scope.
+    fn meanings(&mut self, unit: usize, body: &[Stmt], variables: &HashSet<String>, out: &mut rebinding::Imports<Binding>) -> Result<()> {
+        for stmt in body {
+            let names = self.imported(unit, stmt)?.into_iter().map(|(name, binding, copied)| {
+                let is_own = copied || matches!(binding, Binding::Name(_)) && !binding.is_asyncio() && variables.contains(&name);
+                (name, if is_own { Meaning::Own } else { Meaning::Import(binding) })
+            });
+            let names: Vec<_> = names.collect();
+            if !names.is_empty() {
+                out.insert(rebinding::key(stmt.pos), names);
+            }
+            for block in stmt.parts().1 {
+                self.meanings(unit, block, variables, out)?;
+            }
+        }
+        Ok(())
     }
 
     /// A name has one meaning in a whole scope: its own variable or function, or else the
@@ -469,14 +509,11 @@ impl Loader<'_> {
     /// The full name of what a name with dots means at the top level of a module.
     fn full_name(&self, unit: usize, name: &str) -> Option<String> {
         let (first, rest) = name.split_once('.').map_or((name, None), |(first, rest)| (first, Some(rest)));
-        let full = if self.is_global(unit, first) {
-            self.mangled(unit, first)
-        } else {
-            match self.units[unit].imports.get(first) {
-                Some(Binding::Name(full)) => full.clone(),
-                Some(Binding::Module(other)) => return self.full_name(*other, rest?),
-                _ => return None,
-            }
+        let full = match self.units[unit].imports.get(first) {
+            Some(Binding::Name(full)) => full.clone(),
+            Some(Binding::Module(other)) => return self.full_name(*other, rest?),
+            None if self.is_global(unit, first) => self.mangled(unit, first),
+            _ => return None,
         };
         Some(rest.map_or(full.clone(), |rest| format!("{full}.{rest}")))
     }
@@ -544,11 +581,11 @@ impl Loader<'_> {
         // `re.error` is an older name of the class.
         let is_old = name == "error" && self.units[unit].library && self.units[unit].name == "re";
         let name = if is_old { "PatternError" } else { name };
-        if self.is_global(unit, name) {
-            return Ok(Binding::Name(self.mangled(unit, name)));
-        }
         if let Some(binding) = self.units[unit].imports.get(name) {
             return Ok(binding.clone());
+        }
+        if self.is_global(unit, name) {
+            return Ok(Binding::Name(self.mangled(unit, name)));
         }
         let Unit { name: module, package, .. } = &self.units[unit];
         let full = format!("{module}.{name}");
@@ -637,7 +674,8 @@ impl Loader<'_> {
     /// Whether `from module import name` makes a new variable. Functions and
     /// classes, and the variables of library modules, never change.
     fn is_copied(&self, unit: usize, name: &str) -> bool {
-        !self.units[unit].library && self.units[unit].variables.contains(name)
+        let Unit { library, variables, imports, .. } = &self.units[unit];
+        !library && variables.contains(name) && !imports.contains_key(name)
     }
 
     /// The full name of the module in `from ..module import`.
@@ -660,12 +698,16 @@ impl Loader<'_> {
     fn resolve(&mut self, unit: usize) -> Result<()> {
         let body = std::mem::take(&mut self.units[unit].body);
         let mut pieces = Vec::new();
+        let flow = self.units[unit].flow.take();
         let mut resolver = Resolver::new(self, unit, None);
-        for mut stmt in body {
+        resolver.flows = vec![flow.expect("only resolved once")];
+        for (index, mut stmt) in body.into_iter().enumerate() {
+            let after = resolver.flow().enter(&stmt, Some(index));
             if let StmtKind::ClassDef(def) = &stmt.kind {
                 let name = resolver.loader.mangled(unit, &def.name);
                 if is_copied(&name) {
                     resolver.loader.originals.insert(name, (unit, stmt));
+                    resolver.flow().leave(after);
                     continue;
                 }
             }
@@ -673,10 +715,11 @@ impl Loader<'_> {
                 let runs = resolver.loader.run_by(unit, &stmt)?;
                 pieces.extend(runs.into_iter().map(Piece::Run));
                 pieces.extend(resolver.copies(&stmt)?.into_iter().map(Piece::Stmt));
-                continue;
+            } else {
+                resolver.stmt(&mut stmt)?;
+                pieces.push(Piece::Stmt(stmt));
             }
-            resolver.stmt(&mut stmt)?;
-            pieces.push(Piece::Stmt(stmt));
+            resolver.flow().leave(after);
         }
         self.units[unit].resolved = pieces;
         Ok(())
@@ -739,10 +782,23 @@ impl Loader<'_> {
     }
 }
 
+/// The imported thing that a name stands for. `None` if it is something else.
+fn only(meanings: &[Meaning<Binding>]) -> Option<Binding> {
+    let mut known = meanings.iter().filter(|meaning| **meaning != Meaning::Unbound);
+    match (known.next(), known.next()) {
+        (Some(Meaning::Import(binding)), None) => Some(binding.clone()),
+        (_, Some(_)) => Some(Binding::Unclear),
+        _ => None,
+    }
+}
+
 /// What a name is in a function or comprehension.
 enum Local {
     Variable,
     Bound(Binding),
+    /// An import gives it, in the function with this number. What else it can be there
+    /// is the full name of a class, or `None` for a variable.
+    Changing(usize, Option<String>),
     /// Declared with `global`.
     Global,
 }
@@ -752,6 +808,10 @@ struct Resolver<'l, 'a> {
     unit: usize,
     /// The functions and comprehensions around, from the outermost.
     scopes: Vec<HashMap<String, Local>>,
+    /// What imported names stand for in the module and in each function around.
+    flows: Vec<Flow<Binding>>,
+    /// Whether this is in a generator expression, which can run later.
+    later: bool,
     /// For each function around, the variables of modules that it assigns.
     assigned: Vec<Vec<String>>,
     /// For each function around, its variables that no other function assigns.
@@ -770,8 +830,10 @@ struct Resolver<'l, 'a> {
 }
 
 impl<'l, 'a> Resolver<'l, 'a> {
+    /// For what runs after the module, as a start.
     fn new(loader: &'l mut Loader<'a>, unit: usize, copy: Option<String>) -> Resolver<'l, 'a> {
-        Resolver { loader, unit, scopes: Vec::new(), assigned: Vec::new(), own: Vec::new(), texts: Vec::new(), copy, asks: false, path: String::new() }
+        let flow = Flow::ended(&loader.units[unit].imports);
+        Resolver { loader, unit, scopes: Vec::new(), flows: vec![flow], later: false, assigned: Vec::new(), own: Vec::new(), texts: Vec::new(), copy, asks: false, path: String::new() }
     }
 
     /// Replaces the name of a class by the one of the copy for this place.
@@ -787,27 +849,63 @@ impl<'l, 'a> Resolver<'l, 'a> {
         self.loader.wanted.push(name.clone());
     }
 
+    /// The names in the function that this is in, or in the module.
+    fn flow(&mut self) -> &mut Flow<Binding> {
+        self.flows.last_mut().expect("never empty")
+    }
+
+    /// What a name stands for that an import gives in a module or function, unless it
+    /// is the variable, function or class of that scope itself, or nothing yet.
+    fn changing(&self, scope: usize, name: &str, pos: Pos) -> Result<(Option<Binding>, bool)> {
+        let later = self.later || scope + 1 < self.flows.len();
+        let meanings = self.flows[scope].meanings(name, later);
+        let unbound = meanings.contains(&Meaning::Unbound);
+        match only(&meanings) {
+            Some(binding) if binding == Binding::Unclear || unbound && scope == 0 && is_builtin(name) => {
+                unclear(name, pos)
+            }
+            binding => Ok((binding, meanings == [Meaning::Unbound])),
+        }
+    }
+
     /// `None` for variables of functions and for builtins, which stay as they are.
-    fn lookup(&mut self, name: &str) -> Option<Binding> {
+    fn lookup(&mut self, name: &str, pos: Pos) -> Result<Option<Binding>> {
         for scope in self.scopes.iter().rev() {
             match scope.get(name) {
-                Some(Local::Variable) => return None,
-                Some(Local::Bound(binding)) => return Some(binding.clone()),
+                Some(Local::Variable) => return Ok(None),
+                Some(Local::Bound(binding)) => return Ok(Some(binding.clone())),
+                Some(Local::Changing(scope, own)) => {
+                    return match self.changing(*scope, name, pos)? {
+                        (None, true) => err(pos, format!("'{name}' is used before it is imported")),
+                        (None, false) => Ok(own.clone().map(Binding::Name)),
+                        (binding, _) => Ok(binding),
+                    };
+                }
                 Some(Local::Global) => break,
                 None => {}
             }
         }
+        if self.flows[0].is_tracked(name) {
+            if let (Some(binding), _) = self.changing(0, name, pos)? {
+                return Ok(Some(binding));
+            }
+        }
+        Ok(self.own(name))
+    }
+
+    /// What a name of this module stands for without its imports.
+    fn own(&mut self, name: &str) -> Option<Binding> {
         if self.loader.is_global(self.unit, name) {
             return Some(Binding::Name(self.loader.mangled(self.unit, name)));
-        }
-        if let Some(binding) = self.loader.units[self.unit].imports.get(name) {
-            return Some(binding.clone());
         }
         if name == "open" {
             return Some(Binding::Name(format!("open{MODULE_MARK}_io")));
         }
         if name == "slice" && self.loader.units[self.unit].name != "_builtins" {
             return Some(Binding::Name(SLICE.into()));
+        }
+        if let ("bytearray" | "memoryview", true) = (name, self.loader.units.iter().any(|unit| unit.name == "_bytearray")) {
+            return Some(Binding::Name(if name == "bytearray" { BYTEARRAY } else { MEMORYVIEW }.into()));
         }
         if name == "mappingproxy" && self.loader.units[self.unit].name == "re" {
             return Some(Binding::Name(format!("mappingproxy{MODULE_MARK}_mappingproxy")));
@@ -819,7 +917,24 @@ impl<'l, 'a> Resolver<'l, 'a> {
     }
 
     fn name(&mut self, name: &mut String, pos: Pos) -> Result<()> {
-        match self.lookup(name) {
+        let binding = self.lookup(name, pos)?;
+        self.replace(name, binding, pos)
+    }
+
+    /// Like [`Self::name`], for a name that a statement gives a meaning.
+    fn bound_name(&mut self, name: &mut String, pos: Pos) -> Result<()> {
+        let local = self.scopes.iter().rev().find_map(|scope| scope.get(name));
+        let binding = match local {
+            Some(Local::Variable | Local::Changing(_, None)) => None,
+            Some(Local::Bound(own)) => Some(own.clone()),
+            Some(Local::Changing(_, Some(own))) => Some(Binding::Name(own.clone())),
+            Some(Local::Global) | None => self.own(name),
+        };
+        self.replace(name, binding, pos)
+    }
+
+    fn replace(&mut self, name: &mut String, binding: Option<Binding>, pos: Pos) -> Result<()> {
+        match binding {
             Some(Binding::Name(new)) => {
                 *name = new;
                 named_tuples::check(name, pos)?;
@@ -828,6 +943,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
             // The loader has put the full name there.
             None if name.contains(MODULE_MARK) => self.choose_copy(name, pos),
+            Some(Binding::Unclear) => return unclear(name, pos),
             Some(_) => return err(pos, format!("'{name}' is a module, which can only be used as in '{name}.something'")),
             None => {}
         }
@@ -837,7 +953,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
     /// The module that an expression such as `a.b` stands for.
     fn module(&mut self, expr: &Expr) -> Result<Option<Binding>> {
         let binding = match &expr.kind {
-            ExprKind::Name(name) => self.lookup(name),
+            ExprKind::Name(name) => self.lookup(name, expr.pos)?,
             ExprKind::Attribute { object, name } => match self.module(object)? {
                 Some(Binding::Module(unit)) => Some(self.loader.member(unit, name, expr.pos)?),
                 _ => None,
@@ -851,7 +967,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
     /// module calls it `_chain_from_iterable`.
     fn library_attribute(&mut self, object: &Expr, name: &str) -> Result<Option<String>> {
         let binding = match &object.kind {
-            ExprKind::Name(name) => self.lookup(name),
+            ExprKind::Name(name) => self.lookup(name, object.pos)?,
             ExprKind::Attribute { object: module, name } => match self.module(module)? {
                 Some(Binding::Module(unit)) => Some(self.loader.member(unit, name, object.pos)?),
                 _ => None,
@@ -873,6 +989,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
         }
         match self.module(object)? {
             None | Some(Binding::Name(_)) => Ok(None),
+            Some(Binding::Unclear) => unclear(name, pos),
             Some(Binding::Typing) => Ok(Some(name.into())),
             Some(Binding::Asyncio) => Ok(Some(format!("{name}{ASYNCIO}"))),
             Some(Binding::Module(unit)) if name == "__name__" => Ok(Some(format!("'{}", self.loader.units[unit].name))),
@@ -883,6 +1000,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
                     self.choose_copy(&mut name, pos);
                     Ok(Some(name))
                 }
+                Binding::Unclear => unclear(name, pos),
                 _ => err(pos, format!("'{name}' is a module, which can only be used as in '{name}.something'")),
             },
         }
@@ -926,10 +1044,13 @@ impl<'l, 'a> Resolver<'l, 'a> {
             if binding.is_asyncio() {
                 continue;
             }
+            if binding == Binding::Unclear {
+                return unclear(&name, stmt.pos);
+            }
             // The importer can also use the name for a variable of its own.
             let (Binding::Name(from), true) = (binding, copied || self.is_variable(&name)) else { continue };
             let mut target = name;
-            self.name(&mut target, stmt.pos)?;
+            self.bound_name(&mut target, stmt.pos)?;
             if target != from {
                 let value = Expr { kind: ExprKind::Name(from), pos: stmt.pos };
                 out.push(Stmt { kind: StmtKind::Assign { name: target, annotation: None, value }, pos: stmt.pos });
@@ -988,7 +1109,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
         }
         let binding = match &expr.kind {
-            ExprKind::Name(name) => self.lookup(name)?,
+            ExprKind::Name(name) => self.lookup(name, expr.pos).ok()??,
             ExprKind::Attribute { object, name } => match self.module(object).ok()?? {
                 Binding::Module(unit) => self.loader.member(unit, name, expr.pos).ok()?,
                 _ => return None,
@@ -1009,7 +1130,8 @@ impl<'l, 'a> Resolver<'l, 'a> {
         for scope in self.scopes.iter().rev() {
             match scope.get(name) {
                 Some(Local::Variable) => return true,
-                Some(Local::Bound(_)) => return false,
+                Some(Local::Changing(scope, None)) => return self.flows[*scope].has_variable(name),
+                Some(Local::Bound(_) | Local::Changing(..)) => return false,
                 Some(Local::Global) => break,
                 None => {}
             }
@@ -1018,12 +1140,22 @@ impl<'l, 'a> Resolver<'l, 'a> {
     }
 
     fn block(&mut self, body: &mut Vec<Stmt>) -> Result<()> {
+        let outer = self.flow().enter_block();
+        self.stmts(body, false)?;
+        self.flow().leave_block(outer);
+        Ok(())
+    }
+
+    /// The statements of a block, or of a whole function.
+    fn stmts(&mut self, body: &mut Vec<Stmt>, whole: bool) -> Result<()> {
         let mut out = Vec::new();
-        for mut stmt in std::mem::take(body) {
+        for (index, mut stmt) in std::mem::take(body).into_iter().enumerate() {
             let pos = stmt.pos;
+            let after = self.flow().enter(&stmt, whole.then_some(index));
             if !matches!(stmt.kind, StmtKind::Import(_) | StmtKind::ImportFrom { .. }) {
                 self.stmt(&mut stmt)?;
                 out.push(stmt);
+                self.flow().leave(after);
                 continue;
             }
             for unit in self.loader.run_by(self.unit, &stmt)? {
@@ -1033,6 +1165,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
             out.push(Stmt { kind: StmtKind::Pass, pos });
             out.extend(self.copies(&stmt)?);
+            self.flow().leave(after);
         }
         *body = out;
         Ok(())
@@ -1060,12 +1193,12 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
             StmtKind::Return(value) => value.iter_mut().try_for_each(|e| self.expr(e))?,
             StmtKind::Assign { name, annotation, value } => {
-                self.name(name, pos)?;
+                self.bound_name(name, pos)?;
                 annotation.iter_mut().for_each(|a| self.annotation(a));
                 self.expr(value)?;
             }
             StmtKind::AugAssign { name, value, .. } => {
-                self.name(name, pos)?;
+                self.bound_name(name, pos)?;
                 self.expr(value)?;
             }
             StmtKind::AssignIndex { base, index, value } | StmtKind::AugAssignIndex { base, index, value, .. } => {
@@ -1093,6 +1226,8 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 self.expr(object)?;
             }
             StmtKind::If { condition, body, else_body } | StmtKind::While { condition, body, else_body } => {
+                // That of a loop is evaluated again after the body.
+                self.flow().next_block();
                 self.expr(condition)?;
                 self.block(body)?;
                 self.block(else_body)?;
@@ -1109,12 +1244,12 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 self.block(else_body)?;
             }
             StmtKind::FunctionDef(def) => {
-                self.name(&mut def.name, pos)?;
+                self.bound_name(&mut def.name, pos)?;
                 def.decorators.iter_mut().try_for_each(|e| self.expr(e))?;
                 self.function(def)?;
             }
             StmtKind::ClassDef(def) => {
-                self.name(&mut def.name, pos)?;
+                self.bound_name(&mut def.name, pos)?;
                 self.class(def, None)?;
                 if def.name.contains(LOCALS) {
                     name_inner_classes(def);
@@ -1128,6 +1263,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             StmtKind::Try { body, handlers, else_body, finally_body } => {
                 self.block(body)?;
                 for handler in handlers {
+                    self.flow().next_block();
                     handler.classes.iter_mut().flatten().try_for_each(|class| self.expr(class))?;
                     // The name only exists inside the handler.
                     self.scopes.push(handler.name.iter().map(|name| (name.clone(), Local::Variable)).collect());
@@ -1145,7 +1281,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
             StmtKind::Global(names) => {
                 for name in names {
-                    self.name(name, pos)?;
+                    self.bound_name(name, pos)?;
                 }
             }
             StmtKind::Import(_) | StmtKind::ImportFrom { .. } => unreachable!("handled by `block`"),
@@ -1198,7 +1334,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 }
                 _ => {
                     self.scopes.push(scope());
+                    let in_class = std::mem::replace(&mut self.flow().in_class, true);
                     let done = self.stmt(stmt);
+                    self.flow().in_class = in_class;
                     self.scopes.pop();
                     done?;
                 }
@@ -1235,6 +1373,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
         match &mut target.kind {
             ExprKind::Tuple(items) | ExprKind::Chain(items) => items.iter_mut().try_for_each(|item| self.target(item)),
             ExprKind::Starred(inner) => self.target(inner),
+            ExprKind::Name(name) => self.bound_name(name, pos),
             ExprKind::Attribute { object, name } => {
                 match self.assigned_member(object, name, pos)? {
                     Some(name) => target.kind = ExprKind::Name(name),
@@ -1252,8 +1391,6 @@ impl<'l, 'a> Resolver<'l, 'a> {
             param.default.iter_mut().try_for_each(|e| self.expr(e))?;
             param.annotation.iter_mut().for_each(|a| self.annotation(a));
         }
-        let mut scope = HashMap::new();
-        self.imports(&def.body, &mut scope)?;
         if self.loader.load_imports(self.unit, &def.body)?.iter().any(|(_, binding, _)| binding.is_asyncio()) {
             let params = def.params.iter().map(|param| (param.name.clone(), None)).collect();
             self.loader.check_asyncio(self.unit, &def.body, params)?;
@@ -1292,12 +1429,24 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 return err(*pos, format!("'{class}' is the name of a class and of something else in this function, which is not supported"));
             }
         }
-        scope.extend(names.into_iter().map(|name| (name, Local::Variable)));
+        let mut imports = rebinding::Imports::new();
+        self.loader.meanings(self.unit, &def.body, &names, &mut imports)?;
+        imports.values_mut().for_each(|found| found.retain(|(name, _)| !globals.contains(name)));
+        let given: Vec<String> = imports.values().flatten().map(|(name, _)| name.clone()).collect();
+        let shared = names.difference(&own).cloned().collect();
+        let flow = Flow::new(&def.body, imports, shared, def.params.iter().map(|param| &param.name));
+        let mut scope: HashMap<String, Local> = names.into_iter().chain(given).map(|name| (name, Local::Variable)).collect();
         scope.extend(globals.into_iter().map(|name| (name, Local::Global)));
         scope.extend(classes.into_iter().map(|(class, _)| {
             let full = self.loader.mangled(self.unit, &format!("{path}.{class}"));
             (class, Local::Bound(Binding::Name(full)))
         }));
+        for (name, local) in &mut scope {
+            if flow.is_tracked(name) {
+                let own = if let Local::Bound(Binding::Name(class)) = local { Some(std::mem::take(class)) } else { None };
+                *local = Local::Changing(self.flows.len(), own);
+            }
+        }
 
         let mut texts = Texts::new();
         if self.loader.units.iter().any(|unit| unit.name == "re") {
@@ -1309,10 +1458,14 @@ impl<'l, 'a> Resolver<'l, 'a> {
         self.texts.push(texts);
         self.own.push(own);
         self.scopes.push(scope);
+        self.flows.push(flow);
+        let later = std::mem::replace(&mut self.later, false);
         self.assigned.push(Vec::new());
         let outer = std::mem::replace(&mut self.path, path);
-        let done = self.block(&mut def.body);
+        let done = self.stmts(&mut def.body, true);
         self.path = outer;
+        self.later = later;
+        self.flows.pop();
         self.scopes.pop();
         self.texts.pop();
         self.own.pop();
@@ -1321,19 +1474,6 @@ impl<'l, 'a> Resolver<'l, 'a> {
         if !assigned.is_empty() {
             let pos = def.body.first().map_or(Pos::default(), |stmt| stmt.pos);
             def.body.insert(0, Stmt { kind: StmtKind::Global(assigned), pos });
-        }
-        Ok(())
-    }
-
-    /// Collects the names that imports in a function give.
-    fn imports(&mut self, body: &[Stmt], scope: &mut HashMap<String, Local>) -> Result<()> {
-        for stmt in body {
-            for (name, binding, copied) in self.loader.imported(self.unit, stmt)? {
-                scope.insert(name, if copied { Local::Variable } else { Local::Bound(binding) });
-            }
-            for block in stmt.parts().1 {
-                self.imports(block, scope)?;
-            }
         }
         Ok(())
     }
@@ -1576,7 +1716,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             ExprKind::Name(name) => {
                 self.name(name, pos)?;
                 let is_builtin = name == "range" && !self.is_defined(name) && self.loader.units.iter().any(|unit| unit.name == "_range");
-                if is_builtin && self.lookup(name).is_none() {
+                if is_builtin && self.lookup(name, pos)?.is_none() {
                     *name = RANGE.into();
                 }
             }
@@ -1590,6 +1730,11 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 None => self.expr(object)?,
             },
             ExprKind::Call { function, args, keywords } => {
+                if function == "bytearray" && self.is_builtin(function) {
+                    // The class gets bytes, whatever the program gives.
+                    let call = ExprKind::Call { function: "bytes".into(), args: std::mem::take(args), keywords: std::mem::take(keywords) };
+                    args.push(Expr { kind: call, pos });
+                }
                 self.name(function, pos)?;
                 if let ("isinstance" | "issubclass", [value, class]) = (function.as_str(), &mut args[..]) {
                     self.expr(value)?;
@@ -1640,7 +1785,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
             }
             ExprKind::Named { name, value } => {
-                self.name(name, pos)?;
+                self.bound_name(name, pos)?;
                 self.expr(value)?;
             }
             ExprKind::Unary { operand: e, .. }
@@ -1677,8 +1822,10 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
             ExprKind::Generator { element, clauses } => {
                 let depth = self.scopes.len();
+                let later = std::mem::replace(&mut self.later, true);
                 self.clauses(clauses)?;
                 self.expr(element)?;
+                self.later = later;
                 self.scopes.truncate(depth);
             }
             ExprKind::Comprehension { element, value, clauses } => {

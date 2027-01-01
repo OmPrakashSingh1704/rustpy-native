@@ -76,6 +76,44 @@ fn fits_argument(from: Type, to: Type) -> bool {
     }
 }
 
+/// Like [`fits_argument`], if the runtime also converts what is inside of tuples
+/// and frozensets, for which it needs the [`shape`] of the type.
+fn converts(from: Type, to: Type) -> bool {
+    if from.can_be_none() && !to.can_be_none() {
+        return false;
+    }
+    let fits = |from: Type, to: Type| match (from, to) {
+        (Type::Frozen(from), Type::Frozen(to)) => converts(*from, *to),
+        (Type::Tuple(from), Type::Tuple(to)) => from.iter().zip(to).all(|(from, to)| converts(*from, *to)),
+        (from, Type::Row(to)) if from.is_tuple() => from.tuple_types(1).into_iter().all(|from| converts(from, *to)),
+        _ => fits_argument(from, to),
+    };
+    from.members().into_iter().all(|from| to.members().into_iter().any(|to| from.is_like(to) && fits(from, to)))
+}
+
+/// Describes a type to the runtime, which reads it in `Shape::read`: its kind, the
+/// number of tuples and frozensets that it can be, and for each of these the
+/// number of items plus 2, or 1 for a tuple of any length, or 0 for a frozenset,
+/// and then the shapes of the items.
+fn shape(ty: Type, out: &mut String) {
+    let number = |n: usize| char::from_u32(n as u32).expect("tuples are not that long");
+    let mut members = ty.members();
+    members.retain(|ty| ty.is_tuple() || matches!(ty, Type::Frozen(_)));
+    out.extend([number(kind(ty) as usize), number(members.len())]);
+    for member in members {
+        match member {
+            Type::Tuple(items) => {
+                out.push(number(items.len() + 2));
+                items.iter().for_each(|ty| shape(*ty, out));
+            }
+            _ => {
+                out.push(number(member.is_tuple() as usize));
+                shape(member.item(), out);
+            }
+        }
+    }
+}
+
 impl<'a> Lowering<'a> {
     // ---- Errors ----
 
@@ -520,24 +558,41 @@ impl<'a> Lowering<'a> {
                 self.runtime_void(&rt::EXCEPTION_TUPLE, vec![len, kinds]);
             }
         }
+        let mut needs_shape = false;
         for (origin, types) in self.program.origins.iter().enumerate() {
             let Some(types) = types else { continue };
-            let mut kinds = 0i64;
+            let (mut kinds, mut unfit) = (0i64, 0i64);
             for member in whole.members() {
                 let same = |ty: &Type| ty.members().into_iter().filter(|ty| ty.is_like(member)).all(|ty| fits_argument(ty, member));
                 kinds |= match member {
                     // A small one can be put there as a machine number.
                     Type::Big => 1 << kind(Type::Big) | 1 << kind(Type::Int),
                     // The contents must look as expected.
-                    _ if !types.iter().all(same) => 0,
+                    _ if !types.iter().all(same) => {
+                        let like = |ty: &Type| ty.members().into_iter().filter(|ty| ty.is_like(member)).all(|ty| converts(ty, member));
+                        if types.iter().all(like) {
+                            needs_shape = true;
+                            1 << kind(member)
+                        } else {
+                            // Nor can tuples of another length have this kind.
+                            unfit |= 1 << kind(member);
+                            0
+                        }
+                    }
                     member => 1 << kind(member),
                 };
             }
             if whole.can_be_none() {
                 kinds |= 1 << kind(Type::None);
             }
-            let (origin, kinds) = (self.int(origin as i64), self.int(kinds));
+            let (origin, kinds) = (self.int(origin as i64), self.int(kinds & !unfit));
             self.runtime_void(&rt::EXCEPTION_KINDS, vec![origin, kinds]);
+        }
+        if needs_shape {
+            let mut text = String::new();
+            shape(whole, &mut text);
+            let text = self.string(&text);
+            self.runtime_void(&rt::EXCEPTION_SHAPE, vec![text]);
         }
     }
 }

@@ -1,0 +1,15 @@
+b'3 items' b'ab\xff' b'x|    y|z    |l' b'v'
+b" 1.50|ff|AZ|%|'h\\xe9'|[1, b'\\xff']" b'-0003' b'\xff4\xfe' b'    7'
+TypeError %b requires a bytes-like object, or an object that implements __bytes__, not 'str' ("%b requires a bytes-like object, or an object that implements __bytes__, not 'str'",)
+TypeError %b requires a bytes-like object, or an object that implements __bytes__, not 'int' ("%b requires a bytes-like object, or an object that implements __bytes__, not 'int'",)
+OverflowError %c arg not in range(256) ('%c arg not in range(256)',)
+TypeError %c requires an integer in range(256) or a single byte ('%c requires an integer in range(256) or a single byte',)
+OverflowError %c arg not in range(256) ('%c arg not in range(256)',)
+TypeError %d format: a real number is required, not str ('%d format: a real number is required, not str',)
+TypeError not enough arguments for format string ('not enough arguments for format string',)
+TypeError not all arguments converted during bytes formatting ('not all arguments converted during bytes formatting',)
+KeyError b'a' (b'a',)
+ValueError unsupported format character 'q' (0x71) at index 1 ("unsupported format character 'q' (0x71) at index 1",)
+ValueError incomplete format ('incomplete format',)
+b'1180591620717411303424 400000000000000000'
+b'HTTP/1.1 200 OK\r\n' b'a,b'

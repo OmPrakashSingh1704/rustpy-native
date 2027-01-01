@@ -87,6 +87,91 @@ unsafe fn shaped_tuple(tuple: *const PyTuple) -> u64 {
     result as u64
 }
 
+/// A type that arguments must have, down to the items of tuples and frozensets.
+struct Shape {
+    kind: i64,
+    /// Without a length, all items have the first shape.
+    tuples: Vec<(Option<usize>, &'static [u8], Vec<Shape>)>,
+    frozenset: Option<Box<Shape>>,
+}
+
+/// `None` if the kinds say enough.
+static SHAPE: Single<Option<Shape>> = Single(std::cell::UnsafeCell::new(None));
+
+/// `shape` is what `shape` in `src/ir/unwind.rs` writes.
+#[no_mangle]
+pub unsafe extern "C" fn py_exception_shape(shape: *const PyStr) {
+    *SHAPE.0.get() = Some(Shape::read(&mut text(shape).chars().map(|c| c as usize)));
+}
+
+impl Shape {
+    fn read(from: &mut impl Iterator<Item = usize>) -> Shape {
+        let mut next = || from.next().expect("the compiler wrote all of it");
+        let (kind, count) = (next() as i64, next());
+        let mut shape = Shape { kind, tuples: Vec::new(), frozenset: None };
+        for _ in 0..count {
+            match from.next().expect("the compiler wrote all of it") {
+                0 => shape.frozenset = Some(Box::new(Shape::read(from))),
+                len => {
+                    let items: Vec<Shape> = (0..if len == 1 { 1 } else { len - 2 }).map(|_| Shape::read(from)).collect();
+                    let kinds: Vec<u8> = items.iter().map(|item| item.kind as u8).collect();
+                    shape.tuples.push((len.checked_sub(2), kinds.leak(), items));
+                }
+            }
+        }
+        shape
+    }
+
+    fn is_simple(&self) -> bool {
+        self.tuples.is_empty() && self.frozenset.is_none()
+    }
+
+    /// The same value as this type. Does not take ownership of it.
+    unsafe fn give(&self, kind: i64, value: u64) -> u64 {
+        let (actual, inside) = resolve(kind, value);
+        let new = match actual {
+            KIND_TUPLE => self.tuple(inside as *const PyTuple) as u64,
+            KIND_FROZENSET => self.set(inside as *const PySet) as u64,
+            _ => {
+                retain_values(kind, [&value]);
+                return convert(kind, value, self.kind, 0);
+            }
+        };
+        convert(actual, new, self.kind, 0)
+    }
+
+    unsafe fn tuple(&self, tuple: *const PyTuple) -> *mut PyTuple {
+        let items = tuple_items(tuple);
+        let known = self.tuples.iter().find(|(len, ..)| len.is_none_or(|len| len == items.len()));
+        let (len, kinds, shapes) = known.expect("the compiler knows all of them");
+        let kinds = if len.is_some() { kinds.as_ptr() } else { same_kinds(kinds[0] as i64, items.len()) };
+        let result = new_tuple(kinds, items.len() as i64);
+        for (i, item) in items.iter().enumerate() {
+            let shape = &shapes[if len.is_some() { i } else { 0 }];
+            (result.add(1) as *mut u64).add(i).write(shape.give(tuple_kind(tuple, i), *item));
+        }
+        result
+    }
+
+    /// The items stay in their places, so nothing has to be compared.
+    unsafe fn set(&self, other: *const PySet) -> *mut PySet {
+        let item = self.frozenset.as_ref().expect("the compiler knows all of them");
+        let old = set(other);
+        if old.kind & 255 == item.kind && item.is_simple() {
+            retain_values(KIND_FROZENSET, [&(other as u64)]);
+            return other as *mut PySet;
+        }
+        let result = new_set(item.kind);
+        let new = set_mut(result);
+        (new.len, new.fill) = (old.len, old.fill);
+        new.table = old.table.clone();
+        for place in new.table.iter_mut().filter(|place| !matches!(place.hash, FREE | REMOVED)) {
+            place.key = item.give(old.kind, place.key);
+        }
+        result
+    }
+}
+
 /// The kind that the arguments of all exceptions have, or 0 for none.
 unsafe fn args_kind() -> i64 {
     class_data(find_class("BaseException")).fields[ARGS] >> 8
@@ -134,7 +219,10 @@ unsafe fn exception_args<'a>(exception: *mut PyObject) -> (*const PyTuple, &'a [
 unsafe fn argument(origin: Origin, kind: i64, value: u64) -> (i64, u64) {
     let Some(fitting) = (*FITTING.0.get())[origin as usize] else { return (kind, value) };
     let (wanted, (actual, inside)) = (args_kind(), resolve(kind, value));
-    let result = if fitting >> actual & 1 != 0 && actual == KIND_TUPLE {
+    let shape = (*SHAPE.0.get()).as_ref().filter(|_| matches!(actual, KIND_TUPLE | KIND_FROZENSET));
+    let result = if let (Some(shape), true) = (shape, fitting >> actual & 1 != 0) {
+        shape.give(actual, inside)
+    } else if fitting >> actual & 1 != 0 && actual == KIND_TUPLE {
         convert(actual, shaped_tuple(inside as *const PyTuple), wanted, 0)
     } else if fitting >> actual & 1 != 0 {
         retain_values(actual, [&inside]);
@@ -215,6 +303,19 @@ fn missing_key(key: &str, line: i64) -> ! {
             fail(line, &format!("KeyError: {}", quoted(key)));
         }
         throw(find_class("KeyError"), one_argument(text_argument(key)), line);
+    }
+    resume_unwind(Raised)
+}
+
+/// The same for bytes. Takes ownership of the key.
+fn missing_bytes(key: *const PyStr, line: i64) -> ! {
+    unsafe {
+        if !*CATCHING.0.get() {
+            let mut shown = String::new();
+            value_repr(KIND_BYTES, key as u64, &mut shown);
+            fail(line, &format!("KeyError: {shown}"));
+        }
+        throw(find_class("KeyError"), one_argument(argument(Origin::Key, KIND_BYTES, key as u64)), line);
     }
     resume_unwind(Raised)
 }

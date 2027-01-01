@@ -231,6 +231,7 @@ runtime! {
     STR_ZEROS = "py_str_zeros"(Ptr, I64) -> Ptr;
     // The second argument is a tuple with the values.
     STR_PERCENT = "py_str_percent"(Ptr, Ptr, I64) -> Ptr or error;
+    BYTES_PERCENT = "py_bytes_percent"(Ptr, Ptr, I64) -> Ptr or error;
     STR_CHARS = "py_str_chars"(Ptr) -> Ptr;
     LIST_SORT = "py_list_sort"(Ptr, Bool, I64) or error;
     LIST_SORTED = "py_list_sorted"(Ptr, Bool, I64) -> Ptr or error;
@@ -362,6 +363,8 @@ runtime! {
     EXCEPTION_KINDS = "py_exception_kinds"(I64, I64);
     // The kinds of the items of tuples among them.
     EXCEPTION_TUPLE = "py_exception_tuple"(I64, Ptr);
+    // The whole type of their items, if more than the items of tuples must change.
+    EXCEPTION_SHAPE = "py_exception_shape"(Ptr);
     // Takes ownership of the second exception, the cause of the first.
     EXCEPTION_CAUSE = "py_exception_cause"(Ptr, Ptr);
     // Around the blocks that handle an exception, for programs that need it.

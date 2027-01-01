@@ -363,7 +363,9 @@ impl<'a> Analyzer<'a> {
     /// other expression.
     pub(super) fn widen(&mut self, cx: &Context, expr: &mut Expr, ty: Type) -> bool {
         let (Type::List(old), Type::List(new)) = (expr.ty, ty) else { return false };
-        if *old == Type::Unknown || old.has_mixed() || !new.is_mixed() {
+        // The runtime makes a list of plain integers of bytes, whatever is wanted.
+        let is_bytes = matches!(expr.kind, ExprKind::Method { method: Method::BytesItems, .. });
+        if *old == Type::Unknown || old.has_mixed() || !(new.is_mixed() || is_bytes) {
             return false;
         }
         let is_new = match &expr.kind {

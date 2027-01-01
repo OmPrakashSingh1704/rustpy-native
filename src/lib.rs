@@ -15,5 +15,6 @@ mod named_tuples;
 pub mod parser;
 mod patterns;
 pub mod python;
+mod rebinding;
 pub mod runtime;
 pub mod semantic;
