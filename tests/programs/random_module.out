@@ -21,3 +21,27 @@ ValueError empty range for randrange()
 ValueError zero step for randrange()
 IndexError Cannot choose from an empty sequence
 ValueError Sample larger than population or is negative
+['b', 'c', 'c', 'c', 'c', 'a', 'a', 'c', 'b', 'b'] [2]
+['c', 'c', 'c', 'c'] ['b', 'c', 'c', 'c'] ['c', 'c', 'a', 'c']
+['blue', 'red', 'red', 'blue', 'red'] ['c', 'c', 'c', 'c', 'c', 'c', 'c', 'c', 'c', 'c', 'c', 'c']
+['b', 'a', 'a'] ['a', 'c'] []
+['a', 'a', 'b']
+['b', 'b', 'b']
+['b', 'a']
+['b', 'b', 'b']
+TypeError Cannot specify both weights and cumulative weights
+['b', 'a']
+ValueError The number of weights does not match the population
+ValueError Total of weights must be greater than zero
+ValueError Total of weights must be finite
+ValueError Total of weights must be finite
+IndexError list index out of range
+IndexError list index out of range
+ValueError The number of counts does not match the population
+TypeError Counts must be integers
+ValueError Counts must be non-negative
+ValueError Sample larger than population or is negative
+ValueError Sample larger than population or is negative
+OverflowError Python int too large to convert to C ssize_t
+TypeError Population must be a sequence.  For dicts or sets, use sorted(d).
+0.8564005663967557

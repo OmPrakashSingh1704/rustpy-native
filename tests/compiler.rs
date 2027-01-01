@@ -825,6 +825,8 @@ fn import_errors() {
     assert_eq!(error("from math import foo\n"), "1:18 'math.foo' is not supported yet, or does not exist");
     assert_eq!(error("import math\nx = math\n"), "2:5 'math' is a module, which can only be used as in 'math.something'");
     assert_eq!(error("import math\nmath.sqrt('a')\n"), "2:11 this must be float, not str");
+    assert_eq!(error("import random\nrandom.choices('ab', 3)\n"), "2:7 in this call of a library function: cannot iterate over int");
+    assert_eq!(error("import random\nrandom.sample('ab', 2, [1, 1])\n"), "2:7 'sample' takes 2 argument(s), got 3");
     assert_eq!(error("print(1, file=5)\n"), "1:15 print() needs an object with a method 'write' here, not int");
     assert_eq!(error("def f(math):\n  return math.pi\nimport math\nf(1)\n"), "2:14 int has no attribute 'pi'");
     let (_dir, mut sources) = folder(&[("main.py", "def f():\n  import other\nf()\n"), ("other.py", "")]);
