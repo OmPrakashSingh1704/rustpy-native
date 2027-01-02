@@ -151,6 +151,12 @@ pub struct ClassDef {
     /// A call that makes a base class, whose name is empty then. `named_tuples`
     /// replaces it.
     pub made_base: Option<Expr>,
+    /// `name=value` after the base classes, without `metaclass`. Each also has an entry
+    /// with [`OPTION`] in `bases`, up to `typing`.
+    pub options: Vec<(String, Expr)>,
+    /// Whether Python gives it attributes for its type parameters or annotations. This is
+    /// set when `typing` removes these.
+    pub has_more: bool,
     pub body: Vec<Stmt>,
     /// From top to bottom, like those of functions.
     pub decorators: Vec<Expr>,

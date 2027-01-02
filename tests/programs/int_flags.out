@@ -1,0 +1,34 @@
+<P.R: 4> 4 4 004 True [<P.R: 4>] 1
+<P.RW: 6> 6 6 006 True [<P.W: 2>, <P.R: 4>] 2
+<P.R|8: 12> 12 12 012 True [<P.R: 4>] 2
+<P: 8> 8 8 008 True [] 1
+<P.R|8: 12> 12 12 012 True [<P.R: 4>] 2
+<P: 0> 0 0 000 False [] 0
+<P.X|W: 3> 3 3 003 True [<P.X: 1>, <P.W: 2>] 2
+<P.X|W|R: 7> 7 7 007 True [<P.X: 1>, <P.W: 2>, <P.R: 4>] 3
+<P.R: 4> 4 4 004 True [<P.R: 4>] 1
+<P.X: 1> 1 1 001 True [<P.X: 1>] 1
+<P.RW: 6> 6 6 006 True [<P.W: 2>, <P.R: 4>] 2
+<P.R|8: 12> 12 12 012 True [<P.R: 4>] 2
+<P: 0> 0 0 000 False [] 0
+<P.R: 4> 4 4 004 True [<P.R: 4>] 1
+<P.X|W|R: 7> 7 7 007 True [<P.X: 1>, <P.W: 2>, <P.R: 4>] 3
+<P.X|W: 3> 3 3 003 True [<P.X: 1>, <P.W: 2>] 2
+<P: 0> 0 0 000 False [] 0
+<P.R|16: 20> 20 20 020 True [<P.R: 4>] 2
+<P.X|W|R: 7> 7 7 007 True [<P.X: 1>, <P.W: 2>, <P.R: 4>] 3
+<P.X|W|R|RW|8: 15> 15 15 015 True [<P.X: 1>, <P.W: 2>, <P.R: 4>] 4
+<P.X|W|R: 7> 7 7 007 True [<P.X: 1>, <P.W: 2>, <P.R: 4>] 3
+<P: 0> 0 0 000 False [] 0
+<P.X|R: 5> 5 5 005 True [<P.X: 1>, <P.R: 4>] 2
+<P.W|R|RW|8: 14> 14 14 014 True [<P.W: 2>, <P.R: 4>] 3
+True True 5 True True R X|R 4 True True 8 5 -3 -4 1 6 True True True 4 True True [<P.X: 1>, <P.W: 2>, <P.R: 4>] 6
+[<Q.A: 1>, <Q.B: 2>, <Q.C: 4>] 5 <Q.A|C: 5> 3
+<Q.A|B: 3> 2 True
+True
+[<Color.RED: 1>, <Color.GREEN: 2>, <Color.BLUE: 3>] Color.RED Color.GREEN Color.BLUE
+[<Num.ONE: 5>, <Num.TWO: 6>] 7
+[<S.Aa: 'aa'>, <S.Bb: 'bb'>]
+[<F.X: 1>, <F.Y: 2>, <F.Z: 4>] F.X|Z
+[<D.A: 'a'>, <D.B: 'b'>]
+2 T.P

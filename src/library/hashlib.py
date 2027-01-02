@@ -97,3 +97,42 @@ def sha3_384(data=b"", *, usedforsecurity=True):
 
 def sha3_512(data=b"", *, usedforsecurity=True):
     return _Hash(9, data)
+
+
+def file_digest(fileobj, digest, /):
+    found = new(digest) if isinstance(digest, str) else digest()
+    while True:
+        part = fileobj.read(262144)
+        if not part:
+            return found
+        found.update(part)
+
+
+def pbkdf2_hmac(hash_name, password, salt, iterations, dklen=None):
+    if iterations < 1:
+        raise ValueError("iteration value must be great than 0.")
+    start = new(hash_name)
+    size = start.digest_size if dklen is None else dklen
+    if size < 1:
+        raise ValueError("key length must be greater than 0.")
+    key = bytes(password)
+    if len(key) > start.block_size:
+        key = new(hash_name, key).digest()
+    key += bytes(start.block_size - len(key))
+    inner = new(hash_name, bytes([c ^ 0x36 for c in key]))
+    outer = new(hash_name, bytes([c ^ 0x5C for c in key]))
+    out = b""
+    block = 0
+    while len(out) < size:
+        block += 1
+        last = bytes(salt) + block.to_bytes(4, "big")
+        total = 0
+        for _ in range(iterations):
+            first = inner.copy()
+            first._add(last)
+            second = outer.copy()
+            second._add(first.digest())
+            last = second.digest()
+            total ^= int.from_bytes(last, "big")
+        out += total.to_bytes(start.digest_size, "big")
+    return out[:size]

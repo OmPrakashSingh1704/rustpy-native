@@ -17,6 +17,10 @@ class Flag(Enum):
     pass
 
 
+class IntFlag(Flag):
+    pass
+
+
 def auto():
     pass
 

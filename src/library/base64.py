@@ -127,3 +127,139 @@ def b16decode(s, casefold=False):
         if not (48 <= code <= 57 or 65 <= code <= 70 or casefold and 97 <= code <= 102):
             raise binascii.Error("Non-base16 digit found")
     return binascii.unhexlify(data)
+
+
+_LETTERS85 = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
+_ASCII85 = bytes([code for code in range(33, 118)])
+_Z85 = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+
+
+def _encode85(data, letters, pad, folds):
+    # Four bytes become five letters. A group of zeros or, with `folds`, spaces can
+    # become one letter.
+    out = []
+    size = len(data)
+    extra = -size % 4
+    data += bytes(extra)
+    for start in range(0, len(data), 4):
+        number = data[start] << 24 | data[start + 1] << 16 | data[start + 2] << 8 | data[start + 3]
+        if folds & 1 and number == 0:
+            out.append(122)
+        elif folds & 2 and number == 0x20202020:
+            out.append(121)
+        else:
+            out.append(letters[number // 52200625])
+            out.append(letters[number // 614125 % 85])
+            out.append(letters[number // 7225 % 85])
+            out.append(letters[number // 85 % 85])
+            out.append(letters[number % 85])
+    if extra and not pad:
+        if folds & 1 and not any(data[-4:]):
+            # Only a whole group of zeros can be one letter.
+            out.pop()
+            out.extend([letters[0]] * 5)
+        del out[len(out) - extra:]
+    return bytes(out)
+
+
+def b85encode(b, pad=False):
+    return _encode85(bytes(b), _LETTERS85, pad, 0)
+
+
+def z85encode(s):
+    return _encode85(bytes(s), _Z85, False, 0)
+
+
+def _decode85(data, letters, name):
+    places = binascii._places(letters)
+    size = len(data)
+    extra = -size % 5
+    data += bytes([letters[84]]) * extra
+    out = []
+    for start in range(0, len(data), 5):
+        number = 0
+        for i in range(start, start + 5):
+            value = places[data[i]]
+            if value < 0:
+                raise ValueError(f"bad {name} character at position {i}")
+            number = number * 85 + value
+        if number > 0xFFFFFFFF:
+            raise ValueError(f"{name} overflow in hunk starting at byte {start}")
+        out.append(number >> 24)
+        out.append(number >> 16 & 255)
+        out.append(number >> 8 & 255)
+        out.append(number & 255)
+    return bytes(out[:len(out) - extra])
+
+
+def b85decode(b):
+    return _decode85(_ascii(b), _LETTERS85, "base85")
+
+
+def z85decode(s):
+    return _decode85(_ascii(s), _Z85, "z85")
+
+
+def a85encode(b, *, foldspaces=False, wrapcol=0, pad=False, adobe=False):
+    text = _encode85(bytes(b), _ASCII85, pad, 3 if foldspaces else 1)
+    if adobe:
+        text = b"<~" + text
+    if wrapcol:
+        width = max(2 if adobe else 1, wrapcol)
+        lines = [text[i:i + width] for i in range(0, len(text), width)]
+        if adobe and len(lines[-1]) + 2 > width:
+            lines.append(b"")
+        text = b"\n".join(lines)
+    return text + b"~>" if adobe else text
+
+
+def a85decode(b, *, foldspaces=False, adobe=False, ignorechars=b" \t\n\r\x0b"):
+    data = _ascii(b)
+    if adobe:
+        if not data.endswith(b"~>"):
+            raise ValueError("Ascii85 encoded byte sequences must end with b'~>'")
+        data = data[2:-2] if data.startswith(b"<~") else data[:-2]
+    out = []
+    number = 0
+    count = 0
+    for code in data + b"uuuu":
+        if 33 <= code <= 117:
+            number = number * 85 + code - 33
+            count += 1
+            if count == 5:
+                if number > 0xFFFFFFFF:
+                    raise ValueError("Ascii85 overflow")
+                out.append(number >> 24)
+                out.append(number >> 16 & 255)
+                out.append(number >> 8 & 255)
+                out.append(number & 255)
+                number = 0
+                count = 0
+        elif code == 122:
+            if count:
+                raise ValueError("z inside Ascii85 5-tuple")
+            out.extend([0] * 4)
+        elif foldspaces and code == 121:
+            if count:
+                raise ValueError("y inside Ascii85 5-tuple")
+            out.extend([32] * 4)
+        elif code not in ignorechars:
+            raise ValueError("Non-Ascii85 digit found: %c" % code)
+    extra = 4 - count
+    return bytes(out[:len(out) - extra] if extra else out)
+
+
+def encode(input, output):
+    while True:
+        data = input.read(57)
+        if not data:
+            break
+        output.write(binascii.b2a_base64(data))
+
+
+def decode(input, output):
+    while True:
+        line = input.readline()
+        if not line:
+            break
+        output.write(binascii.a2b_base64(line))

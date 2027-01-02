@@ -156,12 +156,21 @@ enum Binding {
     Function { key: String, owner: usize },
 }
 
-/// The variables of the module that need cells, and the classes in functions.
-type Scopes = (HashSet<String>, HashMap<String, LocalClass>);
+/// What [`scan`] finds.
+pub(super) struct Scan {
+    /// The variables of comprehensions in the module that need cells.
+    pub module_cells: HashSet<String>,
+    pub classes: HashMap<String, LocalClass>,
+    /// Variables that methods of a class use and that can change later, with the function
+    /// that has them.
+    pub shared: Vec<(String, String)>,
+    /// The error for the first of them.
+    pub failed: Option<CompileError>,
+}
 
 /// Adds all nested functions and lambdas to `functions` and completes what is
 /// known about scopes.
-pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, Source<'a>>, extra: &Extra) -> Result<Scopes> {
+pub(super) fn scan<'a>(module: &'a ast::Module, functions: &mut HashMap<String, Source<'a>>, extra: &Extra) -> Result<Scan> {
     let root = Frame {
         key: String::new(),
         locals: HashSet::new(),
@@ -459,7 +468,7 @@ impl<'a> Scanner<'a, '_> {
     }
 
     /// Passes captures on to the functions that need them to create others.
-    fn finish(mut self) -> Result<Scopes> {
+    fn finish(mut self) -> Result<Scan> {
         loop {
             let mut changed = false;
             for key in &self.order {
@@ -509,6 +518,7 @@ impl<'a> Scanner<'a, '_> {
             !is_final || self.reassigned.contains(&(owner.clone(), name.clone()))
         };
         let (mut module_cells, mut classes) = (HashSet::new(), HashMap::new());
+        let (mut shared, mut failed) = (Vec::new(), None);
         for variable in first.keys().filter(|variable| is_cell(variable)) {
             match self.functions.get_mut(&variable.0) {
                 Some(source) => source.cells.insert(variable.1.clone()),
@@ -545,13 +555,17 @@ impl<'a> Scanner<'a, '_> {
                 }
             } else {
                 if let Some(capture) = captures.iter().find(|c| c.cell) {
+                    if !capture.name.starts_with("attribute ") {
+                        shared.push((capture.owner.clone(), capture.name.clone()));
+                    }
                     let message = "of a function around its class, because it can change after the class is defined; keep it in an object or a list";
-                    return err(source.pos, format!("a method cannot use the variable '{}' {message}", name(capture)));
+                    let error = CompileError { pos: source.pos, message: format!("a method cannot use the variable '{}' {message}", name(capture)) };
+                    failed.get_or_insert(error);
                 }
                 source.attributes = captures;
             }
         }
-        Ok((module_cells, classes))
+        Ok(Scan { module_cells, classes, shared, failed })
     }
 }
 

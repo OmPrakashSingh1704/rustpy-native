@@ -1,0 +1,107 @@
+### basic
+import logging
+logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(lineno)d:%(funcName)s:%(filename)s:%(message)s")
+log = logging.getLogger(__name__)
+def work(n):
+    log.info("working %d", n)
+    log.debug("hidden %s", n)
+    return n
+log.warning("start %s %r", "a", [1, 2])
+work(3)
+logging.info("root")
+class A:
+    def m(self):
+        log.error("in method %(a)s %(b)d", {"a": 1, "b": 2})
+A().m()
+log.info("no args %s")
+log.info({"a": 1})
+log.log(25, "custom level")
+try: 1 / 0
+except ZeroDivisionError as e:
+    log.exception("failed: %s", e)
+    log.error("with info", exc_info=True)
+    log.error("with exc", exc_info=e)
+log.warning("extra", extra={"user": "bob"})
+print(log, logging.getLogger(), log.isEnabledFor(10), log.getEffectiveLevel(), log.level)
+### default
+import logging
+logging.warning("w")
+logging.info("i")
+logging.error("e %s", 1)
+logging.getLogger("x").warning("x")
+### last resort
+import logging
+logging.getLogger("x").warning("x %d", 1)
+logging.getLogger("x").info("x")
+### handlers
+import logging, sys
+log = logging.getLogger("app")
+log.setLevel(logging.DEBUG)
+h = logging.StreamHandler(sys.stdout)
+h.setLevel(logging.WARNING)
+h.setFormatter(logging.Formatter("[%(levelname)-8s] %(name)s - %(message)s"))
+log.addHandler(h)
+f = logging.FileHandler("out.log", mode="w")
+f.setFormatter(logging.Formatter("{levelno}|{message}", style="{"))
+log.addHandler(f)
+log.debug("d"); log.info("i"); log.warning("w"); log.critical("c")
+child = logging.getLogger("app.sub.deep")
+child.error("from child")
+print(child.parent, child.name, log.handlers, log.hasHandlers(), child.hasHandlers())
+log.propagate = False
+log.removeHandler(h)
+log.error("only file")
+f.close()
+print(open("out.log").read())
+### formatter
+import logging
+r = logging.LogRecord("n", 20, "/a/b.py", 5, "msg %s", ("q",), None)
+print(r, r.getMessage(), r.module, r.filename, r.levelname, r.lineno)
+print(logging.Formatter("%(asctime)s %(message)s").usesTime(), logging.Formatter("{message}!", style="{").format(r), logging.Formatter("$message?", style="$").format(r), logging.Formatter().format(r))
+print(len(logging.Formatter("%(asctime)s").format(r)), logging.Formatter("%(asctime)s", "%Y").format(r) >= "2026")
+try: logging.Formatter("x")
+except ValueError as e: print(e)
+try: logging.Formatter("%(nope)s").format(r)
+except ValueError as e: print(e)
+print(logging.getLevelName(20), logging.getLevelName("ERROR"), logging.getLevelName(33))
+logging.addLevelName(33, "ODD"); print(logging.getLevelName(33))
+try: logging.getLogger("q").setLevel("nope")
+except ValueError as e: print(e)
+### custom
+import logging, sys
+class Up(logging.Formatter):
+    def format(self, record):
+        return super().format(record).upper() + "#" + record.levelname.lower()
+class Keep(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+    def emit(self, record):
+        self.seen.append(self.format(record))
+class Only(logging.Filter):
+    def filter(self, record): return "x" in record.getMessage()
+log = logging.getLogger("c")
+k = Keep()
+k.setFormatter(Up("%(message)s"))
+k.addFilter(Only())
+log.addHandler(k)
+log.propagate = False
+log.warning("axb"); log.warning("nope"); log.error("x%d", 3)
+print(k.seen)
+log.addFilter(lambda r: r.levelno >= 40)
+log.warning("x dropped"); log.error("x kept")
+print(k.seen)
+logging.disable(logging.ERROR); log.error("x off"); logging.disable(logging.NOTSET); log.error("x on")
+print(k.seen)
+### bad args
+import logging
+logging.basicConfig(format="%(message)s")
+logging.warning("ok")
+logging.warning("%s done", "all")
+### dict config styles
+import logging
+logging.basicConfig(level="DEBUG", style="{", format="{asctime:.0}{levelname}: {message}")
+logging.debug("dbg")
+logging.getLogger("a.b").info("ab")
+a = logging.getLogger("a")
+print(logging.getLogger("a.b").parent, a.getChild("z").name)

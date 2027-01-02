@@ -1,0 +1,55 @@
+12345678-1234-5678-1234-567812345678 UUID('12345678-1234-5678-1234-567812345678') 12345678123456781234567812345678 24197857161011715162171839636988778104 urn:uuid:12345678-1234-5678-1234-567812345678 None reserved for NCS compatibility (305419896, 4660, 22136, 18, 52, 95073701484152) b'\x124Vx\x124Vx\x124Vx\x124Vx' b'xV4\x124\x12xV\x124Vx\x124Vx'
+886313e1-3b8a-5372-9b90-0c9aee199e5d 60a7f89c-e446-309c-8b4f-460bfdfd0dee
+False 4 36 True 1
+00000000-0000-0000-0000-000000000005 01010101-0101-0101-0101-010101010101 False 1 00000000-0000-0000-0000-000000000001
+badly formed hexadecimal UUID string
+16 5 22 True 0 7
+64 True
+1 1 False False
+[(1, '1'), (2, '2'), (3, '3')]
+True b
+empty Empty()
+full
+[1] True
+timed out
+  one
+- two
++ 2
+  three
+- four
++ four and
++ five
+
+--- a
++++ b
+@@ -1,4 +1,5 @@
+ one
+-two
++2
+ three
+-four
++four and
++five
+
+*** a
+--- b
+***************
+*** 1,4 ****
+  one
+! two
+  three
+! four
+--- 1,5 ----
+  one
+! 2
+  three
+! four and
+! five
+
+0.8 0.9333333333333333 0.9333333333333333 [('delete', 0, 1, 0, 0), ('equal', 1, 5, 0, 4), ('delete', 5, 6, 4, 4), ('equal', 6, 8, 4, 6), ('insert', 8, 8, 6, 7)] Match(a=1, b=0, size=4)
+[Match(a=1, b=0, size=4), Match(a=6, b=4, size=2), Match(a=8, b=7, size=0)]
+['apple', 'ape']
+0.6666666666666666
+True
+[('equal', 0, 1, 0, 1), ('replace', 1, 2, 1, 2), ('equal', 2, 3, 2, 3), ('replace', 3, 4, 3, 5)]
+out 0

@@ -1,0 +1,44 @@
+### os
+import os
+print(os.path.splitroot("C:/a/b"), os.path.commonpath(["/a/b/c", "/a/b/d"]), os.path.normpath("a/../b//c"), os.path.relpath("a/b", "a/c"))
+os.environ["NX_TEST"] = "q"; print(os.environ["NX_TEST"], "NX_TEST" in os.environ, os.getenv("NO_SUCH", "d"), os.environ.get("NO_SUCH"), os.path.expandvars("$NX_TEST/x ${NX_TEST} $NOPE"))
+del os.environ["NX_TEST"]
+try: os.environ["NX_TEST"]
+except KeyError as e: print(repr(e))
+os.mkdir("d"); open("d/f.txt", "w").write("hello")
+st = os.stat("d/f.txt"); print(st.st_size, os.path.getsize("d/f.txt"), os.path.getmtime("d/f.txt") > 1e9, os.access("d/f.txt", os.R_OK), os.access("nope", os.F_OK))
+os.utime("d/f.txt", (1000, 2000)); print(os.path.getmtime("d/f.txt"), os.stat("d/f.txt").st_mtime_ns)
+os.utime("d/f.txt"); print(os.path.getmtime("d/f.txt") > 1e9)
+with os.scandir("d") as it:
+    for e in it: print(e.name, e.is_file(), e.is_dir(), e.path == os.path.join("d", "f.txt"), e.stat().st_size, e)
+for root, dirs, files in os.walk("d"):
+    print(root, dirs, sorted(files))
+os.rename("d/f.txt", "d/g.txt"); os.replace("d/g.txt", "d/h.txt"); print(os.listdir("d")); os.remove("d/h.txt"); os.rmdir("d"); os.makedirs("x/y/z", exist_ok=True); os.removedirs("x/y/z"); print(os.path.exists("x"))
+print(os.sep == os.path.sep, os.linesep in ("\n", "\r\n"), os.getpid() > 0, os.cpu_count() >= 1, len(os.urandom(4)), os.name in ("nt", "posix"), os.fspath("a"))
+try: os.remove("nope")
+except FileNotFoundError as e: print(e.errno, e.filename, e)
+try: os.listdir("nope")
+except OSError as e: print(type(e).__name__, e.filename)
+print(os.popen("echo hi").read().strip(), os.system("exit 3"))
+### redirect
+import io, sys, os
+from contextlib import redirect_stdout, redirect_stderr
+def f(): print("inside"); print("to err", file=sys.stderr); sys.stdout.write("w\n")
+o = io.StringIO()
+with redirect_stdout(o) as same: f(); print(same is o)
+print(repr(o.getvalue()))
+with redirect_stdout(io.StringIO()) as a:
+    print("outer")
+    with redirect_stdout(io.StringIO()) as b: print("inner")
+    print("outer2"); print("len", len(a.getvalue()))
+print(repr(a.getvalue()), repr(b.getvalue()))
+with redirect_stderr(io.StringIO()) as e: f()
+print(repr(e.getvalue()))
+with open("o.txt", "w") as h, redirect_stdout(h): print("file", "é")
+print(open("o.txt").read())
+try:
+    with redirect_stdout(io.StringIO()) as z: print("lost"); raise KeyError("k")
+except KeyError as x: print("back", repr(x), z.getvalue())
+with redirect_stdout(sys.stderr): print("err")
+with open(os.devnull, "w") as n, redirect_stdout(n): print("nothing")
+print("end")

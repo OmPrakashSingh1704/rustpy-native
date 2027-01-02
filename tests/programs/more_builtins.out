@@ -1,0 +1,21 @@
+{'a': 1, 'b': 2} {'x': 1, 'y': 2} {'a': 5} {'q': 1, 'r': 2} {'m': 1, 'n': 2}
+{'a': 1, 'b': 2, 'c': 3} {'a': 1, 'b': 2, 'z': 9}
+dict() got multiple values for keyword argument 'a'
+{'a': 'x', 'b': 3} {'a': [1], 'b': [2, 3]}
+{'k': 1}
+'\xe9' ['\xfc', 1] '\xe9' '\xf6'     '\xe9' '\u65e5\u672c\U0001f600' None ["'a'", "'\\xdf'"]
+True False True True True True True
+True False
+True False
+none 1 a None 2.5 [1]
+1 2 None
+'b'
+True False True True object True <object object at  1
+True <class 'object'> slice(1, 2, None)
+False 1 2
+3 7 a
+bbb none None 0
+1-2
+2.6 (3, 1) 97 0xff {} None 5 0
+50 True
+True False

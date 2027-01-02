@@ -41,7 +41,7 @@ impl Template<'_> {
             rest = &rest[end..];
             let mut conversion = None;
             if let Some(after) = rest.strip_prefix('!') {
-                conversion = after.chars().next().filter(|c| matches!(c, 'r' | 's'));
+                conversion = after.chars().next().filter(|c| matches!(c, 'r' | 's' | 'a'));
                 conversion?;
                 rest = &after[1..];
             }
@@ -112,6 +112,19 @@ impl Template<'_> {
     }
 }
 
+/// Formats values that have attributes.
+const FORMAT: &str = "_format¦_format";
+
+/// Whether a value is an object of a class, or has some in it.
+fn has_objects(ty: Type) -> bool {
+    match ty {
+        Type::Class(_) => true,
+        Type::List(item) | Type::Row(item) | Type::Dict(_, item) | Type::Optional(item) => has_objects(*item),
+        Type::Tuple(all) | Type::Mixed(all) => all.iter().any(|ty| has_objects(*ty)),
+        _ => false,
+    }
+}
+
 impl<'a> Analyzer<'a> {
     /// Types `text.format(...)` and `text.format_map(...)`. A constant text is
     /// taken apart now, like an f-string.
@@ -128,6 +141,10 @@ impl<'a> Analyzer<'a> {
             let ([mapping], []) = (args, keywords) else { return err(pos, "format_map() takes exactly one argument") };
             let mut mapping = self.expr(cx, mapping)?;
             self.some(&mut mapping, "TypeError: 'NoneType' object is not subscriptable");
+            if self.needs_objects(&object, std::slice::from_ref(&mapping)) {
+                let none = Expr { kind: ExprKind::None, ty: Type::None, pos };
+                return self.call_directly(cx, FORMAT, None, Some(Given::plain(vec![object, none, mapping])), pos);
+            }
             return self.format_values(object, vec![mapping], "**".into(), true, pos);
         }
         let plain = args.iter().all(|arg| !matches!(arg.kind, ast::ExprKind::Starred(_))) && keywords.iter().all(|(name, _)| name != "**");
@@ -173,7 +190,54 @@ impl<'a> Analyzer<'a> {
             values.push(value);
             layout.push(name);
         }
+        if self.needs_objects(&object, &values) {
+            return self.format_objects(cx, object, values, &layout, pos);
+        }
         self.format_values(object, values, layout.join(","), false, pos)
+    }
+
+    /// Whether the format can ask for what only objects know: their attributes, or how
+    /// they format themselves.
+    fn needs_objects(&self, format: &Expr, values: &[Expr]) -> bool {
+        let has_attributes = !matches!(&format.kind, ExprKind::Str(text) if !text.contains('.'));
+        values.iter().any(|value| self.has_format(value.ty) || has_attributes && has_objects(value.ty))
+            || values.iter().any(|value| matches!(value.ty, Type::Class(_)) && matches!(&format.kind, ExprKind::Str(text) if text.contains('[')))
+    }
+
+    /// Formats values with `src/library/_format.py`.
+    fn format_objects(&mut self, cx: &mut Context, format: Expr, values: Vec<Expr>, layout: &[&str], pos: Pos) -> Result<Expr> {
+        let new = |kind| ast::Expr { kind, pos };
+        let call = |name: &str, args| new(ast::ExprKind::Call { function: format!("{name}{MODULE_MARK}_builtins"), args, keywords: Vec::new() });
+        let mut kept = Vec::new();
+        let mut positional = Vec::new();
+        let mut named = None;
+        for (i, (mut value, what)) in std::iter::once((format, "")).chain(values.into_iter().zip(layout.iter().copied())).enumerate() {
+            let hidden = format!("format{i}@{}:{}", pos.line, pos.col);
+            let at = value.pos;
+            kept.push((self.assign_value(cx, &hidden, &mut value, at)?, value));
+            let value = new(ast::ExprKind::Name(hidden));
+            match what {
+                _ if i == 0 => {}
+                "" => positional.push(value),
+                "*" => positional.push(new(ast::ExprKind::Starred(Box::new(value)))),
+                name => {
+                    let part = match name {
+                        "**" => value,
+                        name => new(ast::ExprKind::Dict(vec![(new(ast::ExprKind::Str(name.into())), value)])),
+                    };
+                    named = Some(match named.take() {
+                        Some(before) => call("_join_options", vec![before, part]),
+                        None => part,
+                    });
+                }
+            }
+        }
+        let is_plain = positional.iter().all(|arg| !matches!(arg.kind, ast::ExprKind::Starred(_)));
+        let positional = if is_plain { new(ast::ExprKind::List(positional)) } else { crate::modules::joined_list(positional, pos) };
+        let format = new(ast::ExprKind::Name(format!("format0@{}:{}", pos.line, pos.col)));
+        let args = vec![format, positional, named.unwrap_or_else(|| new(ast::ExprKind::None))];
+        let result = self.expr(cx, &new(ast::ExprKind::Call { function: FORMAT.into(), args, keywords: Vec::new() }))?;
+        Ok(Self::with_operands(kept, result))
     }
 
     /// Formats values when the program runs. For `layout` see `Template` in the
@@ -182,9 +246,6 @@ impl<'a> Analyzer<'a> {
         for (value, what) in values.iter().zip(layout.split(',')) {
             if what == "**" && !matches!(value.ty, Type::Dict(..) | Type::Unknown) {
                 return err(value.pos, format!("the values for a format must be in a dict, not {}", value.ty));
-            }
-            if self.has_format(value.ty) {
-                return err(value.pos, format!("{} has a method __format__, for which the format must be a constant", value.ty));
             }
         }
         let ty = Type::tuple(values.iter().map(|value| value.ty).collect());
@@ -197,7 +258,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Whether objects of a type, or something in them, format themselves.
-    fn has_format(&self, ty: Type) -> bool {
+    pub(super) fn has_format(&self, ty: Type) -> bool {
         match ty {
             Type::Class(class) => self.has_method(class, "__format__"),
             Type::List(item) | Type::Row(item) | Type::Dict(_, item) | Type::Optional(item) => self.has_format(*item),

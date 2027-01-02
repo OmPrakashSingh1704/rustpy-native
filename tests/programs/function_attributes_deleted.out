@@ -1,0 +1,11 @@
+{'calls': 1}
+{'calls': 1}
+{'calls': 1, 'name': 'x'} ['calls', 'name']
+False {'name': 'x'}
+'function' object has no attribute 'calls'
+2 {'n': 2}
+len print str upper append
+m m doc True 1
+1
+'function' object has no attribute 'x'
+{'y': 3}

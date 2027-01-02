@@ -2,13 +2,12 @@
 // ---- More methods of strings ----
 
 /// Whether a table of `unicode.rs` has the character.
-fn is_in(table: &[u32], c: char) -> bool {
-    let mut end = 0;
-    let ranges = table.iter().take_while(|length| {
-        end += **length;
-        end <= c as u32
+fn is_in(table: &Table, c: char) -> bool {
+    let ends = table.ends.get_or_init(|| {
+        let mut end = 0;
+        table.lengths.iter().map(|length| { end += length; end }).collect()
     });
-    ranges.count() % 2 == 1
+    ends.partition_point(|end| *end <= c as u32) % 2 == 1
 }
 
 fn is_printable(c: char) -> bool {
@@ -25,8 +24,9 @@ fn is_identifier(text: &str) -> bool {
 /// Appends a character as it is compared without regard to case.
 fn push_folded(c: char, out: &mut String) {
     match c {
-        '\0'..='\x7f' => out.push(c.to_ascii_lowercase()),
+        '\0'..='\x7f' | 'а'..='я' | 'А'..='Я' | 'à'..='ö' | 'ø'..='þ' | 'À'..='Ö' | 'Ø'..='Þ' => out.extend(quick_case(c, false)),
         'ẞ' => out.push_str("ss"),
+        _ if is_newer_case(c) => out.push(c),
         // Cherokee is folded to upper case.
         'ı' | 'Ꭰ'..='Ᏽ' => out.push(c),
         'ᏸ'..='ᏽ' => out.extend(char::from_u32(c as u32 - 8)),

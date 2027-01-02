@@ -1,0 +1,10 @@
+25 [0, 8, 54, 192, 500] [('Box', 'solid'), ('Flat', 'plain')]
+Box<    8>|'ab Box<    54> {'_width': 0, '_height': 1} {'_width': 2, '_height': 4}
+set 3
+_width is negative: -3
+True False none [True, False]
+True False True [True, True, True]
+False Box True True True
+True Flat True False True
+(16, ['_height', '_width']) empty 3
+3

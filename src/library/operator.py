@@ -1,3 +1,6 @@
+from _builtins import _abs
+
+
 def lt(a, b, /):
     return a < b
 
@@ -203,3 +206,40 @@ def itemgetter(item, /, *items):
         return lambda obj: obj[item]
     else:
         return lambda obj: (obj[item], *[obj[i] for i in items])
+
+
+def abs(a, /):
+    return _abs(a)
+
+
+def index(a, /):
+    if isinstance(a, int):
+        return int(a)
+    return a.__index__()
+
+
+def matmul(a, b, /):
+    return a @ b
+
+
+def imatmul(a, b, /):
+    a @= b
+    return a
+
+
+def iconcat(a, b, /):
+    a += b
+    return a
+
+
+def call(obj, /, *args, **kwargs):
+    return obj(*args, **kwargs)
+
+
+# The compiler writes functions in place of calls of these, see `src/getters.rs`.
+def attrgetter(attr, /, *attrs):
+    pass
+
+
+def methodcaller(name, /, *args, **kwargs):
+    pass

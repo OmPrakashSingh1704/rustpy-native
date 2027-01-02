@@ -1,0 +1,114 @@
+### a
+import argparse, sys
+def check(make, lines):
+    make().print_help()
+    print(make().format_usage())
+    for line in lines:
+        try:
+            print(line, "->", make().parse_args(line.split()))
+        except SystemExit as e:
+            print(line, "-> exit", e.code)
+def make():
+    p = argparse.ArgumentParser(prog='prog')
+    p.add_argument('file',help='the file name'); p.add_argument('-n','--num',type=int,default=3,help='num (default: %(default)s)')
+    p.add_argument('--mode',choices=['r','w'],help='100%% mode'); p.add_argument('-v',action='count',default=0); p.add_argument('--flag',action=argparse.BooleanOptionalAction)
+    p.add_argument('--version',action='version',version='%(prog)s 1.0'); p.add_argument('rest',nargs='*',type=float,metavar='R')
+    p.add_argument('--a-long-option-name',metavar='SOMETHING',help='a long text that has to be wrapped because it does not fit into one line of the terminal')
+    return p
+check(make, ['x', '', 'x -n 5 1 2', 'x -n a', 'x --mode q', 'x -vvv --num=7', 'x -n7 --no-flag', 'x --version', 'x 1 a', 'x --fl', 'x --m w', 'x -q', 'x --nope 3', 'x 1 -v 2', '-v x 1', 'x -n', '-- x', 'x -- -1', 'x -1', 'x --flag=3', 'x -vn5', '--a r x'])
+### b
+import argparse, sys
+def check(make, lines):
+    make().print_help()
+    print(make().format_usage())
+    for line in lines:
+        try:
+            print(line, "->", make().parse_args(line.split()))
+        except SystemExit as e:
+            print(line, "-> exit", e.code)
+def make():
+    p = argparse.ArgumentParser(prog='prog', description='What it does.\n\nSecond   part',epilog='The end')
+    g=p.add_mutually_exclusive_group(required=True); g.add_argument('-a',action='store_true'); g.add_argument('-b',type=int)
+    h=p.add_argument_group('special','Some text about it'); h.add_argument('--one',nargs=2,metavar=('X','Y')); h.add_argument('--many',nargs='+'); h.add_argument('--opt',nargs='?',const='C',default='D'); h.add_argument('-l',action='append',type=int)
+    p.add_argument('--req',required=True)
+    return p
+check(make, ['', '--req 1', '--req 1 -a -b 3', '-a --req 1', '-a --req 1 --one 1', '-a --req 1 --one 1 2 --many', '-a --req 1 --opt --many 1 2 3 -l 1 -l 2', '-a --req 1 --opt x', '-a'])
+### c
+import argparse, sys
+def check(make, lines):
+    make().print_help()
+    print(make().format_usage())
+    for line in lines:
+        try:
+            print(line, "->", make().parse_args(line.split()))
+        except SystemExit as e:
+            print(line, "-> exit", e.code)
+def make():
+    p = argparse.ArgumentParser(prog='prog')
+    p.add_argument('--top',action='store_true'); s=p.add_subparsers(dest='cmd',help='sub help',title='commands',description='pick one',required=True)
+    x=s.add_parser('add',help='add things',aliases=['a']); x.add_argument('n',type=int); x.set_defaults(kind='adding')
+    y=s.add_parser('remove',help='remove things'); y.add_argument('--force',action='store_true')
+    return p
+check(make, ['', 'add 3', 'a 3', 'remove --force', '--top remove', 'zap', 'add', 'add -h', 'add x', 'add 3 4', 'remove --top'])
+### d
+import argparse, sys
+def check(make, lines):
+    make().print_help()
+    print(make().format_usage())
+    for line in lines:
+        try:
+            print(line, "->", make().parse_args(line.split()))
+        except SystemExit as e:
+            print(line, "-> exit", e.code)
+def make():
+    p = argparse.ArgumentParser(prog='prog')
+    s=p.add_subparsers(); s.add_parser('add'); s.add_parser('remove',help='r')
+    return p
+check(make, ['', 'add', 'zap'])
+### e
+import argparse, sys
+def check(make, lines):
+    make().print_help()
+    print(make().format_usage())
+    for line in lines:
+        try:
+            print(line, "->", make().parse_args(line.split()))
+        except SystemExit as e:
+            print(line, "-> exit", e.code)
+def make():
+    p = argparse.ArgumentParser(prog='prog')
+    p.add_argument('a',nargs='?',default='z'); p.add_argument('b',nargs='+'); p.add_argument('c',nargs=2)
+    return p
+check(make, ['1 2 3', '1 2 3 4 5', '1 2'])
+### f
+import argparse, sys
+def check(make, lines):
+    make().print_help()
+    print(make().format_usage())
+    for line in lines:
+        try:
+            print(line, "->", make().parse_args(line.split()))
+        except SystemExit as e:
+            print(line, "-> exit", e.code)
+def make():
+    p = argparse.ArgumentParser(prog='prog', formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    for i in range(12): p.add_argument('--option%d'%i,help='o')
+    p.add_argument('positional_one'); p.add_argument('positional_two',nargs='*')
+    return p
+check(make, ['--option1=a b', '--option a b'])
+### values used
+import argparse
+p = argparse.ArgumentParser(prog="p")
+p.add_argument("nums", nargs="+", type=int); p.add_argument("--sum", dest="accumulate", action="store_const", const=sum, default=max)
+p.add_argument("--times", type=int, default=1); p.add_argument("--rate", type=float, default=0.5); p.add_argument("--name", default="x")
+a = p.parse_args(["1", "2", "3", "--times", "2"])
+print(sum(a.nums), max(a.nums), a.times * 2, a.rate * 2, a.name + "!", [n * a.times for n in a.nums])
+for i in range(a.times): print(i)
+print(a.accumulate(a.nums))
+### argv
+# args: --n 5 file.txt
+import argparse
+p = argparse.ArgumentParser()
+p.add_argument("--n", type=int); p.add_argument("path")
+a = p.parse_args()
+print(a.n, a.path)

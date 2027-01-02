@@ -1,0 +1,14 @@
+{'x': 1, 'y': 2}
+1 True False None 5
+{'x': 1, 'y': 2, 'z': 9} ['x', 'y', 'z'] 3
+x 1
+y 2
+z 9
+Q(a=1, b=2) 3 True False
+{'n': 1, 's': 'a', 'l': [1, 2]}
+KeyError 'nope'
+example.org 8080
+{"x": 1, "y": 2} {"age": 3, "name": "A"}
+R1(a=1, b=[1.5]) R2(a=1, b=[1.5], c='x')
+7 8
+{"x": 7, "y": 8}

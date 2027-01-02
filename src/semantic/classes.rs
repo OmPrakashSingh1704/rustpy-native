@@ -106,6 +106,8 @@ pub(super) fn can_decline(name: &str) -> bool {
         || matches!(name, "__eq__" | "__ne__" | "__lt__" | "__le__" | "__gt__" | "__ge__")
 }
 
+/// The method that gets values for attributes of objects like those of `argparse.Namespace`.
+const SET_ATTRIBUTE: &str = "_set_attribute";
 /// The key of the constructor of `object`, for calls through `super()`.
 const OBJECT_INIT: &str = "object.__init__";
 
@@ -116,7 +118,12 @@ struct Mentions {
     assigned: Vec<String>,
     /// Attributes read through `self`.
     read: HashSet<String>,
+    /// Whether `__setattr__` decides what an assignment does.
+    asks: bool,
 }
+
+/// Before the name of a class variable that no class body assigns, in [`Extra`].
+pub(super) const LATE: &str = "=";
 
 type Methods<'a> = HashMap<String, Source<'a>>;
 
@@ -272,7 +279,7 @@ fn read_body<'a>(
         if let ast::StmtKind::FunctionDef(method) = &item.kind {
             let name = &method.name;
             let special = name.starts_with("__") && name.ends_with("__");
-            let known = OPERATORS.contains(&name.as_str()) || HOOKS.iter().any(|(n, _)| n == name) || name == "__post_init__";
+            let known = OPERATORS.contains(&name.as_str()) || HOOKS.iter().any(|(n, _)| n == name) || name == "__post_init__" || special::KNOWN.contains(&name.as_str());
             if special && !known {
                 return err(item.pos, format!("the special method '{name}' is not supported yet"));
             }
@@ -283,7 +290,7 @@ fn read_body<'a>(
                 Some(("classmethod", _)) => Kind::Class,
                 _ => Kind::Property,
             };
-            if special && kind != Kind::Plain {
+            if special && kind != Kind::Plain && !special::OF_CLASSES.contains(&name.as_str()) {
                 return err(item.pos, format!("the special method '{name}' cannot be a static method, class method or property"));
             }
             let setter = matches!(builtin, Some(("setter", _)));
@@ -322,7 +329,9 @@ fn read_body<'a>(
                 let def = forwarder(name, first, value, kind != Kind::Property && !is_hook, &callee, item.pos);
                 functions.insert(key.clone(), source(def, item.pos)?);
             }
-            if let (Some(receiver), true) = (receiver, kind != Kind::Class) {
+            // The copies of `__setattr__` are for all names, and only some are ever used.
+            let is_copy = name.starts_with(special::SET) || name.starts_with(special::DELETE);
+            if let (Some(receiver), true) = (receiver, kind != Kind::Class && !is_copy) {
                 raw.mentions.block(receiver, &method.body);
             }
             let property = builtin.and_then(|(_, property)| property);
@@ -440,6 +449,8 @@ pub(super) fn collect<'a>(
         };
         let (variables, methods, mentions) = Default::default();
         let mut new = Raw { def, pos, bases, order, variables, methods, mentions, no_hash: false };
+        let defines = |def: &ast::ClassDef| def.body.iter().any(|stmt| matches!(&stmt.kind, ast::StmtKind::FunctionDef(def) if def.name == "__setattr__"));
+        new.mentions.asks = defines(def) || new.order.iter().any(|class| raw.get(*class).is_some_and(|class| defines(class.def)));
         read_body(&mut new, id, functions, names)?;
         raw.push(new);
     }
@@ -466,7 +477,13 @@ pub(super) fn collect<'a>(
 
     for (class, name) in extra {
         if let Some(class) = raw.iter_mut().find(|raw| raw.def.name == *class) {
-            class.mentions.assign(name);
+            match name.strip_prefix(LATE) {
+                Some(name) => {
+                    names.insert(format!("{}.{name}", class.def.name));
+                    class.variables.insert(name.to_string());
+                }
+                None => class.mentions.assign(name),
+            }
         }
     }
 
@@ -592,14 +609,29 @@ pub(super) fn collect<'a>(
     let mut infos: Vec<FieldInfo> = Vec::new();
     for (i, (name, classes)) in fields.iter().enumerate() {
         let hidden = if i < builtin { exceptions::hidden_fields(&raw[classes[0]].def.name) } else { &[] };
-        let ty = hidden.iter().find(|(hidden, _)| hidden == name).map_or(Type::Unknown, |(_, ty)| *ty);
-        infos.push(FieldInfo { ty, checked: false });
+        let ty = match name.as_str() {
+            // The first class is the one for all exceptions.
+            "@cause" | "@context" => Type::Class(result[0].info),
+            "@group" => Type::Optional(Type::List(Type::Class(result[0].info).leak()).leak()),
+            ORDER => Type::Optional(&Type::Str),
+            _ => hidden.iter().find(|(hidden, _)| hidden == name).map_or(Type::Unknown, |(_, ty)| *ty),
+        };
+        infos.push(FieldInfo { ty, checked: false, order: None });
+    }
+    for (id, info) in infos.iter_mut().enumerate() {
+        // All classes that share the attribute must keep the order, at the same place.
+        let having = result.iter().filter(|class| class.info.0.fields.iter().any(|(name, field)| *field == id && !name.contains('@')));
+        let mut places = having.map(|class| class.info.field(ORDER).map(|field| field.slot));
+        let first = places.next().flatten();
+        info.order = first.filter(|_| places.all(|place| place == first));
     }
     for class in &result {
         let (assigned, _) = initialized(&result, functions, class.info, 0);
         for (name, id) in class.info.0.fields.iter().filter(|(name, _)| !name.is_empty()) {
             // Those with `@` are for variables of functions around the class.
-            infos[*id].checked |= *id >= builtin && !assigned.contains(name) && !name.contains('@');
+            // Something else can see the object before, or not assign what it is asked to.
+            let is_open = ["__new__", "__setattr__"].iter().any(|method| class.info.ancestors().any(|class| result[class.0.id].methods.contains_key(*method)));
+            infos[*id].checked |= *id >= builtin && (is_open || !assigned.contains(name)) && !name.contains('@');
         }
     }
     Ok((result, infos))
@@ -686,7 +718,8 @@ impl Mentions {
             match &stmt.kind {
                 ast::StmtKind::AssignAttribute { object, name, .. }
                 | ast::StmtKind::AugAssignAttribute { object, name, .. } => {
-                    if matches!(&object.kind, ast::ExprKind::Name(object) if object == receiver) {
+                    let is_raw = matches!(&stmt.kind, ast::StmtKind::AssignAttribute { annotation: Some(annotation), .. } if annotation.name == special::RAW);
+                    if matches!(&object.kind, ast::ExprKind::Name(object) if object == receiver) && (is_raw || !self.asks) {
                         self.assign(name);
                     }
                 }
@@ -712,6 +745,7 @@ impl Mentions {
 
     fn target(&mut self, receiver: &str, target: &ast::Expr) {
         match (own_attribute(receiver, target), &target.kind) {
+            (Some(_), _) if self.asks => {}
             (Some(name), _) => self.assign(name),
             (_, ast::ExprKind::Tuple(targets) | ast::ExprKind::Chain(targets)) => {
                 targets.iter().for_each(|target| self.target(receiver, target));
@@ -946,7 +980,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// A class defined in the body of this one, or of one it derives from.
-    fn member_class(&self, outer: Class, name: &str) -> Option<Class> {
+    pub(super) fn member_class(&self, outer: Class, name: &str) -> Option<Class> {
         let class = |outer: Class| {
             let full = format!("{}.{name}", outer.0.name);
             self.classes.iter().find(|class| class.lookup == full || self.is_unchanged(class, &full))
@@ -1053,7 +1087,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Resolves the target `Class.name`. `None` if `object` is not a class.
-    pub(super) fn class_variable(&self, cx: &Context, object: &ast::Expr, name: &str) -> Result<Option<String>> {
+    pub(super) fn class_variable(&mut self, cx: &Context, object: &ast::Expr, name: &str) -> Result<Option<String>> {
         let Some(class) = self.class_ref(cx, object) else { return Ok(None) };
         if self.is_enum(class) && !name.starts_with('_') {
             return err(object.pos, format!("AttributeError: cannot reassign member '{name}'"));
@@ -1061,10 +1095,44 @@ impl<'a> Analyzer<'a> {
         match self.find_variable(class, name) {
             Some(variable) if self.classes[class.0.id].variables.contains(name) => Ok(Some(variable)),
             _ => {
-                let class = &class.0.name;
-                err(object.pos, format!("'{class}' has no class variable '{name}'; assign it in the class body first"))
+                let data = &self.classes[class.0.id];
+                let class = class.0.name.clone();
+                if data.pos.in_library() || data.pos.line == 0 || self.find_member(data.info, name).is_some() || self.member_class(data.info, name).is_some() {
+                    return err(object.pos, format!("'{class}' has no class variable '{name}'; assign it in the class body first"));
+                }
+                // The analysis starts again with this variable.
+                self.extra.insert((class, format!("{LATE}{name}")));
+                err(object.pos, "more class variables were found")
             }
         }
+    }
+
+    /// Whether a class variable only exists once something assigns it, outside of the
+    /// body of its class.
+    pub(super) fn is_late(&self, variable: &str) -> bool {
+        variable.rsplit_once('.').is_some_and(|(class, name)| self.extra.contains(&(class.to_string(), format!("{LATE}{name}"))))
+    }
+
+    /// Reads the class variable that objects of a class see. Until something assigns the
+    /// one of a class, that is the one of a class it derives from.
+    fn load_variable(&mut self, cx: &mut Context, class: Class, name: &str, pos: Pos) -> Result<Expr> {
+        let variable = self.find_variable(class, name).expect("checked by the caller");
+        let mut value = self.load(cx, &variable, pos)?;
+        if !self.is_late(&variable) || !matches!(value.kind, ExprKind::Load { checked: true, .. }) {
+            return Ok(value);
+        }
+        let owner = class.ancestors().find(|class| self.classes[class.0.id].variables.contains(name)).expect("just found");
+        let next = class.ancestors().skip_while(|class| *class != owner).skip(1).find(|class| self.classes[class.0.id].variables.contains(name));
+        let mut otherwise = match next {
+            Some(next) => self.load_variable(cx, next, name, pos)?,
+            None => {
+                let text = format!("AttributeError: type object '{}' has no attribute '{name}'", last_part(&plain(&class.0.name)));
+                Expr { kind: ExprKind::Fail(text), ty: value.ty, pos }
+            }
+        };
+        let ty = self.same_type(cx, &mut value, &mut otherwise, pos)?;
+        let class = self.builtin_class("NameError").0.id;
+        Ok(Expr { kind: ExprKind::Catch { value: Box::new(value), class, otherwise: Box::new(otherwise) }, ty, pos })
     }
 
     // ---- Class bodies ----
@@ -1097,6 +1165,7 @@ impl<'a> Analyzer<'a> {
                     self.class_body(cx, inner, stmt.pos, out)?;
                     cx.scopes.push((last_part(&inner.name).to_string(), inner.name.clone()));
                 }
+                ast::StmtKind::If { condition: ast::Expr { kind: ast::ExprKind::Str(mark), .. }, .. } if mark == special::AFTER => {}
                 ast::StmtKind::Assign { name, .. } if name == "__hash__" || self.classes[id].methods.contains_key(name) => {}
                 ast::StmtKind::Assign { name, annotation, value } => {
                     let mut value = self.expr(cx, value)?;
@@ -1115,6 +1184,23 @@ impl<'a> Analyzer<'a> {
         }
         cx.scopes = scopes;
         cx.defined.extend([def.name.clone(), self.classes[id].lookup.clone()]);
+        for stmt in &def.body {
+            match &stmt.kind {
+                ast::StmtKind::If { condition: ast::Expr { kind: ast::ExprKind::Str(mark), .. }, body, .. } if mark == special::AFTER => {
+                    out.extend(self.block(cx, body)?);
+                }
+                _ => {}
+            }
+        }
+        let info = self.classes[id].info;
+        let hook = info.ancestors().skip(1).find_map(|class| self.classes[class.0.id].methods.get("__init_subclass__").cloned());
+        if let Some(member) = hook {
+            let given = self.given(cx, &[], &def.options)?;
+            let call = self.call_directly(cx, &member.key, Some(info), given, pos)?;
+            out.push(Stmt::Expr(call));
+        } else if let Some((_, option)) = def.options.first() {
+            return err(option.pos, format!("TypeError: {}.__init_subclass__() takes no keyword arguments", last_part(&plain(&def.name))));
+        }
         if !decorators.is_empty() {
             let mut value = self.class_value(cx, self.classes[id].info, pos)?;
             for decorator in decorators.into_iter().rev() {
@@ -1195,8 +1281,11 @@ impl<'a> Analyzer<'a> {
         if let Some(inner) = self.member_class(class, name) {
             return self.class_value(cx, inner, pos);
         }
-        if let Some(variable) = self.find_variable(class, name) {
-            return self.load(cx, &variable, pos);
+        if self.find_variable(class, name).is_some() {
+            return self.load_variable(cx, class, name, pos);
+        }
+        if let Some((_, member)) = self.find_member(class, &format!("{}{name}", special::CLASS_GET)) {
+            return self.call_directly(cx, &member.key, Some(class), Some(Given::plain(Vec::new())), pos);
         }
         match self.find_member(class, name) {
             Some((_, member)) if member.kind == Kind::Static => self.function_value(cx, &member.key, pos),
@@ -1217,6 +1306,8 @@ impl<'a> Analyzer<'a> {
                     None => Expr { kind: ExprKind::None, ty: Type::None, pos },
                 })
             }
+            // Code that follows can show that something assigns it.
+            None if !self.strict && self.assigned_attributes.contains(name) => Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos }),
             None => err(pos, format!("class '{}' has no variable '{name}'", class.0.name)),
         }
     }
@@ -1224,10 +1315,17 @@ impl<'a> Analyzer<'a> {
     /// The class of an object as a value.
     pub(super) fn class_of_object(&mut self, cx: &mut Context, mut object: Expr, pos: Pos) -> Result<Expr> {
         self.soften(&mut object);
+        if object.ty.is_mixed() && object.ty.members().iter().all(|ty| matches!(ty, Type::Class(_))) {
+            self.some_object(&mut object, "__class__");
+            let split = self.split(cx.instance, vec![object], pos, &|_, _| Some("TypeError: the type of None cannot be used here".into()), &mut |s, mut values| {
+                s.class_of_object(cx, values.remove(0), pos)
+            })?;
+            return self.unsplit(cx, split);
+        }
         let class = match object.ty {
             Type::Class(class) => class,
             Type::Unknown => return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos }),
-            ty => return err(pos, format!("the type of {ty} can only be used as in type(x).__name__ or isinstance()")),
+            _ => return self.builtin_type_of(cx, object, pos),
         };
         let mut found = self.family(class);
         found.retain(|class| self.classes[class.0.id].created);
@@ -1239,7 +1337,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// The class that belongs to the class of an object, given by number.
-    fn class_by_object(
+    pub(super) fn class_by_object(
         &mut self,
         cx: &mut Context,
         object: Expr,
@@ -1283,6 +1381,12 @@ impl<'a> Analyzer<'a> {
             Type::Unknown => return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos }),
             Type::Complex if name == "real" || name == "imag" => {
                 return Ok(Self::complex_part(object, (name == "imag") as i64));
+            }
+            Type::Int | Type::Big | Type::Bool | Type::Float if matches!(name, "real" | "imag" | "numerator" | "denominator") => {
+                return self.number_attribute(cx, object, name, pos);
+            }
+            Type::Iterator(_) if name.starts_with("gi_") || name == "__name__" || name == "__qualname__" => {
+                return self.generator_attribute(object, name, pos);
             }
             Type::None => return err(pos, format!("this is always None, which has no attribute '{name}'")),
             ty => return err(pos, format!("{ty} has no attribute '{name}'")),
@@ -1332,7 +1436,8 @@ impl<'a> Analyzer<'a> {
                 }
             }
             for (variable, classes) in variables {
-                let value = self.load(cx, &variable, pos)?;
+                let owner = self.classes[classes[0]].info;
+                let value = self.load_variable(cx, owner, name, pos)?;
                 let Some(merged) = ty.mix(value.ty) else {
                     return err(pos, format!("the attribute '{name}' is {ty}, but '{variable}' is {}", value.ty));
                 };
@@ -1396,14 +1501,51 @@ impl<'a> Analyzer<'a> {
             Type::Function(_) if self.classes_of(object.ty).is_none() => {
                 self.function_attribute(cx, object, name, Some(value), pos).map(Ok)
             }
+            Type::Class(class) if class.0.is_exception && name == "__traceback__" && class.field(name).is_none() => {
+                let function = format!("_with_traceback{MODULE_MARK}_builtins");
+                self.call_directly(cx, &function, None, Some(Given::plain(vec![object, value])), pos).map(Ok)
+            }
+            Type::Class(class) if self.keeps_attributes(class, name) => {
+                let name = Expr { kind: ExprKind::Str(name.into()), ty: Type::Str, pos };
+                self.invoke(cx, object, SET_ATTRIBUTE, Given::plain(vec![name, value]), 0, pos).map(Ok)
+            }
             _ => Ok(Err((object, value))),
         }
+    }
+
+    /// Whether `__setattr__` or `__delattr__` decides what happens to an attribute. `start`
+    /// says which of them.
+    pub(super) fn asks_method(&self, object: &Expr, start: &str) -> bool {
+        let name = if start == special::SET { "__setattr__" } else { "__delattr__" };
+        matches!(object.ty, Type::Class(class) if self.has_method(class, name))
+    }
+
+    /// Types `object.name = value` if the class has `__setattr__`. Gives the value back if
+    /// it does not, or if that is not to be asked.
+    pub(super) fn ask_setattr(&mut self, cx: &Context, object: &Expr, name: &str, value: Expr, is_raw: bool, pos: Pos) -> Result<std::result::Result<Expr, Expr>> {
+        if is_raw || !self.asks_method(object, special::SET) {
+            return Ok(Err(value));
+        }
+        self.ask_method(cx, object, special::SET, name, vec![value], pos).map(Ok)
+    }
+
+    /// Calls the version of `__setattr__` or `__delattr__` for one attribute.
+    pub(super) fn ask_method(&mut self, cx: &Context, object: &Expr, start: &str, name: &str, mut given: Vec<Expr>, pos: Pos) -> Result<Expr> {
+        let Type::Class(class) = object.ty else { unreachable!("checked by the caller") };
+        let first = given.len();
+        let (object, copy) = (mixed::again(object), format!("{start}{name}"));
+        let Some(object) = object else { return err(pos, "keep the object in a variable first, because its class has '__setattr__' or '__delattr__'") };
+        if self.has_method(class, &copy) {
+            return self.invoke(cx, object, &copy, Given::plain(given), first, pos);
+        }
+        given.insert(0, Expr { kind: ExprKind::Str(name.into()), ty: Type::Str, pos });
+        self.invoke(cx, object, if start == special::SET { "__setattr__" } else { "__delattr__" }, Given::plain(given), first + 1, pos)
     }
 
     /// Types `del object.name` for a property.
     pub(super) fn delete_property(&mut self, cx: &Context, object: Expr, name: &str, pos: Pos) -> Result<Expr> {
         if let Type::Function(_) = object.ty {
-            return err(pos, format!("cannot delete '{name}' of a function yet"));
+            return self.delete_attribute(cx, object, name, pos);
         }
         self.dispatch(cx, object, name, Role::Deleter, Given::plain(Vec::new()), 0, pos)
     }
@@ -1412,7 +1554,16 @@ impl<'a> Analyzer<'a> {
     /// works in the same way.
     pub(super) fn is_property_of(&self, object: &Expr, name: &str) -> bool {
         matches!(object.ty, Type::Function(_)) && self.classes_of(object.ty).is_none()
-            || matches!(object.ty, Type::Class(class) if self.is_property(class, name))
+            || matches!(object.ty, Type::Class(class) if self.is_property(class, name) || self.keeps_attributes(class, name)
+                || class.0.is_exception && name == "__traceback__" && class.field(name).is_none())
+    }
+
+    /// Whether assigning the attribute calls a method, because only the running program
+    /// knows the attributes, as in a namespace of `argparse`.
+    fn keeps_attributes(&self, class: Class, name: &str) -> bool {
+        class.field(name).is_none()
+            && !self.has_method(class, name)
+            && self.find_member(class, SET_ATTRIBUTE).is_some_and(|(owner, _)| self.classes[owner.0.id].pos.in_library())
     }
 
     /// Types the target `object.name`, which gets a value of type `ty`. No field
@@ -1756,6 +1907,17 @@ impl<'a> Analyzer<'a> {
             // In a class method.
             let at = classes[0].ancestors().position(|c| c == class).expect("checked") + 1;
             let owner = classes[0].ancestors().skip(at).find(|c| self.classes[c.0.id].methods.contains_key(name));
+            if name == "__new__" {
+                let member = owner.map(|owner| self.classes[owner.0.id].methods[name].clone());
+                return self.new_object(cx, member, args, keywords, pos);
+            }
+            if let ("__init_subclass__", None) = (name, owner) {
+                // That of `object` does nothing.
+                let given = self.given(cx, args, keywords)?;
+                let is_wrong = given.is_some_and(|given| !given.named.is_empty() || !given.positional.is_empty());
+                let text = format!("TypeError: {}.__init_subclass__() takes no keyword arguments", last_part(&plain(&classes[0].0.name)));
+                return Ok(Expr { kind: if is_wrong { ExprKind::Fail(text) } else { ExprKind::None }, ty: Type::None, pos });
+            }
             let Some(owner) = owner else {
                 return err(pos, format!("no base class of '{}' has a method '{name}'", class.0.name));
             };
@@ -1814,6 +1976,33 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Types `Class.__new__(cls, ...)`, where `member` is the method, or `None` for the one
+    /// of `object`.
+    fn new_object(&mut self, cx: &mut Context, member: Option<Member>, args: &[ast::Expr], keywords: &[(String, ast::Expr)], pos: Pos) -> Result<Expr> {
+        let class = args.first().and_then(|class| self.class_ref(cx, class));
+        let Some(class) = class else { return err(pos, "__new__() needs the class of the new object as its first argument, usually 'cls'") };
+        if let Some(member) = member {
+            let given = self.given(cx, &args[1..], keywords)?;
+            return self.call_directly(cx, &member.key, Some(class), given, pos);
+        }
+        if class.0.is_exception {
+            return err(pos, "__new__() is not supported for exceptions yet");
+        }
+        if class.0.is_named_tuple {
+            let keywords: Vec<(String, ast::Expr)> = keywords.to_vec();
+            return self.construct_directly(cx, class, &args[1..], &keywords, pos);
+        }
+        if args.len() > 1 || !keywords.is_empty() {
+            return err(pos, "TypeError: object.__new__() takes exactly one argument (the type to instantiate)");
+        }
+        let data = &mut self.classes[class.0.id];
+        self.changed |= !data.created;
+        data.created = true;
+        let captures = self.captured_attributes(cx, class, pos)?;
+        let kind = ExprKind::New { class: class.0.id, init: None, args: Vec::new(), positional: 0, captures, rest: None };
+        Ok(Expr { kind, ty: Type::Class(class), pos })
+    }
+
     /// Handles `super().name(...)` and `Class.name(...)`. `None` if `object` is
     /// something else.
     pub(super) fn class_call(
@@ -1828,6 +2017,14 @@ impl<'a> Analyzer<'a> {
         if self.is_super(object) {
             return self.super_call(cx, name, args, keywords, pos).map(Some);
         }
+        if name == "__new__" {
+            let is_object = matches!(&object.kind, ast::ExprKind::Name(name) if name == "object");
+            let class = if is_object { None } else { self.class_ref(cx, object) };
+            if is_object || class.is_some() {
+                let member = class.and_then(|class| self.find_member(class, name)).map(|(_, member)| member);
+                return self.new_object(cx, member, args, keywords, pos).map(Some);
+            }
+        }
         if let Some(class) = self.builtin_type(cx, object) {
             // str.upper(x) is x.upper().
             let Some((object, args)) = args.split_first() else {
@@ -1840,8 +2037,8 @@ impl<'a> Analyzer<'a> {
             return self.construct(cx, inner, args, keywords, pos).map(Some);
         }
         let member = self.find_member(class, name);
-        if let (None, Some(variable)) = (&member, self.find_variable(class, name)) {
-            let callee = self.load(cx, &variable, pos)?;
+        if let (None, Some(_)) = (&member, self.find_variable(class, name)) {
+            let callee = self.load_variable(cx, class, name, pos)?;
             return self.call_with(cx, callee, args, keywords, pos).map(Some);
         }
         let (owner, key) = match member {
@@ -1951,6 +2148,16 @@ impl<'a> Analyzer<'a> {
             let given = self.given(cx, args, &[])?;
             return self.call_directly(cx, &key, None, given, pos);
         }
+        if let Some((_, member)) = self.find_member(class, special::MAKE) {
+            let given = self.given(cx, args, keywords)?;
+            return self.call_directly(cx, &member.key, Some(class), given, pos);
+        }
+        self.construct_directly(cx, class, args, keywords, pos)
+    }
+
+    /// Types `Class(...)` without asking `__new__`.
+    fn construct_directly(&mut self, cx: &mut Context, class: Class, args: &[ast::Expr], keywords: &[(String, ast::Expr)], pos: Pos) -> Result<Expr> {
+        let name = &class.0.name;
         let in_library = self.classes[class.0.id].pos.in_library();
         let converted = if in_library { self.library_arguments(name, args) } else { None };
         let given = self.given(cx, converted.as_deref().unwrap_or(args), keywords)?;
@@ -1999,7 +2206,7 @@ impl<'a> Analyzer<'a> {
 
     /// Whether `isinstance(x, name)` is true for a class because of what the loader
     /// added to it.
-    fn is_made(&self, class: Class, name: &str) -> bool {
+    pub(super) fn is_made(&self, class: Class, name: &str) -> bool {
         match name {
             made_classes::ANY_DATA => self.find_member(class, made_classes::AS_DICT).is_some(),
             "int" => self.is_enum(class) && self.find_member(class, "__index__").is_some(),
@@ -2248,10 +2455,11 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Library classes are only compared with their like, `bytearray` also with
-    /// bytes, and `Fraction` with numbers.
+    /// bytes, `Fraction` and `Decimal` with numbers, and `struct_time` with tuples.
     fn orders(&self, ty: Type, name: &str) -> bool {
         let Type::Class(class) = ty else { return false };
-        let is_open = class.0.name == BYTEARRAY || class.0.name == format!("Fraction{MODULE_MARK}fractions");
+        const OPEN: [&str; 4] = [BYTEARRAY, "Fraction¦fractions", "Decimal¦decimal", "struct_time¦time"];
+        let is_open = OPEN.contains(&&*class.0.name);
         self.has_method(class, name) && (!self.is_library_class(class) || is_open)
     }
 
@@ -2595,6 +2803,62 @@ impl<'a> Analyzer<'a> {
         Ok(boolean(ExprKind::Let { var: object_var, value: Box::new(object), body: Box::new(body) }))
     }
 
+    /// Types `issubclass(class, base)` where these are values, by comparing them with all
+    /// classes that they can be.
+    pub(super) fn is_subclass_value(&mut self, cx: &mut Context, class: &ast::Expr, base: &ast::Expr, pos: Pos) -> Result<Expr> {
+        let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
+        let mut operands = Vec::new();
+        let bases = if let ast::ExprKind::Tuple(items) = &base.kind { &items[..] } else { std::slice::from_ref(base) };
+        let mut names = Vec::new();
+        for (i, part) in std::iter::once(class).chain(bases).enumerate() {
+            let mut value = self.expr(cx, part)?;
+            self.soften(&mut value);
+            if value.ty == Type::Unknown {
+                return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
+            }
+            let name = format!("class{i}@{}:{}", pos.line, pos.col);
+            let ty = value.ty;
+            let var = self.assign_value(cx, &name, &mut value, pos)?;
+            operands.push((var, value));
+            let Type::Function(functions) = ty else {
+                return err(part.pos, format!("TypeError: issubclass() arg {} must be a class", if i == 0 { 1 } else { 2 }));
+            };
+            let mut choices = Vec::new();
+            for info in functions.0 {
+                let Some((class, _)) = self.class_by_id(cx, info.id, part.pos)? else {
+                    return err(part.pos, format!("'{}' is not a class", info.name));
+                };
+                // Comparing is only needed if there are several.
+                choices.push((class, (functions.0.len() > 1).then(|| (name.clone(), info.id))));
+            }
+            names.push(choices);
+        }
+        let find = |s: &Self, name: &str| s.classes.iter().find(|class| class.lookup == name).map(|class| class.info);
+        let mut result = boolean(ExprKind::Bool(false));
+        let mut wanted = names.into_iter();
+        let classes = wanted.next().expect("the class itself is first");
+        for (base, is_base) in wanted.flatten() {
+            for (class, is_class) in &classes {
+                let fits = match (find(self, class), find(self, &base)) {
+                    (Some(class), Some(base)) => class.is_a(base),
+                    (None, None) => *class == base || class == "bool" && base == "int",
+                    _ => false,
+                };
+                if fits {
+                    let mut both = boolean(ExprKind::Bool(true));
+                    for (name, id) in [is_class, &is_base].into_iter().flatten() {
+                        let first = Box::new(self.load(cx, name, pos)?);
+                        let (_, value) = self.class_by_id(cx, *id, pos)?.expect("checked before");
+                        let test = boolean(ExprKind::Compare { first, rest: vec![(ast::CompareOp::Eq, value)] });
+                        both = boolean(ExprKind::And(Box::new(test), Box::new(both)));
+                    }
+                    result = boolean(ExprKind::Or(Box::new(both), Box::new(result)));
+                }
+            }
+        }
+        Ok(Self::with_operands(operands, result))
+    }
+
     /// Types `isinstance` with the name of a class, or a tuple of them.
     fn is_instance_of(&mut self, cx: &mut Context, object: Expr, wanted: &ast::Expr, pos: Pos) -> Result<Expr> {
         let object = Box::new(object);
@@ -2617,6 +2881,10 @@ impl<'a> Analyzer<'a> {
                 continue;
             }
             let ast::ExprKind::Name(name) = &item.kind else { return err(item.pos, "expected the name of a class") };
+            if item.pos.in_library() && matches!(name.as_str(), "bytearray" | "memoryview") {
+                // Nothing in the program makes one.
+                continue;
+            }
             if name == "object" {
                 // Everything is one, also None.
                 let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
@@ -2767,6 +3035,14 @@ impl<'a> Analyzer<'a> {
             // The loader gives the methods that it adds the position of the class.
             let own = |(key, source): &(&String, &Source)| {
                 source.class == Some(class.info.0.id) && !key.contains('@') && source.pos != class.pos && !source.def.name.starts_with("_dataclass_")
+                    && !special::is_added(&source.def.name) && !class.variables.contains(&format!("{}{}", special::DESCRIPTOR, source.def.name))
+            };
+            // Calls of some methods use a copy.
+            let used = |key: &str| {
+                used(key) || special::copies_of(last_part(key)).iter().any(|copy| {
+                    let start = format!("{name}.{copy}");
+                    self.instances.iter().any(|instance| instance.name.starts_with(&start))
+                })
             };
             let mut methods: Vec<(&String, &Source)> = self.functions.iter().filter(own).collect();
             methods.sort_by_key(|(_, source)| (source.pos.line, source.pos.col));

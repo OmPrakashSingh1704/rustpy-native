@@ -22,14 +22,22 @@ enum Special {
 // Attributes of exceptions, see `hidden_fields` in the type analysis.
 const ARGS: usize = 0;
 const LINE: usize = 1;
-/// These two only have the kind of an object if the program uses them.
+const CAUSE: usize = 2;
 const CONTEXT: usize = 3;
+/// Bytes with the functions that the exception went through, see [`py_trace`].
+const TRACE: usize = 4;
+/// The list that `add_note` makes.
+const NOTES: usize = 5;
+/// Whether the context is not shown, because of `raise ... from ...`.
+const SUPPRESS: usize = 6;
+/// The list of the exceptions in a group, or null for other exceptions.
+const GROUP: usize = 7;
 // Only an OSError has these.
-const ERRNO: usize = 4;
-const STRERROR: usize = 5;
-const FILENAME: usize = 6;
-const FILENAME2: usize = 7;
-const WINERROR: usize = 8;
+const ERRNO: usize = 8;
+const STRERROR: usize = 9;
+const FILENAME: usize = 10;
+const FILENAME2: usize = 11;
+const WINERROR: usize = 12;
 /// The attributes of what `__exit__` gets as the type of an exception.
 const TYPE_NAME: usize = 0;
 const TYPE_TEXT: usize = 1;
@@ -466,10 +474,10 @@ pub unsafe extern "C" fn py_exception_init(exception: *mut PyObject, args: *mut 
 /// Sets `__cause__`. Takes ownership of the cause, which can be null.
 #[no_mangle]
 pub unsafe extern "C" fn py_exception_cause(exception: *mut PyObject, cause: *mut PyObject) {
-    const CAUSE: usize = 2;
     if exception.is_null() {
         return py_object_release(cause);
     }
+    *attributes(exception).add(SUPPRESS) = 1;
     let old = std::mem::replace(&mut *attributes(exception).add(CAUSE), cause as u64);
     py_object_release(old as *mut PyObject);
 }
@@ -538,7 +546,7 @@ unsafe fn suspend_blocks(this: *mut PyGenerator, depth: usize) {
 /// Notes which exception was being handled when another one was raised.
 unsafe fn set_context(exception: *mut PyObject) {
     let Some(context) = (*HANDLED.0.get()).last().copied() else { return };
-    if context == exception || class_data((*exception).class).fields[CONTEXT] != KIND_OBJECT {
+    if context == exception {
         return;
     }
     // As in Python, this must not make a circle.
@@ -573,13 +581,48 @@ pub unsafe extern "C" fn py_raise(exception: *mut PyObject, line: i64) {
         system::exit(code);
     }
     set_context(exception);
+    (*PASSED.0.get()).clear();
     py_raised = exception;
+}
+
+/// The functions that the pending exception went through since it was raised, the
+/// innermost first: the name, which is a literal, and the line.
+static PASSED: Single<Vec<(*const PyStr, i64)>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+/// The files that functions can be in: the number, the path, and a hash of the text.
+static SOURCES: Single<Vec<(i64, &'static str, i64)>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+
+/// Notes that the pending exception comes from a line of a function.
+#[no_mangle]
+pub unsafe extern "C" fn py_trace(name: *const PyStr, line: i64) {
+    (*PASSED.0.get()).push((name, line));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_trace_file(number: i64, path: *const PyStr, hash: i64) {
+    (*SOURCES.0.get()).push((number, text(path), hash));
 }
 
 /// Passes on the pending exception, so that there is none any more.
 #[no_mangle]
 pub unsafe extern "C" fn py_take_raised() -> *mut PyObject {
-    std::mem::replace(&mut *std::ptr::addr_of_mut!(py_raised), std::ptr::null_mut())
+    let raised = std::mem::replace(&mut *std::ptr::addr_of_mut!(py_raised), std::ptr::null_mut());
+    let passed = &mut *PASSED.0.get();
+    if !raised.is_null() && !passed.is_empty() {
+        let trace = &mut *attributes(raised).add(TRACE);
+        let old = *trace as *const PyStr;
+        // The outermost function is the first one.
+        let mut data = Vec::with_capacity(passed.len() * 16);
+        for (name, line) in passed.drain(..).rev() {
+            data.extend((name as u64).to_le_bytes());
+            data.extend(line.to_le_bytes());
+        }
+        if !old.is_null() {
+            data.extend(raw(old));
+        }
+        *trace = new_bytes(&data) as u64;
+        py_release(old as *mut PyStr);
+    }
+    raised
 }
 
 #[no_mangle]
@@ -669,12 +712,297 @@ unsafe fn report(exception: *mut PyObject) -> i32 {
     flush();
     if is_subclass((*exception).class, find_class("SystemExit")) {
         return exit_code(exception).unwrap_or_else(|| {
-            system::print_error(format!("{message}\n").as_bytes());
+            print_error(format!("{message}\n").as_bytes());
             1
         });
     }
+    let traced = *attributes(exception).add(TRACE) != 0;
+    if traced {
+        let mut parts = Vec::new();
+        Shown::default().describe(exception, true, i64::MAX, &mut parts);
+        print_error(parts.concat().as_bytes());
+        return 1;
+    }
     let separator = if message.is_empty() { "" } else { ": " };
     let line = *attributes(exception).add(LINE) as i64;
-    system::print_error(format!("{}\n", located(line, &format!("{}{separator}{message}", qualified_name(exception)))).as_bytes());
+    print_error(format!("{}\n", located(line, &format!("{}{separator}{message}", qualified_name(exception)))).as_bytes());
     1
+}
+
+/// A function in a traceback.
+struct Passed {
+    name: &'static str,
+    path: &'static str,
+    line: i64,
+    /// The line itself, if the file is still there.
+    source: String,
+}
+
+/// What a trace says.
+unsafe fn read_trace(trace: *const PyStr) -> Vec<Passed> {
+    let mut files: Vec<(i64, Vec<String>)> = Vec::new();
+    let number = |part: &[u8]| u64::from_le_bytes(part.try_into().expect("8 bytes"));
+    let read = |part: &[u8]| {
+        let (name, line) = (number(&part[..8]) as *const PyStr, number(&part[8..]) as i64);
+        let (file, line) = (line >> LINE_BITS, line & ((1 << LINE_BITS) - 1));
+        let (_, path, hash) = (*SOURCES.0.get()).iter().find(|(known, ..)| *known == file).copied().unwrap_or((file, "", 0));
+        if !files.iter().any(|(known, _)| *known == file) {
+            // Another file can have the same name by now.
+            let text = if path.is_empty() { None } else { std::fs::read_to_string(path).ok() };
+            let text = text.filter(|text| text_hash(text) == hash).unwrap_or_default();
+            files.push((file, text.lines().map(str::to_string).collect()));
+        }
+        let (_, lines) = files.iter().find(|(known, _)| *known == file).expect("added above");
+        let source = lines.get(line as usize - 1).map(|line| line.trim().to_string()).unwrap_or_default();
+        Passed { name: text(name), path: if path.is_empty() { "<string>" } else { path }, line, source }
+    };
+    if trace.is_null() { Vec::new() } else { raw(trace).chunks(16).map(read).collect() }
+}
+
+/// Must match the function of the compiler.
+fn text_hash(text: &str) -> i64 {
+    text.bytes().fold(0xCBF2_9CE4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01B3)) as i64
+}
+
+/// Writes functions as tracebacks show them. At most `limit` of them: the first ones,
+/// or the last ones if it is negative.
+fn show_trace(all: &[Passed], limit: i64, out: &mut Vec<String>) {
+    let count = (limit.unsigned_abs() as usize).min(all.len());
+    let shown = if limit < 0 { &all[all.len() - count..] } else { &all[..count] };
+    let same = |a: &Passed, b: &Passed| (a.name, a.path, a.line) == (b.name, b.path, b.line);
+    let mut at = 0;
+    while at < shown.len() {
+        let one = &shown[at];
+        let times = shown[at..].iter().take_while(|other| same(one, other)).count();
+        let mut text = format!("  File \"{}\", line {}, in {}\n", one.path, one.line, one.name);
+        if !one.source.is_empty() {
+            text.push_str(&format!("    {}\n", one.source));
+        }
+        (0..times.min(3)).for_each(|_| out.push(text.clone()));
+        if times > 3 {
+            let ending = if times == 4 { "" } else { "s" };
+            out.push(format!("  [Previous line repeated {} more time{ending}]\n", times - 3));
+        }
+        at += times;
+    }
+}
+
+/// The last lines of a traceback: the class, the message and the notes.
+unsafe fn show_error(exception: *mut PyObject, out: &mut Vec<String>) {
+    let message = catch(|| {
+        let shown = object_to_str(exception);
+        let message = text(shown).to_string();
+        py_release(shown as *mut PyStr);
+        message
+    });
+    let message = message.unwrap_or_else(|_| {
+        py_object_release(py_take_raised());
+        "<exception str() failed>".to_string()
+    });
+    let separator = if message.is_empty() { "" } else { ": " };
+    out.push(format!("{}{separator}{message}\n", qualified_name(exception)));
+    let notes = *attributes(exception).add(NOTES) as *const PyList;
+    if !notes.is_null() {
+        for note in items(notes) {
+            out.extend(text(*note as *const PyStr).split('\n').map(|line| format!("{line}\n")));
+        }
+    }
+}
+
+/// How many groups of exceptions are shown in each other, and how many exceptions of each.
+const GROUP_DEPTH: usize = 10;
+const GROUP_WIDTH: usize = 15;
+
+/// What a traceback has shown so far.
+#[derive(Default)]
+struct Shown {
+    seen: Vec<*mut PyObject>,
+    /// In how many groups this is.
+    depth: usize,
+    /// Whether the last group still needs a line at its end.
+    open: bool,
+}
+
+impl Shown {
+    /// Adds text with the margin of the group that it is in.
+    fn add(&self, parts: Vec<String>, first: char, out: &mut Vec<String>) {
+        if self.depth == 0 {
+            return out.extend(parts);
+        }
+        let space = "  ".repeat(self.depth);
+        for (i, part) in parts.into_iter().enumerate() {
+            let lines = part.split_inclusive('\n').enumerate();
+            out.push(lines.map(|(j, line)| format!("{space}{} {line}", if i + j == 0 { first } else { '|' })).collect());
+        }
+    }
+
+    /// What a traceback for an exception shows, also for those that led to it.
+    unsafe fn describe(&mut self, exception: *mut PyObject, chain: bool, limit: i64, out: &mut Vec<String>) {
+        let field = |place: usize| *attributes(exception).add(place);
+        self.seen.push(exception);
+        if chain {
+            let (cause, context) = (field(CAUSE) as *mut PyObject, field(CONTEXT) as *mut PyObject);
+            let (led, text) = if !cause.is_null() {
+                (cause, "\nThe above exception was the direct cause of the following exception:\n\n")
+            } else if field(SUPPRESS) == 0 {
+                (context, "\nDuring handling of the above exception, another exception occurred:\n\n")
+            } else {
+                (std::ptr::null_mut(), "")
+            };
+            if !led.is_null() && !self.seen.contains(&led) {
+                self.describe(led, chain, limit, out);
+                self.add(vec![text.into()], '|', out);
+            }
+        }
+        let group = field(GROUP) as *const PyList;
+        if !group.is_null() && self.depth > GROUP_DEPTH {
+            return self.add(vec![format!("... (max_group_depth is {GROUP_DEPTH})\n")], '|', out);
+        }
+        let outermost = !group.is_null() && self.depth == 0;
+        self.depth += outermost as usize;
+        if field(TRACE) != 0 {
+            let title = if group.is_null() { "Traceback" } else { "Exception Group Traceback" };
+            let mut parts = vec![format!("{title} (most recent call last):\n")];
+            show_trace(&read_trace(field(TRACE) as *const PyStr), limit, &mut parts);
+            self.add(parts, if outermost { '+' } else { '|' }, out);
+        }
+        let mut parts = Vec::new();
+        show_error(exception, &mut parts);
+        self.add(parts, '|', out);
+        if !group.is_null() {
+            self.describe_group(items(group), chain, limit, out);
+        }
+        self.depth -= outermost as usize;
+    }
+
+    unsafe fn describe_group(&mut self, group: &[u64], chain: bool, limit: i64, out: &mut Vec<String>) {
+        self.open = false;
+        let shown = if group.len() <= GROUP_WIDTH { group.len() } else { GROUP_WIDTH + 1 };
+        for i in 0..shown {
+            self.open |= i == shown - 1;
+            let rest = i >= GROUP_WIDTH;
+            let title = if rest { "...".into() } else { (i + 1).to_string() };
+            let start = if i == 0 { "+-" } else { "  " };
+            out.push(format!("{}{start}+---------------- {title} ----------------\n", "  ".repeat(self.depth)));
+            self.depth += 1;
+            if rest {
+                let count = group.len() - GROUP_WIDTH;
+                self.add(vec![format!("and {count} more exception{}\n", if count > 1 { "s" } else { "" })], '|', out);
+            } else {
+                self.describe(group[i] as *mut PyObject, chain, limit, out);
+            }
+            if i == shown - 1 && self.open {
+                out.push(format!("{}+------------------------------------\n", "  ".repeat(self.depth)));
+                self.open = false;
+            }
+            self.depth -= 1;
+        }
+    }
+}
+
+// ---- For library modules ----
+
+/// The exception that is being handled, or null.
+#[no_mangle]
+pub unsafe extern "C" fn py_error_current(_line: i64) -> *mut PyObject {
+    let Some(exception) = (*HANDLED.0.get()).last().copied() else { return std::ptr::null_mut() };
+    py_object_retain(exception);
+    exception
+}
+
+/// The parts of a traceback with its exception.
+#[no_mangle]
+pub unsafe extern "C" fn py_error_lines(exception: *mut PyObject, chain: u8, limit: i64, _line: i64) -> *mut PyList {
+    let mut out = Vec::new();
+    Shown::default().describe(exception, chain != 0, limit, &mut out);
+    str_list(out.iter().map(String::as_str))
+}
+
+/// Only the class, the message and the notes.
+#[no_mangle]
+pub unsafe extern "C" fn py_error_text(exception: *mut PyObject, _line: i64) -> *mut PyList {
+    let mut out = Vec::new();
+    show_error(exception, &mut out);
+    str_list(out.iter().map(String::as_str))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_error_trace(exception: *mut PyObject, _line: i64) -> *const PyStr {
+    new_bytes(match *attributes(exception).add(TRACE) as *const PyStr {
+        trace if trace.is_null() => &[],
+        trace => raw(trace),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_error_set_trace(exception: *mut PyObject, trace: *const PyStr, _line: i64) {
+    let new = if raw(trace).is_empty() { std::ptr::null() } else { new_bytes(raw(trace)) };
+    py_release(std::mem::replace(&mut *attributes(exception).add(TRACE), new as u64) as *mut PyStr);
+}
+
+/// The name, the path, the line and its text for every function in a trace.
+#[no_mangle]
+pub unsafe extern "C" fn py_trace_parts(trace: *const PyStr, _line: i64) -> *mut PyList {
+    let parts = read_trace(trace).into_iter().flat_map(|one| [one.name.to_string(), one.path.to_string(), one.line.to_string(), one.source]);
+    let parts: Vec<String> = parts.collect();
+    str_list(parts.iter().map(String::as_str))
+}
+
+/// The line of the program that called the library, without its file.
+#[no_mangle]
+pub unsafe extern "C" fn py_call_line(_line: i64) -> i64 {
+    *LIBRARY_CALL.0.get() & ((1 << LINE_BITS) - 1)
+}
+
+/// The path of the file with that line.
+#[no_mangle]
+pub unsafe extern "C" fn py_call_path(_line: i64) -> *const PyStr {
+    let file = *LIBRARY_CALL.0.get() >> LINE_BITS;
+    new_str((*SOURCES.0.get()).iter().find(|(known, ..)| *known == file).map_or("", |(_, path, _)| path))
+}
+
+/// The name of its module.
+#[no_mangle]
+pub unsafe extern "C" fn py_call_module(_line: i64) -> *const PyStr {
+    if *LIBRARY_CALL.0.get() >> LINE_BITS == 0 {
+        return new_str("__main__");
+    }
+    let path = py_call_path(0);
+    let name = text(path).rsplit(['/', '\\']).next().unwrap_or_default().trim_end_matches(".py").to_string();
+    py_release(path as *mut PyStr);
+    new_str(&name)
+}
+
+/// A line of a file without the space around it, or nothing. For files of the program,
+/// it has to be the same file as before.
+#[no_mangle]
+pub unsafe extern "C" fn py_source_line(path: *const PyStr, number: i64, _line: i64) -> *const PyStr {
+    let hash = (*SOURCES.0.get()).iter().find(|(_, known, _)| *known == text(path)).map(|(.., hash)| *hash);
+    let found = if number > 0 { std::fs::read_to_string(text(path)).ok() } else { None };
+    let found = found.filter(|all| hash.is_none_or(|hash| text_hash(all) == hash));
+    new_str(found.as_deref().and_then(|all| all.lines().nth(number as usize - 1)).unwrap_or_default().trim())
+}
+
+/// The functions of the program: a line for each with its first and last line, and its
+/// name.
+static PLACES: Single<&'static str> = Single(std::cell::UnsafeCell::new(""));
+
+#[no_mangle]
+pub unsafe extern "C" fn py_places(places: *const PyStr) {
+    *PLACES.0.get() = text(places);
+}
+
+/// The name of the function with the line that called the library.
+#[no_mangle]
+pub unsafe extern "C" fn py_call_function(_line: i64) -> *const PyStr {
+    let line = *LIBRARY_CALL.0.get();
+    let parts = (*PLACES.0.get()).lines().filter_map(|place| {
+        let mut parts = place.splitn(3, ' ');
+        let mut number = || parts.next()?.parse::<i64>().ok();
+        let (first, last) = (number()?, number()?);
+        Some((first, last, parts.next()?))
+    });
+    // The innermost one starts last.
+    let found = parts.filter(|(first, last, _)| (*first..=*last).contains(&line)).max_by_key(|(first, ..)| *first);
+    new_str(found.map_or("<module>", |(.., name)| name))
 }

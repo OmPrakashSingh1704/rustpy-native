@@ -87,6 +87,17 @@ impl<'a> Analyzer<'a> {
                 let assigned = boolean(ExprKind::IsInstance { object, classes: Vec::new(), otherwise: false });
                 Ok(boolean(ExprKind::Or(Box::new(assigned), Box::new(boolean(ExprKind::Bool(true))))))
             }
+            "exists" => {
+                let ast::ExprKind::Str(name) = &args[1].kind else { unreachable!("only made with a name") };
+                let object = self.expr(cx, &args[0])?;
+                self.attribute_exists(cx, object, name, pos)
+            }
+            "unsure" => {
+                let ast::ExprKind::Str(name) = &args[1].kind else { unreachable!("only made with a name") };
+                let object = self.expr(cx, &args[0])?;
+                let unsure = self.attribute_unsure(&object, name);
+                Ok(boolean(ExprKind::Bool(unsure)))
+            }
             "never" => Ok(boolean(ExprKind::Bool(false))),
             "class" => self.is_instance(cx, args, pos),
             "equals" => {
@@ -239,7 +250,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Whether an object has an attribute, as far as that depends on its class.
-    fn class_has_attribute(&mut self, object: Expr, name: &str, pos: Pos) -> Result<Expr> {
+    pub(super) fn class_has_attribute(&mut self, object: Expr, name: &str, pos: Pos) -> Result<Expr> {
         let boolean = |kind| Expr { kind, ty: Type::Bool, pos };
         let has = |s: &Self, class: Class| s.has_own(class, name);
         let any = |s: &Self, class: Class| s.family(class).into_iter().any(|class| has(s, class));

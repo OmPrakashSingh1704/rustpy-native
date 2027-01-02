@@ -1,0 +1,579 @@
+### one
+1
+class up
+down 1
+second
+cleaned
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+class down
+class up
+down 1
+second
+cleaned
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+class down
+--- errors
+s.EFF.ssFux.EFF.ssFux
+======================================================================
+ERROR: test_error (__main__.T.test_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 16, in test_error
+    def test_error(self): raise KeyError("k")
+KeyError: 'k'
+
+======================================================================
+ERROR: test_error (__main__.U.test_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 16, in test_error
+    def test_error(self): raise KeyError("k")
+KeyError: 'k'
+
+======================================================================
+FAIL: test_fail (__main__.T.test_fail)
+Doc line
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 14, in test_fail
+    self.assertEqual(self.x, 2)
+AssertionError: 1 != 2
+
+======================================================================
+FAIL: test_msg (__main__.T.test_msg)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 15, in test_msg
+    def test_msg(self): self.assertEqual(1, 2, "my message")
+AssertionError: 1 != 2 : my message
+
+======================================================================
+FAIL: test_sub (__main__.T.test_sub) (i=1, name='n')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 26, in test_sub
+    self.assertNotEqual(i, 1)
+AssertionError: 1 == 1
+
+======================================================================
+FAIL: test_fail (__main__.U.test_fail)
+Doc line
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 14, in test_fail
+    self.assertEqual(self.x, 2)
+AssertionError: 1 != 2
+
+======================================================================
+FAIL: test_msg (__main__.U.test_msg)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 15, in test_msg
+    def test_msg(self): self.assertEqual(1, 2, "my message")
+AssertionError: 1 != 2 : my message
+
+======================================================================
+FAIL: test_sub (__main__.U.test_sub) (i=1, name='n')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 26, in test_sub
+    self.assertNotEqual(i, 1)
+AssertionError: 1 == 1
+
+======================================================================
+UNEXPECTED SUCCESS: test_unexpected (__main__.T.test_unexpected)
+UNEXPECTED SUCCESS: test_unexpected (__main__.U.test_unexpected)
+----------------------------------------------------------------------
+Ran 21 tests
+
+FAILED (failures=6, errors=2, skipped=5, expected failures=2, unexpected successes=2)
+### two
+0
+1 != 2
+--
+'a' != 'b'
+- a
++ b
+
+--
+'a\nb\nc\n' != 'a\nx\nc\n'
+  a
+- b
++ x
+  c
+
+--
+'hello world' != 'hallo world'
+- hello world
+?  ^
++ hallo world
+?  ^
+
+--
+Lists differ: [1, 2, 3] != [1, 5, 3]
+
+First differing element 1:
+2
+5
+
+- [1, 2, 3]
+?     ^
+
++ [1, 5, 3]
+?     ^
+
+--
+Lists differ: [1, 2] != [1, 2, 3]
+
+Second list contains 1 additional elements.
+First extra element 2:
+3
+
+- [1, 2]
++ [1, 2, 3]
+?      +++
+
+--
+Lists differ: [1, 2, 3] != [1]
+
+First list contains 2 additional elements.
+First extra element 1:
+2
+
+- [1, 2, 3]
++ [1]
+--
+Tuples differ: (1, 2) != (1, 3)
+
+First differing element 1:
+2
+3
+
+- (1, 2)
+?     ^
+
++ (1, 3)
+?     ^
+
+--
+{'a': 1, 'b': 2} != {'a': 1, 'b': 3}
+- {'a': 1, 'b': 2}
+?               ^
+
++ {'a': 1, 'b': 3}
+?               ^
+
+--
+Items in the first set but not the second:
+1
+Items in the second set but not the first:
+3
+--
+Items in the first set but not the second:
+1
+Items in the second set but not the first:
+2
+--
+[1] != (1,)
+--
+1.5 != 2
+--
+None != 1
+--
+Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+--
+1 == 1
+--
+0 is not true
+--
+'x' is not false
+--
+[] is not true : why
+--
+True is not False
+--
+ok
+[] is not [1]
+--
+unexpectedly identical: None
+--
+1 is not None
+--
+unexpectedly None
+--
+1 not found in [2]
+--
+1 unexpectedly found in [1]
+--
+1 is not an instance of <class 'str'>
+--
+1 is an instance of <class 'int'>
+--
+1 is not an instance of (<class 'str'>, <class 'float'>)
+--
+1.0 != 1.1 within 7 places (0.10000000000000009 difference)
+--
+ok
+1.0 != 1.5 within 1 places (0.5 difference)
+--
+1 != 2 within 0.5 delta (1 difference)
+--
+1.0 == 1.0 within 7 places
+--
+1 == 1.2 within 0.5 delta (0.19999999999999996 difference)
+--
+1 not greater than 2
+--
+1 not greater than or equal to 2
+--
+2 not less than 1
+--
+2 not less than or equal to 1
+--
+Regex didn't match: 'x+' not found in 'abc'
+--
+Regex matched: 'b' matches 'b' in 'abc'
+--
+Element counts were not equal:
+First has 1, Second has 2:  1
+First has 2, Second has 1:  2
+--
+ok
+Lists differ: [1] != [2]
+
+First differing element 0:
+1
+2
+
+- [1]
++ [2]
+--
+{} != {1: 2}
+- {}
++ {1: 2}
+--
+Sequences differ: [1] != (2,)
+
+First differing element 0:
+1
+2
+
+- [1]
++ (2,)
+--
+'a' != 'b'
+- a
++ b
+
+--
+Tuples differ: (1,) != (2,)
+
+First differing element 0:
+1
+2
+
+- (1,)
+?  ^
+
++ (2,)
+?  ^
+
+--
+Items in the first set but not the second:
+1
+Items in the second set but not the first:
+2
+--
+x
+--
+None
+--
+ValueError not raised
+--
+v ValueError
+ok
+KeyError 'other'
+"a+b" does not match "xyz"
+--
+(<class 'ValueError'>, <class 'KeyError'>) not raised
+--
+ok
+ValueError not raised by int
+--
+ValueError not raised : mm
+--
+Lists differ: [0, 1[166 chars]45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59] != [0, 1[166 chars]45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+
+Second list contains 1 additional elements.
+First extra element 60:
+60
+
+  [0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   11,
+   12,
+   13,
+   14,
+   15,
+   16,
+   17,
+   18,
+   19,
+   20,
+   21,
+   22,
+   23,
+   24,
+   25,
+   26,
+   27,
+   28,
+   29,
+   30,
+   31,
+   32,
+   33,
+   34,
+   35,
+   36,
+   37,
+   38,
+   39,
+   40,
+   41,
+   42,
+   43,
+   44,
+   45,
+   46,
+   47,
+   48,
+   49,
+   50,
+   51,
+   52,
+   53,
+   54,
+   55,
+   56,
+   57,
+   58,
+-  59]
+?    ^
+
++  59,
+?    ^
+
++  60]
+--
+Lists differ: ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'b'] != ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'c']
+
+First differing element 1:
+'b'
+'c'
+
+- ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'b']
+?                                                         ^
+
++ ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'c']
+?                                                         ^
+
+--
+'xxxx[134 chars]xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' != 'xxxx[134 chars]xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxy'
+Diff is 813 characters long. Set self.maxDiff to None to see it.
+--
+### verbose
+1
+class up
+down 1
+second
+cleaned
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+class down
+class up
+down 1
+second
+cleaned
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+down 1
+class down
+--- errors
+test_a (__main__.S.test_a) ... skipped 'whole'
+test_cleanup (__main__.T.test_cleanup) ... ok
+test_error (__main__.T.test_error) ... ERROR
+test_fail (__main__.T.test_fail)
+Doc line ... FAIL
+test_msg (__main__.T.test_msg) ... FAIL
+test_ok (__main__.T.test_ok) ... ok
+test_skip (__main__.T.test_skip) ... skipped 'later'
+test_skipping (__main__.T.test_skipping) ... skipped 'because'
+test_sub (__main__.T.test_sub) ... 
+  test_sub (__main__.T.test_sub) (i=1, name='n') ... FAIL
+test_unexpected (__main__.T.test_unexpected) ... unexpected success
+test_xfail (__main__.T.test_xfail) ... expected failure
+test_cleanup (__main__.U.test_cleanup) ... ok
+test_error (__main__.U.test_error) ... ERROR
+test_fail (__main__.U.test_fail)
+Doc line ... FAIL
+test_msg (__main__.U.test_msg) ... FAIL
+test_ok (__main__.U.test_ok) ... ok
+test_skip (__main__.U.test_skip) ... skipped 'later'
+test_skipping (__main__.U.test_skipping) ... skipped 'because'
+test_sub (__main__.U.test_sub) ... 
+  test_sub (__main__.U.test_sub) (i=1, name='n') ... FAIL
+test_unexpected (__main__.U.test_unexpected) ... unexpected success
+test_xfail (__main__.U.test_xfail) ... expected failure
+
+======================================================================
+ERROR: test_error (__main__.T.test_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 17, in test_error
+    def test_error(self): raise KeyError("k")
+KeyError: 'k'
+
+======================================================================
+ERROR: test_error (__main__.U.test_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 17, in test_error
+    def test_error(self): raise KeyError("k")
+KeyError: 'k'
+
+======================================================================
+FAIL: test_fail (__main__.T.test_fail)
+Doc line
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 15, in test_fail
+    self.assertEqual(self.x, 2)
+AssertionError: 1 != 2
+
+======================================================================
+FAIL: test_msg (__main__.T.test_msg)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 16, in test_msg
+    def test_msg(self): self.assertEqual(1, 2, "my message")
+AssertionError: 1 != 2 : my message
+
+======================================================================
+FAIL: test_sub (__main__.T.test_sub) (i=1, name='n')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 27, in test_sub
+    self.assertNotEqual(i, 1)
+AssertionError: 1 == 1
+
+======================================================================
+FAIL: test_fail (__main__.U.test_fail)
+Doc line
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 15, in test_fail
+    self.assertEqual(self.x, 2)
+AssertionError: 1 != 2
+
+======================================================================
+FAIL: test_msg (__main__.U.test_msg)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 16, in test_msg
+    def test_msg(self): self.assertEqual(1, 2, "my message")
+AssertionError: 1 != 2 : my message
+
+======================================================================
+FAIL: test_sub (__main__.U.test_sub) (i=1, name='n')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 27, in test_sub
+    self.assertNotEqual(i, 1)
+AssertionError: 1 == 1
+
+======================================================================
+UNEXPECTED SUCCESS: test_unexpected (__main__.T.test_unexpected)
+UNEXPECTED SUCCESS: test_unexpected (__main__.U.test_unexpected)
+----------------------------------------------------------------------
+Ran 21 tests
+
+FAILED (failures=6, errors=2, skipped=5, expected failures=2, unexpected successes=2)
+### names
+0
+class up
+down 1
+class down
+--- errors
+test_ok (__main__.T.test_ok) ... ok
+test_a (__main__.S.test_a) ... skipped 'whole'
+
+----------------------------------------------------------------------
+Ran 2 tests
+
+OK (skipped=1)
+### failfast
+1
+class up
+down 1
+second
+cleaned
+down 1
+class down
+--- errors
+s.E
+======================================================================
+ERROR: test_error (__main__.T.test_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "main.py", line 17, in test_error
+    def test_error(self): raise KeyError("k")
+KeyError: 'k'
+
+----------------------------------------------------------------------
+Ran 3 tests
+
+FAILED (errors=1, skipped=1)

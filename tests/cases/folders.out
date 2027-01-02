@@ -1,0 +1,31 @@
+### os
+0
+('C:', '/', 'a/b') \a\b b\c ..\b
+q True d None q/x q $NOPE
+KeyError('NX_TEST')
+5 5 True True False
+2000.0 2000000000000
+True
+f.txt True False True 5 <DirEntry 'f.txt'>
+d [] ['f.txt']
+['h.txt']
+False
+True True True True 4 True a
+2 nope [WinError 2] The system cannot find the file specified: 'nope'
+FileNotFoundError nope
+hi 3
+### redirect
+0
+'inside\nw\nTrue\n'
+'outer\nouter2\nlen 13\n' 'inner\n'
+inside
+w
+'to err\n'
+file é
+
+back KeyError('k') lost
+
+end
+--- errors
+to err
+err

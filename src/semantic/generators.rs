@@ -78,6 +78,12 @@ impl<'a> Analyzer<'a> {
                 format!("itertools.{} object", if self.functions[key].parent.is_empty() { whole } else { name })
             }
             FunctionKind::Generator if ADAPTERS.contains(&label(key)) => format!("{} object", label(key)),
+            FunctionKind::Generator if self.functions[key].pos.in_library() && key.ends_with("_builtins") => match label(key) {
+                "_zip_columns" | "_zip_iterators" => "zip object".into(),
+                "_map_rows" => "map object".into(),
+                "_call_until" => "callable_iterator object".into(),
+                _ => format!("generator object {}", self.qualified(key)),
+            },
             FunctionKind::Generator => format!("generator object {}", self.qualified(key)),
         };
         (kind, description)

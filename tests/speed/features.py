@@ -7,12 +7,14 @@ import json
 import math
 import random
 import re
+import struct
 import time
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
-from functools import lru_cache
+from decimal import Decimal
+from functools import lru_cache, singledispatch
 
 random.seed(1)
 NUMBERS = [random.random() for _ in range(20000)]
@@ -556,6 +558,43 @@ def enum_lookup():
     return n
 
 
+@singledispatch
+def size(value):
+    return 0
+
+
+@size.register
+def _(value: int):
+    return 1
+
+
+@size.register
+def _(value: str):
+    return len(value)
+
+
+def single_dispatch():
+    n = 0
+    for i in range(50000):
+        n += size(i) + size("ab") + size(None)
+    return n
+
+
+def struct_records():
+    n = 0
+    for i in range(5000):
+        a, b, c = struct.unpack("<Ihd", struct.pack("<Ihd", i, 7, 0.5))
+        n += a + b + int(c * 2)
+    return n
+
+
+def decimals():
+    total = Decimal(0)
+    for i in range(3000):
+        total += Decimal(i) * Decimal("1.25")
+    return int(total)
+
+
 def files():
     n = 0
     with open("speed.tmp", "w") as f:
@@ -584,6 +623,74 @@ def math_functions():
 
 def coroutines():
     return asyncio.run(wait_for_all(3000))
+
+
+class Setting:
+    def __init__(self, name, value):
+        self.name = name
+        self.value = value
+
+
+def asked_attributes():
+    setting = Setting("width", 80)
+    n = 0
+    for i in range(50000):
+        if hasattr(setting, "name") and callable(len):
+            n += getattr(setting, "value", 0) + getattr(setting, "other", 1)
+    return n
+
+
+def attributes_of_objects():
+    setting = Setting("width", 80)
+    n = 0
+    for i in range(20000):
+        for name, value in vars(setting).items():
+            n += len(name)
+    return n
+
+
+def types_of_values():
+    n = 0
+    for value in [1, "a", 2.5, None] * 10000:
+        if type(value) is int:
+            n += 1
+        elif type(value) in (str, float):
+            n += 2
+    return n
+
+
+def transposed():
+    rows = [[i, i + 1, i + 2] for i in range(200)]
+    n = 0
+    for _ in range(200):
+        for column in zip(*rows):
+            n += column[0]
+    return n
+
+
+def called_until():
+    values = list(range(50000))
+    n = 0
+    for value in iter(values.pop, 0):
+        n += value
+    return n
+
+
+def largest_or_default():
+    empty = [0][:0]
+    n = 0
+    for i in range(50000):
+        n += max(empty, default=i)
+    return n
+
+
+def formats_at_run_time():
+    setting = Setting("width", 80)
+    template = "".join(["{0.name}", ": ", "{0.value:>5}"])
+    n = 0
+    for i in range(20000):
+        n += len(template.format(setting))
+    return n
 
 
 def measure(name, function):
@@ -656,6 +763,16 @@ measure("dates", dates)
 measure("date_texts", date_texts)
 measure("enum_lookup", enum_lookup)
 measure("files", files)
+measure("single_dispatch", single_dispatch)
+measure("struct_records", struct_records)
+measure("decimals", decimals)
 measure("random_numbers", random_numbers)
 measure("math_functions", math_functions)
 measure("coroutines", coroutines)
+measure("asked_attributes", asked_attributes)
+measure("attributes_of_objects", attributes_of_objects)
+measure("types_of_values", types_of_values)
+measure("transposed", transposed)
+measure("called_until", called_until)
+measure("largest_or_default", largest_or_default)
+measure("formats_at_run_time", formats_at_run_time)

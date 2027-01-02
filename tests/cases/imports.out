@@ -1,0 +1,130 @@
+### pure in function
+0
+(6.28, 120, 10, 3.14) (6.28, 120, 10, 3.14)
+### impure in function
+0
+start
+noisy runs
+{0: 0, 1: 1, 2: 4}
+21
+23
+### impure twice
+0
+main
+other
+noisy 5
+18 6 18
+### conditional constant
+0
+2
+### try own
+0
+3
+### circular
+0
+28
+### top and inner
+0
+helper once
+3 3
+### inner before top
+0
+before
+helper once
+3
+3
+### class in impure
+0
+m
+(5, 3)
+### package in function
+0
+go
+pkg
+sub
+((True, 't'), True)
+### dataclass and enum
+0
+(P(x=1, y=2, z=[]), <Color.RED: 1>, [<Color.RED: 1>, <Color.BLUE: 2>])
+### main guard
+0
+tool
+### method import
+0
+1
+### version
+0
+[1]
+### platform
+0
+win 4
+### typing
+0
+2
+### func missing
+0
+No module named 'nothing_here'
+### flag
+0
+[3] False
+### none
+0
+None
+### from none
+0
+no
+### nupy pattern
+0
+No module named 'nupy'
+False [1]
+### none fallback
+0
+True
+no yaml
+### function fallback
+0
+3
+### missing name
+0
+cannot import name 'nothing_like_this' from 'math' (unknown location)
+cannot import name 'nothing_like_this' from 'math' (unknown location)
+2.0
+name 'floor' is not defined
+### module not found class
+0
+ModuleNotFoundError No module named 'nope'
+ModuleNotFoundError No module named 'os.nope'; 'os' is not a package
+ModuleNotFoundError No module named 'math.nope'; 'math' is not a package
+### class base
+0
+none
+name 'nn' is not defined
+### suppress
+0
+1
+### choice
+0
+None
+### json fallback
+0
+[1]
+### in function
+0
+plain
+### own file
+0
+cannot import name 'gone' from 'helper' 
+4
+### annotation
+0
+1
+### handler other
+0
+outer No module named 'nope'
+### global in function
+0
+None
+### else
+0
+a
+c

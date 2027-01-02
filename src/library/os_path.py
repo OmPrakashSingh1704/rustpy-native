@@ -1,5 +1,12 @@
 _WINDOWS = __sys_platform() == "win32"
 sep = "\\" if _WINDOWS else "/"
+altsep: str | None = "/" if _WINDOWS else None
+curdir = "."
+pardir = ".."
+extsep = "."
+pathsep = ";" if _WINDOWS else ":"
+devnull = "nul" if _WINDOWS else "/dev/null"
+defpath = ".;C:\\bin" if _WINDOWS else "/bin:/usr/bin"
 
 
 def exists(path):
@@ -18,8 +25,39 @@ def islink(path):
     return __os_is(path, 3)
 
 
+def lexists(path):
+    return __os_is(path, 0) or __os_is(path, 3)
+
+
 def getsize(filename):
     return __os_size(filename)
+
+
+def getatime(filename):
+    return __os_stat(filename, True)[7] / 1000000000
+
+
+def getmtime(filename):
+    return __os_stat(filename, True)[8] / 1000000000
+
+
+def getctime(filename):
+    return __os_stat(filename, True)[9] / 1000000000
+
+
+def samefile(f1, f2):
+    first, second = __os_stat(f1, True), __os_stat(f2, True)
+    return first[1] == second[1] and first[2] == second[2]
+
+
+def ismount(path):
+    if _WINDOWS:
+        drive, rest = splitdrive(abspath(path))
+        return rest in ("\\", "/") or drive[:2] == "\\\\" and not rest
+    if __os_is(path, 3) or not __os_is(path, 0):
+        return False
+    here, above = __os_stat(path, False), __os_stat(realpath(join(path, "..")), False)
+    return here[2] != above[2] or here[1] == above[1]
 
 
 def splitdrive(p):
@@ -39,6 +77,15 @@ def splitdrive(p):
     if normal[1:2] == ":":
         return whole[:2], whole[2:]
     return "", whole
+
+
+def splitroot(p):
+    drive, rest = splitdrive(p)
+    if _WINDOWS:
+        size = 1 if _is_sep(rest[:1]) else 0
+    else:
+        size = len(_root_of(rest))
+    return drive, rest[:size], rest[size:]
 
 
 def isabs(s):
@@ -184,3 +231,87 @@ def commonprefix(m):
     while same < len(first) and first[same] == last[same]:
         same += 1
     return first[:same]
+
+
+def commonpath(paths):
+    given = [__os_path(path) for path in paths]
+    if not given:
+        raise ValueError("commonpath() arg is an empty iterable")
+    drives = []
+    roots = []
+    pieces = []
+    for text in given:
+        drive, root, rest = splitroot(text.replace("/", "\\") if _WINDOWS else text)
+        drives.append(drive)
+        roots.append(root)
+        pieces.append([part for part in rest.split(sep) if part and part != "."])
+    for i in range(1, len(given)):
+        if drives[i].lower() != drives[0].lower():
+            raise ValueError("Paths don't have the same drive")
+    for i in range(1, len(given)):
+        if (roots[i] == "") != (roots[0] == ""):
+            raise ValueError("Can't mix absolute and relative paths")
+    same = pieces[0]
+    for other in pieces[1:]:
+        count = 0
+        while count < min(len(same), len(other)) and normcase(same[count]) == normcase(other[count]):
+            count += 1
+        same = same[:count]
+    return drives[0] + roots[0][:1] + sep.join(same)
+
+
+def _is_word(letter):
+    return letter.isascii() and (letter.isalnum() or letter == "_")
+
+
+def _word_end(text, at):
+    while at < len(text) and (_is_word(text[at]) or _WINDOWS and text[at] == "-"):
+        at += 1
+    return at
+
+
+def expandvars(path):
+    text = __os_path(path)
+    parts: list[str] = []
+    at = 0
+    while at < len(text):
+        letter = text[at]
+        after = text[at + 1:at + 2]
+        if _WINDOWS and letter == "'":
+            end = text.find("'", at + 1)
+            end = len(text) if end < 0 else end + 1
+            parts.append(text[at:end])
+            at = end
+        elif _WINDOWS and letter == "%":
+            end = text.find("%", at + 1)
+            if after == "%":
+                parts.append("%")
+                at += 2
+            elif end < 0:
+                parts.append(text[at:])
+                at = len(text)
+            else:
+                name = text[at + 1:end]
+                parts.append(__os_variable(name) if __os_has_variable(name) else text[at:end + 1])
+                at = end + 1
+        elif letter == "$" and _WINDOWS and after == "$":
+            parts.append("$")
+            at += 2
+        elif letter == "$" and after == "{":
+            end = text.find("}", at + 2)
+            if end < 0:
+                parts.append(text[at:])
+                at = len(text)
+            else:
+                name = text[at + 2:end]
+                parts.append(__os_variable(name) if __os_has_variable(name) else text[at:end + 1])
+                at = end + 1
+        elif letter == "$" and _word_end(text, at + 1) > at + 1:
+            end = _word_end(text, at + 1)
+            name = text[at + 1:end]
+            parts.append(__os_variable(name) if __os_has_variable(name) else text[at:end])
+            at = end
+        else:
+            parts.append(letter)
+            at += 1
+    return "".join(parts)

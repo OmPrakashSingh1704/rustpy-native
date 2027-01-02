@@ -1,0 +1,45 @@
+### run
+import subprocess, sys
+py = "python"
+r = subprocess.run([py, "-c", "print('hi'); import sys; print('err', file=sys.stderr); sys.exit(3)"], capture_output=True, text=True)
+print(r.returncode, repr(r.stdout), repr(r.stderr), r.args[0])
+r = subprocess.run([py, "-c", "print('hi')"], capture_output=True)
+print(r.stdout.strip(), r.stderr, r.returncode)
+r = subprocess.run([py, "-c", "import sys; print(sys.stdin.read().upper())"], input="abc", text=True, stdout=subprocess.PIPE)
+print(repr(r.stdout), r.stderr)
+r = subprocess.run([py, "-c", "import sys; sys.stdout.write(sys.stdin.read()[::-1])"], input=b"abc", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+print(r.stdout)
+try: subprocess.run([py, "-c", "import sys; sys.exit(2)"], check=True)
+except subprocess.CalledProcessError as e: print(e, e.returncode, e.cmd[0], e.output)
+print(subprocess.check_output([py, "-c", "print(5)"], text=True).strip(), subprocess.call([py, "-c", "pass"]), subprocess.check_call([py, "-c", "pass"]))
+try: subprocess.check_output([py, "-c", "print(6); raise SystemExit(1)"], text=True)
+except subprocess.CalledProcessError as e: print(e.stdout.strip(), e.returncode)
+try: r.check_returncode(); print("ok")
+except subprocess.CalledProcessError as e: print(e)
+print(subprocess.getoutput("echo hi"), subprocess.getstatusoutput("exit 4"))
+r = subprocess.run("echo shell", shell=True, capture_output=True, text=True); print(repr(r.stdout), r.args)
+### popen
+import subprocess
+p = subprocess.Popen(["python", "-u", "-c", "import sys\nfor line in sys.stdin: print(line.strip() * 2)"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+p.stdin.write("ab\n"); p.stdin.flush(); print(p.stdout.readline())
+print(p.poll())
+out, err = p.communicate("cd\nef\n")
+print(repr(out), err, p.returncode, p.poll(), p.wait())
+with subprocess.Popen(["python", "-c", "print(1)\nprint(2)"], stdout=subprocess.PIPE, text=True) as p:
+    for line in p.stdout: print(line.strip())
+print(p.returncode, p.args[0], p.pid > 0)
+p = subprocess.Popen(["python", "-c", "import time; time.sleep(9)"]); p.terminate(); print(p.wait() != 0)
+p = subprocess.Popen(["python", "-c", "import time; time.sleep(9)"]); p.kill(); print(p.wait() != 0)
+p = subprocess.Popen(["python", "-c", "import time; time.sleep(9)"])
+try: p.wait(0.1)
+except subprocess.TimeoutExpired as e: print("waits", e.timeout)
+p.kill()
+### environment
+import subprocess, os
+r = subprocess.run(["python", "-c", "import os; print(os.environ.get('ABC_X'), os.path.isdir(os.getcwd()))"], capture_output=True, text=True, env={**os.environ, "ABC_X": "5"}, cwd="..")
+print(r.stdout.strip())
+with open("o.txt", "w") as f: subprocess.run(["python", "-c", "print('into file')"], stdout=f)
+print(open("o.txt").read())
+subprocess.run(["python", "-c", "print('no')"], stdout=subprocess.DEVNULL)
+print("before", flush=True); subprocess.run(["python", "-c", "print('inherit')"]); print("after", flush=True)
+os.system("echo sys"); print(os.popen("echo pop").read())

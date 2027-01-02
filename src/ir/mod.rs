@@ -22,8 +22,10 @@
 
 mod bigint;
 mod generators;
+mod inline;
 mod mixed;
 pub mod instruction;
+mod loops;
 mod optional;
 mod suspend;
 mod unwind;
@@ -37,14 +39,15 @@ use instruction::*;
 use std::collections::HashMap;
 use unwind::{Loop, Scope, Unwinding};
 
-/// `files` are the numbers and names of imported files.
-pub fn lower(program: &typed::Program, files: &[(u32, String)]) -> Result<Module> {
+/// `files` are the numbers and names of imported files. `sources` are all files with
+/// their paths and a hash of the text, for tracebacks.
+pub fn lower(program: &typed::Program, files: &[(u32, String)], sources: &[(u32, String, i64)]) -> Result<Module> {
     // Each global is followed by its "is assigned" flag.
     let globals: Vec<Ty> = program.globals.iter().flat_map(|v| [machine_type(v.ty), Ty::Bool]).collect();
     let mut strings = Vec::new();
     let mut lower_all = |with_classes: bool| {
         strings.clear();
-        let lower = |f| Lowering::function(program, files, f, &mut strings, with_classes);
+        let lower = |f| Lowering::function(program, (files, sources), f, &mut strings, with_classes);
         program.functions.iter().map(lower).collect::<Result<Vec<_>>>()
     };
     // The library mentions exceptions, so all programs have their classes. Most small
@@ -59,6 +62,8 @@ pub fn lower(program: &typed::Program, files: &[(u32, String)]) -> Result<Module
         functions = lower_all(true)?;
     }
     generators::split(program, &mut functions, &globals, &mut strings);
+    inline::inline(&mut functions);
+    functions.iter_mut().for_each(|function| loops::improve(function, &globals));
     Ok(Module { functions, globals, strings, exported: None })
 }
 
@@ -167,6 +172,7 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::DictSetDefault => (&rt::DICT_SET_DEFAULT, false),
         Method::DictUpdate => (&rt::DICT_UPDATE, false),
         Method::DictClear => (&rt::DICT_CLEAR, false),
+        Method::DictLock => (&rt::DICT_LOCK, false),
         Method::DictCopy => (&rt::DICT_COPY, false),
         Method::DictKeys => (&rt::DICT_KEYS, false),
         Method::DictValues => (&rt::DICT_VALUES, false),
@@ -248,6 +254,7 @@ fn method_function(method: Method) -> (&'static RuntimeFn, bool) {
         Method::TupleConcat => (&rt::TUPLE_CONCAT, true),
         Method::TupleFind => (&rt::TUPLE_FIND, true),
         Method::ListToTuple => (&rt::LIST_TO_TUPLE, false),
+        Method::ListsRow => (&rt::LISTS_ROW, false),
     }
 }
 
@@ -292,6 +299,8 @@ struct Lowering<'a> {
     item: Option<Reg>,
     /// The line of the latest comparison or test.
     line: u32,
+    /// The line that a traceback shows for errors here, or 0 at the start of a statement.
+    spot: u32,
     /// The expression whose value is being converted.
     at: Pos,
     errors: Vec<CompileError>,
@@ -558,7 +567,7 @@ fn circular(program: &typed::Program) -> Vec<bool> {
 }
 
 impl<'a> Lowering<'a> {
-    fn function(program: &'a typed::Program, files: &[(u32, String)], source: &'a typed::Function, strings: &'a mut Vec<Constant>, with_classes: bool) -> Result<Function> {
+    fn function(program: &'a typed::Program, (files, sources): (&[(u32, String)], &[(u32, String, i64)]), source: &'a typed::Function, strings: &'a mut Vec<Constant>, with_classes: bool) -> Result<Function> {
         let mut lowering = Lowering {
             program,
             source,
@@ -575,6 +584,7 @@ impl<'a> Lowering<'a> {
             unwinding: Unwinding::default(),
             item: None,
             line: 0,
+            spot: 0,
             at: Pos::default(),
             errors: Vec::new(),
             call_line: 0,
@@ -590,6 +600,15 @@ impl<'a> Lowering<'a> {
             for (number, name) in files {
                 let (number, name) = (lowering.int(*number as i64), lowering.string(name));
                 lowering.runtime_void(&rt::FILE_NAME, vec![number, name]);
+            }
+            if !program.places.is_empty() {
+                let places: Vec<String> = program.places.iter().map(|(first, last, name)| format!("{first} {last} {name}")).collect();
+                let places = lowering.string(&places.join("\n"));
+                lowering.runtime_void(&rt::PLACES, vec![places]);
+            }
+            for (number, path, hash) in sources.iter().filter(|_| program.catches || !program.places.is_empty()) {
+                let (number, path, hash) = (lowering.int(*number as i64), lowering.string(path), lowering.int(*hash));
+                lowering.runtime_void(&rt::TRACE_FILE, vec![number, path, hash]);
             }
         }
         let captures = source.params - source.captures..source.params;
@@ -1046,6 +1065,10 @@ impl<'a> Lowering<'a> {
     /// Like [`Self::operand`], for a value that is used only after the
     /// expressions in `later` have been evaluated.
     fn operand_before(&mut self, expr: &Expr, later: &[&Expr]) -> Operand {
+        self.within(expr, |s| s.operand_value(expr, later))
+    }
+
+    fn operand_value(&mut self, expr: &Expr, later: &[&Expr]) -> Operand {
         self.operand_unless(false, expr, later)
     }
 
@@ -1274,8 +1297,17 @@ impl<'a> Lowering<'a> {
             let slot = self.int(field.slot as i64);
             self.runtime_void(&rt::OBJECT_MARK, vec![object, slot]);
         }
+        self.note_order(&rt::OBJECT_ORDER, object, field);
         if let Some(old) = old {
             self.release((old, ty));
+        }
+    }
+
+    /// Keeps the order of the attributes, if the program can ask for it.
+    fn note_order(&mut self, function: &'static RuntimeFn, object: Reg, field: Field) {
+        if let Some(slot) = self.program.fields[field.id].order {
+            let (slot, mark) = (self.int(slot as i64), self.int(typed::order_mark(field.id) as i64));
+            self.runtime_void(function, vec![object, slot, mark]);
         }
     }
 
@@ -1360,8 +1392,8 @@ impl<'a> Lowering<'a> {
     // ---- Lists ----
 
     fn list_item(&mut self, list: Reg, index: Reg, write: bool, pos: Pos) -> Reg {
-        let target = self.error_target();
-        self.define(|dst| Instruction::ListItem { dst, list, index, write, line: pos.line, target })
+        let target = self.noting_at(pos);
+        self.define(|dst| Instruction::ListItem { dst, list, index, write, line: pos.line, target, positive: false, parts: None })
     }
 
     fn load_item(&mut self, address: Reg, ty: Type) -> Reg {
@@ -1392,6 +1424,14 @@ impl<'a> Lowering<'a> {
     fn check_key(&mut self, ty: Type) {
         if ty.key().has_hooks() {
             self.check_raised();
+        }
+    }
+
+    /// Raises an error if this is a copy of `object.__dict__`, which is about to change.
+    /// Programs without such copies need no check.
+    fn check_lock(&mut self, container: Value, pos: Pos) {
+        if self.program.locks_dicts && matches!(container.1, Type::Dict(..)) {
+            self.runtime_line(&rt::DICT_CHECK_LOCK, vec![container.0], pos);
         }
     }
 
@@ -1446,6 +1486,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn statement(&mut self, stmt: &'a Stmt) {
+        self.spot = 0;
         match stmt {
             Stmt::Expr(expr) => {
                 let value = self.operand(expr);
@@ -1470,6 +1511,7 @@ impl<'a> Lowering<'a> {
                 let hooks = base.ty.key().has_hooks();
                 let container = self.operand_unless(hooks, base, &[index, value]);
                 let at = self.key(base.ty, index, &[value]);
+                self.check_lock(container.value, value.pos);
                 let address = self.item_address(container.value, at.value, false, value.pos);
                 let item = self.load_item(address, base.ty.item());
                 self.retain((item, base.ty.item()));
@@ -1632,6 +1674,7 @@ impl<'a> Lowering<'a> {
                 let object = self.operand(object);
                 let (slot, text, line) = (self.int(field.slot as i64), self.string(name), self.int(pos.line as i64));
                 self.runtime_void(&rt::OBJECT_UNMARK, vec![object.value.0, slot, text, line]);
+                self.note_order(&rt::OBJECT_UNORDER, object.value.0, *field);
                 let ty = self.program.fields[field.id].ty;
                 if ty.is_heap() {
                     let address = self.attribute_address(object.value.0, *field);
@@ -2035,6 +2078,7 @@ impl<'a> Lowering<'a> {
         let hooks = base.ty.key().has_hooks();
         let container = self.operand_unless(hooks, base, &[index]);
         let at = self.key(base.ty, index, &[]);
+        self.check_lock(container.value, base.pos);
         self.replace_item(container.value, at.value, value, base.pos);
         self.done(at);
         self.done(container);
@@ -2596,6 +2640,24 @@ impl<'a> Lowering<'a> {
 
     /// Evaluates an expression. The result is owned by the caller.
     fn expr(&mut self, expr: &Expr) -> Reg {
+        self.within(expr, |s| s.expr_value(expr))
+    }
+
+    /// Compiles something whose errors come from the line of an expression. After the
+    /// outermost one, they still do, for what the statement does with the value.
+    fn within<T>(&mut self, expr: &Expr, compile: impl FnOnce(&mut Self) -> T) -> T {
+        let around = self.spot;
+        if expr.pos.line != 0 {
+            self.spot = expr.pos.line;
+        }
+        let result = compile(self);
+        if around != 0 {
+            self.spot = around;
+        }
+        result
+    }
+
+    fn expr_value(&mut self, expr: &Expr) -> Reg {
         // Only for what is evaluated last.
         let renewed = self.renewed.take();
         match &expr.kind {
@@ -2950,7 +3012,9 @@ impl<'a> Lowering<'a> {
                     let is_same = self.variable_type(source) == self.variable_type(*var) && value.ty == self.variable_type(source);
                     let changes = |var| self.is_shared(var) || reaches(body, var, false);
                     if is_same && !changes(source) && !changes(*var) {
-                        self.copies.push((*var, source));
+                        // Which can be a copy itself.
+                        let origin = self.copies.iter().rev().find(|(copy, _)| *copy == source).map_or(source, |(_, origin)| *origin);
+                        self.copies.push((*var, origin));
                         self.renewed = renewed;
                         let result = self.expr(body);
                         self.copies.pop();
@@ -3211,6 +3275,9 @@ impl<'a> Lowering<'a> {
             let ty = types.get(i).copied().filter(|ty| *ty != Type::Unknown).unwrap_or(arg.ty);
             operands.push(self.operand_as(hooks, arg, ty, &all[i + 1..]));
         }
+        if method.mutates() {
+            self.check_lock(operands[0].value, expr.pos);
+        }
         let mut regs = Vec::new();
         for (operand, ty) in operands.iter().zip(function.params) {
             let (src, from) = (operand.value.0, machine_type(operand.value.1));
@@ -3304,7 +3371,7 @@ impl<'a> Lowering<'a> {
 
     fn negate(&mut self, src: Reg, pos: Pos) -> Reg {
         let zero = self.int(0);
-        let target = self.error_target();
+        let target = self.noting_at(pos);
         self.define(|dst| Instruction::IntChecked { dst, op: Arith::Sub, lhs: zero, rhs: src, line: pos.line, target })
     }
 
@@ -3328,6 +3395,16 @@ impl<'a> Lowering<'a> {
                 let item = self.define(|dst| Instruction::ToItem { dst, src: value.0 });
                 self.runtime(&rt::HASH, vec![kind, item])
             }
+            (Builtin::Id, ty) => {
+                let kind = self.int(kind(ty));
+                let item = self.define(|dst| Instruction::ToItem { dst, src: value.0 });
+                self.runtime(&rt::ID, vec![kind, item])
+            }
+            (Builtin::GeneratorName | Builtin::GeneratorQualname, _) => {
+                let whole = self.int((builtin == Builtin::GeneratorQualname) as i64);
+                self.runtime_line(&rt::GENERATOR_NAME, vec![value.0, whole], pos)
+            }
+            (Builtin::GeneratorState, _) => self.runtime_line(&rt::GENERATOR_STATE, vec![value.0], pos),
             (Builtin::Str, Type::Mixed(_) | Type::Json) => self.runtime(&rt::MIXED_TO_STR, vec![value.0]),
             (Builtin::Repr, Type::Mixed(_) | Type::Json) => {
                 let kind = self.int(kind(value.1));
@@ -3445,7 +3522,7 @@ impl<'a> Lowering<'a> {
         if expr.ty == Type::Int || (ints && op == BinaryOp::Div) {
             let (lhs, rhs) = (self.to_int(lhs), self.to_int(rhs));
             if let Some(op) = simple {
-                let target = self.error_target();
+                let target = self.noting_at(expr.pos);
                 return self.define(|dst| Instruction::IntChecked { dst, op, lhs, rhs, line: pos.line, target });
             }
             let function = match (op, &right.kind) {

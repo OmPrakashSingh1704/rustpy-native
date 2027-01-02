@@ -1,0 +1,271 @@
+### a
+0
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+
+positional arguments:
+  file                  the file name
+  R
+
+options:
+  -h, --help            show this help message and exit
+  -n, --num NUM         num (default: 3)
+  --mode {r,w}          100% mode
+  -v
+  --flag, --no-flag
+  --version             show program's version number and exit
+  --a-long-option-name SOMETHING
+                        a long text that has to be wrapped because it does not
+                        fit into one line of the terminal
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+
+x -> Namespace(file='x', num=3, mode=None, v=0, flag=None, rest=[], a_long_option_name=None)
+ -> exit 2
+x -n 5 1 2 -> Namespace(file='x', num=5, mode=None, v=0, flag=None, rest=[1.0, 2.0], a_long_option_name=None)
+x -n a -> exit 2
+x --mode q -> exit 2
+x -vvv --num=7 -> Namespace(file='x', num=7, mode=None, v=3, flag=None, rest=[], a_long_option_name=None)
+x -n7 --no-flag -> Namespace(file='x', num=7, mode=None, v=0, flag=False, rest=[], a_long_option_name=None)
+prog 1.0
+x --version -> exit 0
+x 1 a -> exit 2
+x --fl -> Namespace(file='x', num=3, mode=None, v=0, flag=True, rest=[], a_long_option_name=None)
+x --m w -> Namespace(file='x', num=3, mode='w', v=0, flag=None, rest=[], a_long_option_name=None)
+x -q -> exit 2
+x --nope 3 -> exit 2
+x 1 -v 2 -> exit 2
+-v x 1 -> Namespace(file='x', num=3, mode=None, v=1, flag=None, rest=[1.0], a_long_option_name=None)
+x -n -> exit 2
+-- x -> Namespace(file='x', num=3, mode=None, v=0, flag=None, rest=[], a_long_option_name=None)
+x -- -1 -> Namespace(file='x', num=3, mode=None, v=0, flag=None, rest=[-1.0], a_long_option_name=None)
+x -1 -> Namespace(file='x', num=3, mode=None, v=0, flag=None, rest=[-1.0], a_long_option_name=None)
+x --flag=3 -> exit 2
+x -vn5 -> Namespace(file='x', num=5, mode=None, v=1, flag=None, rest=[], a_long_option_name=None)
+--a r x -> Namespace(file='x', num=3, mode=None, v=0, flag=None, rest=[], a_long_option_name='r')
+--- errors
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: the following arguments are required: file
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: argument -n/--num: invalid int value: 'a'
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: argument --mode: invalid choice: 'q' (choose from r, w)
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: argument R: invalid float value: 'a'
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: unrecognized arguments: -q
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: unrecognized arguments: --nope
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: unrecognized arguments: 2
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: argument -n/--num: expected one argument
+usage: prog [-h] [-n NUM] [--mode {r,w}] [-v] [--flag | --no-flag] [--version]
+            [--a-long-option-name SOMETHING]
+            file [R ...]
+prog: error: argument --flag/--no-flag: ignored explicit argument '3'
+### b
+0
+usage: prog [-h] (-a | -b B) [--one X Y] [--many MANY [MANY ...]]
+            [--opt [OPT]] [-l L] --req REQ
+
+What it does. Second part
+
+options:
+  -h, --help            show this help message and exit
+  -a
+  -b B
+  --req REQ
+
+special:
+  Some text about it
+
+  --one X Y
+  --many MANY [MANY ...]
+  --opt [OPT]
+  -l L
+
+The end
+usage: prog [-h] (-a | -b B) [--one X Y] [--many MANY [MANY ...]]
+            [--opt [OPT]] [-l L] --req REQ
+
+ -> exit 2
+--req 1 -> exit 2
+--req 1 -a -b 3 -> exit 2
+-a --req 1 -> Namespace(a=True, b=None, one=None, many=None, opt='D', l=None, req='1')
+-a --req 1 --one 1 -> exit 2
+-a --req 1 --one 1 2 --many -> exit 2
+-a --req 1 --opt --many 1 2 3 -l 1 -l 2 -> Namespace(a=True, b=None, one=None, many=['1', '2', '3'], opt='C', l=[1, 2], req='1')
+-a --req 1 --opt x -> Namespace(a=True, b=None, one=None, many=None, opt='x', l=None, req='1')
+-a -> exit 2
+--- errors
+usage: prog [-h] (-a | -b B) [--one X Y] [--many MANY [MANY ...]]
+            [--opt [OPT]] [-l L] --req REQ
+prog: error: the following arguments are required: --req
+usage: prog [-h] (-a | -b B) [--one X Y] [--many MANY [MANY ...]]
+            [--opt [OPT]] [-l L] --req REQ
+prog: error: one of the arguments -a -b is required
+usage: prog [-h] (-a | -b B) [--one X Y] [--many MANY [MANY ...]]
+            [--opt [OPT]] [-l L] --req REQ
+prog: error: argument -b: not allowed with argument -a
+usage: prog [-h] (-a | -b B) [--one X Y] [--many MANY [MANY ...]]
+            [--opt [OPT]] [-l L] --req REQ
+prog: error: argument --one: expected 2 arguments
+usage: prog [-h] (-a | -b B) [--one X Y] [--many MANY [MANY ...]]
+            [--opt [OPT]] [-l L] --req REQ
+prog: error: argument --many: expected at least one argument
+usage: prog [-h] (-a | -b B) [--one X Y] [--many MANY [MANY ...]]
+            [--opt [OPT]] [-l L] --req REQ
+prog: error: the following arguments are required: --req
+### c
+0
+usage: prog [-h] [--top] {add,a,remove} ...
+
+options:
+  -h, --help      show this help message and exit
+  --top
+
+commands:
+  pick one
+
+  {add,a,remove}  sub help
+    add (a)       add things
+    remove        remove things
+usage: prog [-h] [--top] {add,a,remove} ...
+
+ -> exit 2
+add 3 -> Namespace(top=False, cmd='add', n=3, kind='adding')
+a 3 -> Namespace(top=False, cmd='a', n=3, kind='adding')
+remove --force -> Namespace(top=False, cmd='remove', force=True)
+--top remove -> Namespace(top=True, cmd='remove', force=False)
+zap -> exit 2
+add -> exit 2
+usage: prog add [-h] n
+
+positional arguments:
+  n
+
+options:
+  -h, --help  show this help message and exit
+add -h -> exit 0
+add x -> exit 2
+add 3 4 -> exit 2
+remove --top -> exit 2
+--- errors
+usage: prog [-h] [--top] {add,a,remove} ...
+prog: error: the following arguments are required: cmd
+usage: prog [-h] [--top] {add,a,remove} ...
+prog: error: argument cmd: invalid choice: 'zap' (choose from add, a, remove)
+usage: prog add [-h] n
+prog add: error: the following arguments are required: n
+usage: prog add [-h] n
+prog add: error: argument n: invalid int value: 'x'
+usage: prog [-h] [--top] {add,a,remove} ...
+prog: error: unrecognized arguments: 4
+usage: prog [-h] [--top] {add,a,remove} ...
+prog: error: unrecognized arguments: --top
+### d
+0
+usage: prog [-h] {add,remove} ...
+
+positional arguments:
+  {add,remove}
+    remove      r
+
+options:
+  -h, --help    show this help message and exit
+usage: prog [-h] {add,remove} ...
+
+ -> Namespace()
+add -> Namespace()
+zap -> exit 2
+--- errors
+usage: prog [-h] {add,remove} ...
+prog: error: argument {add,remove}: invalid choice: 'zap' (choose from add, remove)
+### e
+0
+usage: prog [-h] [a] b [b ...] c c
+
+positional arguments:
+  a
+  b
+  c
+
+options:
+  -h, --help  show this help message and exit
+usage: prog [-h] [a] b [b ...] c c
+
+1 2 3 -> Namespace(a='z', b=['1'], c=['2', '3'])
+1 2 3 4 5 -> Namespace(a='1', b=['2', '3'], c=['4', '5'])
+1 2 -> exit 2
+--- errors
+usage: prog [-h] [a] b [b ...] c c
+prog: error: the following arguments are required: c
+### f
+0
+usage: prog [-h] [--option0 OPTION0] [--option1 OPTION1] [--option2 OPTION2]
+            [--option3 OPTION3] [--option4 OPTION4] [--option5 OPTION5]
+            [--option6 OPTION6] [--option7 OPTION7] [--option8 OPTION8]
+            [--option9 OPTION9] [--option10 OPTION10] [--option11 OPTION11]
+            positional_one [positional_two ...]
+
+positional arguments:
+  positional_one
+  positional_two
+
+options:
+  -h, --help           show this help message and exit
+  --option0 OPTION0    o (default: None)
+  --option1 OPTION1    o (default: None)
+  --option2 OPTION2    o (default: None)
+  --option3 OPTION3    o (default: None)
+  --option4 OPTION4    o (default: None)
+  --option5 OPTION5    o (default: None)
+  --option6 OPTION6    o (default: None)
+  --option7 OPTION7    o (default: None)
+  --option8 OPTION8    o (default: None)
+  --option9 OPTION9    o (default: None)
+  --option10 OPTION10  o (default: None)
+  --option11 OPTION11  o (default: None)
+usage: prog [-h] [--option0 OPTION0] [--option1 OPTION1] [--option2 OPTION2]
+            [--option3 OPTION3] [--option4 OPTION4] [--option5 OPTION5]
+            [--option6 OPTION6] [--option7 OPTION7] [--option8 OPTION8]
+            [--option9 OPTION9] [--option10 OPTION10] [--option11 OPTION11]
+            positional_one [positional_two ...]
+
+--option1=a b -> Namespace(option0=None, option1='a', option2=None, option3=None, option4=None, option5=None, option6=None, option7=None, option8=None, option9=None, option10=None, option11=None, positional_one='b', positional_two=[])
+--option a b -> exit 2
+--- errors
+usage: prog [-h] [--option0 OPTION0] [--option1 OPTION1] [--option2 OPTION2]
+            [--option3 OPTION3] [--option4 OPTION4] [--option5 OPTION5]
+            [--option6 OPTION6] [--option7 OPTION7] [--option8 OPTION8]
+            [--option9 OPTION9] [--option10 OPTION10] [--option11 OPTION11]
+            positional_one [positional_two ...]
+prog: error: ambiguous option: --option could match --option0, --option1, --option2, --option3, --option4, --option5, --option6, --option7, --option8, --option9, --option10, --option11
+### values used
+0
+6 3 4 1.0 x! [2, 4, 6]
+0
+1
+3
+### argv
+0
+5 file.txt

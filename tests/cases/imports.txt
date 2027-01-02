@@ -1,0 +1,355 @@
+### pure in function
+def f():
+    import shapes
+    from shapes import area, Box, LIMIT
+    return area(2), Box(3).size(), LIMIT, shapes.area(1)
+print(f(), f())
+--- shapes.py
+"""Shapes"""
+import math
+LIMIT = 10
+NAMES = ["a", "b"]
+def area(r): return round(math.pi * r, 2)
+class Box:
+    sides = 4
+    def __init__(self, n): self.n = n
+    def size(self): return self.n * LIMIT * self.sides
+### impure in function
+print("start")
+def f(n):
+    import noisy
+    noisy.count += n
+    return noisy.count
+print(f(1))
+print(f(2))
+--- noisy.py
+print("noisy runs")
+count = len([1, 2]) * 10
+table = {}
+for i in range(3): table[i] = i * i
+print(table)
+### impure twice
+def a():
+    import noisy
+    return noisy.x
+def b():
+    from noisy import x, go
+    return x + go()
+print("main")
+print(b(), a(), b())
+--- noisy.py
+import other
+print("noisy", other.y)
+x = other.y + 1
+def go(): return x * 2
+--- other.py
+print("other")
+y = max([1, 5])
+### conditional constant
+import sys
+if len(sys.argv) > 5:
+    from big import N
+else:
+    from small import N
+print(N)
+--- big.py
+N = 1
+--- small.py
+N = 2
+### try own
+try:
+    import fast
+except ImportError:
+    import slow as fast
+print(fast.f(2))
+--- slow.py
+def f(x): return x + 1
+### circular
+import a
+print(a.fa(3))
+--- a.py
+X = 7
+def fa(n):
+    from b import fb
+    return fb(n) + X
+--- b.py
+import a
+def fb(n): return n * a.X
+### top and inner
+import helper
+def f():
+    import helper
+    return helper.v
+print(f(), helper.v)
+--- helper.py
+print("helper once")
+v = sum([1, 2])
+### inner before top
+def f():
+    import helper
+    return helper.v
+print("before")
+print(f())
+import helper
+print(helper.v)
+--- helper.py
+print("helper once")
+v = sum([1, 2])
+### class in impure
+def f():
+    import m
+    return m.make().v, m.K.w
+print(f())
+--- m.py
+print("m")
+class K:
+    w = 3
+    def __init__(self, v): self.v = v
+def make(): return K(START)
+START = int("5")
+### package in function
+def f():
+    from pkg.sub import thing
+    import pkg
+    return thing(), pkg.ready
+print("go")
+print(f())
+--- pkg/__init__.py
+print("pkg")
+ready = bool(1)
+--- pkg/sub.py
+print("sub")
+from . import ready
+def thing(): return ready, "t"
+### dataclass and enum
+def f():
+    from m import P, Color
+    return P(1, 2), Color.RED, list(Color)
+print(f())
+--- m.py
+from dataclasses import dataclass, field
+from enum import Enum, auto
+@dataclass
+class P:
+    x: int
+    y: int = 0
+    z: list = field(default_factory=list)
+class Color(Enum):
+    RED = auto()
+    BLUE = auto()
+### main guard
+def f():
+    import tool
+    return tool.run()
+print(f())
+--- tool.py
+def run(): return __name__
+if __name__ == "__main__":
+    print("never")
+### method import
+class A:
+    def go(self):
+        from m import helper
+        return helper(self)
+print(A().go())
+--- m.py
+CACHE = {}
+def helper(x):
+    CACHE["n"] = CACHE.get("n", 0) + 1
+    return CACHE["n"]
+### version
+import sys
+if sys.version_info >= (3, 11):
+    import json as j
+else:
+    import nothing_here as j
+print(j.dumps([1]))
+### platform
+import sys, os
+if sys.platform == "nope":
+    import termios_x
+    def key(): return termios_x.get()
+else:
+    def key(): return "win"
+if os.name == "nope": from nowhere import thing
+else: thing = 4
+print(key(), thing)
+### typing
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from nowhere import Thing
+def f(x: "Thing") -> int: return x + 1
+print(f(1))
+### func missing
+def f():
+    try:
+        import nothing_here
+        return nothing_here.x
+    except ImportError as e:
+        return str(e)
+print(f())
+### flag
+try:
+    import nothing_here
+    HAS = True
+except ImportError:
+    HAS = False
+def f(x):
+    if HAS:
+        return nothing_here.array(x)
+    return [x]
+print(f(3), HAS)
+### none
+try:
+    import nothing_here as nh
+except ImportError:
+    nh = None
+if nh is not None:
+    print(nh.zeros(3))
+print(nh)
+### from none
+try:
+    from nothing_here import magic
+except ModuleNotFoundError:
+    magic = None
+def f():
+    if magic is None: return "no"
+    return magic(3)
+print(f())
+### nupy pattern
+try:
+    import nupy as np
+    from nupy.linalg import norm
+    HAVE = True
+except ImportError as e:
+    HAVE = False
+    print(e)
+def f(x):
+    if HAVE:
+        return np.array(x) + norm(x)
+    return [x]
+print(HAVE, f(1))
+### none fallback
+try:
+    import yaml
+except ImportError:
+    yaml = None
+print(yaml is None)
+if yaml is not None:
+    print(yaml.load("a"))
+else:
+    print("no yaml")
+### function fallback
+try:
+    from fast import add
+except ImportError:
+    def add(a, b): return a + b
+print(add(1, 2))
+### missing name
+try:
+    from math import nothing_like_this
+except ImportError as e:
+    print(e)
+try:
+    from math import sqrt, nothing_like_this as q, floor
+except ImportError as e:
+    print(e)
+print(sqrt(4))
+try:
+    print(floor(2.5))
+except NameError as e:
+    print(e)
+### module not found class
+try:
+    import nope.sub
+except ModuleNotFoundError as e:
+    print(type(e).__name__, e)
+try:
+    import os.nope
+except ImportError as e:
+    print(type(e).__name__, e)
+try:
+    import math.nope
+except ImportError as e:
+    print(type(e).__name__, e)
+### class base
+try:
+    from torch import nn
+except ImportError:
+    print("none")
+try:
+    class M(nn.Module):
+        def __init__(self): super().__init__()
+except NameError as e: print(e)
+### suppress
+from contextlib import suppress
+np = 1
+with suppress(ImportError):
+    import nupy as np
+print(np)
+### choice
+try:
+    import tomllib2 as toml
+except ImportError:
+    try:
+        import tomli as toml
+    except ImportError:
+        toml = None
+print(toml)
+### json fallback
+try:
+    import simplejson as json
+except ImportError:
+    import json
+print(json.dumps([1]))
+### in function
+def load():
+    try:
+        import rich
+        return rich.name
+    except ImportError:
+        return "plain"
+print(load())
+### own file
+try:
+    import helper
+    from helper import gone
+except ImportError as e:
+    print(str(e).split("(")[0])
+print(helper.x)
+--- helper.py
+x = 4
+### annotation
+try: import pandas as pd
+except ImportError: pd = None
+try: import polars as pl
+except ImportError: pass
+def f(a: "pl.DataFrame", b: int = 1) -> "pl.DataFrame": return b
+print(f(1))
+### handler other
+try:
+    try:
+        import nope
+    except ValueError:
+        print("no")
+except Exception as e:
+    print("outer", e)
+### global in function
+def setup():
+    global np
+    try:
+        import nupy as np
+    except ImportError:
+        np = None
+setup()
+print(np)
+### else
+try:
+    import nope
+except ImportError:
+    print("a")
+else:
+    nope.run()
+    print("b")
+finally:
+    print("c")

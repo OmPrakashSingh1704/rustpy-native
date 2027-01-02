@@ -1,0 +1,22 @@
+5
+A
+TEXT
+6
+A
+0!
+1!
+a
+s
+q
+3
+[1]
+{'1': 1}
+[2]
+{'2': 1}
+a [1]
+ab
+['a']
+P(x=1, y=2, name='q', tags=[]) 7
+7 P(x=1, y=7, name='q', tags=[])
+3 7 n
+'P' object has no attribute 'x'

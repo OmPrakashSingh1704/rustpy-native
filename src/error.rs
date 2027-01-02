@@ -2,11 +2,14 @@
 
 /// A 1-based source position. The upper bits of the line are the number of the
 /// file, so that positions in different files differ. The main file is number 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Pos {
     pub line: u32,
     pub col: u32,
 }
+
+/// Columns from here on belong to copies of code, which are at the same place otherwise.
+pub const COPY_COLUMNS: u32 = 1 << 20;
 
 /// How many bits of [`Pos::line`] hold the line itself.
 pub const LINE_BITS: u32 = 20;
@@ -123,7 +126,7 @@ pub fn err<T>(pos: Pos, message: impl Into<String>) -> Result<T> {
 impl CompileError {
     /// Formats the error with the offending source line and a caret.
     pub fn render(&self, file: &str, source: &str) -> String {
-        let (line, col) = (self.pos.line_in_file(), self.pos.col);
+        let (line, col) = (self.pos.line_in_file(), self.pos.col % COPY_COLUMNS);
         let mut out = format!("{file}:{line}:{col}: error: {}", self.message);
         if let Some(text) = source.lines().nth(line.saturating_sub(1) as usize) {
             // Keep tabs in the padding so that the caret lines up.

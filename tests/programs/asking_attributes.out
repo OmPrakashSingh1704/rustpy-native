@@ -1,0 +1,39 @@
+True False 5 1
+8
+True
+meow
+woof
+...
+[1, 2, 3, 'ab', 4]
+compute
+42 42
+f
+f
+f
+f
+f
+True False 5 False
+0 n n 
+None n None b
+True None False
+{'a': 1, 'b': None, 'c': 2} {'a': 1, 'b': None, 'c': 2, 'd': 'x'}
+a 1
+b None
+c 2
+d x
+x True 4 ['a', 'b', 'c', 'd'] {'a': 2, 'b': 3, 'c': 4} {'a': 2, 'b': 3, 'c': 4}
+a=1, b=None, c=2 a=1, b=None, c=2, d='x'
+{}
+{"a": 1, "b": "z", "c": 2}
+True False
+P(x=1, y='a') Q(x=1, y=2, z=[3]) True False
+{'a': 0} {'a': 1, 'b': 2}
+{'m': 2, 'c': 3, 'z': 1}
+['v', 'parent', 'kids'] 9
+{'b': 2, 'a': 1} ['b', 'a'] [1, 2] b a
+{'b': 2, 'a': 1, 'c': 1}
+True False
+{'two': 2} False two False
+['__class__', '__delattr__', '__dict__', '__dir__', '__doc__', '__eq__', '__firstlineno__', '__format__', '__ge__', '__getattribute__', '__getstate__', '__gt__', '__hash__', '__init__', '__init_subclass__', '__le__', '__lt__', '__module__', '__ne__', '__new__', '__reduce__', '__reduce_ex__', '__repr__', '__setattr__', '__sizeof__', '__static_attributes__', '__str__', '__subclasshook__', '__weakref__', 'go', 'k', 'x', 'zed']
+['__class__', '__delattr__', '__dict__', '__dir__', '__doc__', '__eq__', '__firstlineno__', '__format__', '__ge__', '__getattribute__', '__getstate__', '__gt__', '__hash__', '__init__', '__init_subclass__', '__le__', '__lt__', '__module__', '__ne__', '__new__', '__reduce__', '__reduce_ex__', '__repr__', '__setattr__', '__sizeof__', '__static_attributes__', '__str__', '__subclasshook__', '__weakref__', 'go', 'k']
+['go', 'k', 'x', 'zed'] 74 ['translate', 'upper', 'zfill'] True ['__bool__', '__class__']

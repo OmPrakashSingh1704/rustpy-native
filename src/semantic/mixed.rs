@@ -16,7 +16,7 @@ use super::*;
 use std::fmt::Display;
 
 /// What an operation gives for each combination of types.
-enum Arms {
+pub(super) enum Arms {
     /// Does the first if the condition holds.
     Branch(Expr, Box<Arms>, Box<Arms>),
     Value(Expr),
@@ -26,8 +26,8 @@ enum Arms {
 /// An operation that was typed for several types. The variables hold the
 /// operands meanwhile.
 pub(super) struct Split {
-    operands: Vec<(VarRef, Expr)>,
-    arms: Arms,
+    pub(super) operands: Vec<(VarRef, Expr)>,
+    pub(super) arms: Arms,
 }
 
 /// Says which error Python raises if an operation does not work for some types,
@@ -778,11 +778,11 @@ impl<'a> Analyzer<'a> {
     }
 
     /// The items of a value as a list. Of a dict, these are the keys.
-    pub(super) fn mixed_items(&mut self, cx: &Context, value: Expr) -> Result<Expr> {
+    pub(super) fn mixed_items(&mut self, cx: &Context, value: Expr, problem: &str) -> Result<Expr> {
         let pos = value.pos;
         let failure = |types: &[Type], _: &CompileError| match types[0] {
             Type::Class(_) | Type::Iterator(_) | Type::View(..) => None,
-            ty => Some(format!("TypeError: '{}' object is not iterable", ty.python_name())),
+            ty => Some(format!("TypeError: {}", problem.replace("{}", &ty.python_name()))),
         };
         let split = self.split(cx.instance, vec![value], pos, &failure, &mut |s, mut values| {
             let value = values.remove(0);
@@ -930,7 +930,10 @@ impl<'a> Analyzer<'a> {
             }
             cx.flow = before.clone();
             self.note(cx, &hidden("changed"), ty);
-            match self.block(cx, &statements) {
+            self.trying += 1;
+            let result = self.block(cx, &statements);
+            self.trying -= 1;
+            match result {
                 Ok(done) => {
                     worked = true;
                     after = join(after, cx.flow.take());

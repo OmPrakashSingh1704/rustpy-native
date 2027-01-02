@@ -11,6 +11,8 @@ Usage:
     natrix build --module FILE.py [-o OUTPUT]    compile to a module that Python can import
     natrix run [--check] FILE.py [ARGUMENT...]   compile and run; --check verifies
                                                  reference counting
+    natrix build|run --traceback ...             show the calls that led to an error, also
+                                                 in a program that never catches one
     natrix emit tokens|ast|ir|clif|asm FILE.py   print an intermediate stage";
 
 fn main() -> ExitCode {
@@ -28,20 +30,26 @@ fn main() -> ExitCode {
 
 fn cli() -> Result<ExitCode, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // It comes before the file. What follows is for the program.
+    let traceback = matches!(args[..], ["build" | "run", "--traceback", ..]);
+    if traceback {
+        args.remove(1);
+    }
     match args[..] {
         ["build", file] => {
             let output = Path::new(file).with_extension(std::env::consts::EXE_EXTENSION);
             if output == Path::new(file) {
                 return Err("the output would overwrite the source; choose a name with -o".into());
             }
-            build(file, &output, false)?;
+            build(file, &output, false, traceback)?;
             Ok(ExitCode::SUCCESS)
         }
         ["build", file, "-o", output] | ["build", "-o", output, file] => {
-            build(file, Path::new(output), false)?;
+            build(file, Path::new(output), false, traceback)?;
             Ok(ExitCode::SUCCESS)
         }
+        ["build", "--module", ..] if traceback => Err("--traceback is for programs, not for modules".into()),
         ["build", "--module", file] => {
             let ending = if cfg!(windows) { "pyd" } else { "abi3.so" };
             build_module(file, &Path::new(file).with_extension(ending))?;
@@ -56,7 +64,7 @@ fn cli() -> Result<ExitCode, String> {
             let (file, arguments) = rest[check as usize..].split_first().expect("checked");
             let dir = TempDir::new().map_err(|e| e.to_string())?;
             let program: PathBuf = dir.0.join("program").with_extension(std::env::consts::EXE_EXTENSION);
-            build(file, &program, check)?;
+            build(file, &program, check, traceback)?;
             let status = Command::new(&program).args(arguments).status().map_err(|e| format!("cannot run the program: {e}"))?;
             Ok(ExitCode::from(status.code().map_or(1, |c| if c == 0 { 0 } else { (c as u8).max(1) })))
         }
@@ -72,8 +80,9 @@ fn read(file: &str) -> Result<String, String> {
     std::fs::read_to_string(file).map_err(|e| format!("cannot read '{file}': {e}"))
 }
 
-fn build(file: &str, output: &Path, check: bool) -> Result<(), String> {
+fn build(file: &str, output: &Path, check: bool, traceback: bool) -> Result<(), String> {
     let mut sources = Sources::new(file, &read(file)?);
+    sources.traceback = traceback;
     let warnings = driver::build_files(&mut sources, output, check).map_err(|e| match e {
         BuildError::Source(e) => sources.render(&e),
         BuildError::Backend(message) => format!("error: {message}"),

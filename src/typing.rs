@@ -603,20 +603,23 @@ impl Walker<'_, '_> {
     }
 
     fn class(&mut self, def: &mut ClassDef, pos: Pos) -> Result<()> {
-        let (mut is_protocol, mut is_runtime) = (false, false);
-        let mut done = Ok(());
+        let (mut is_protocol, mut is_runtime, mut is_generic) = (false, false, false);
         def.decorators.retain(|decorator| {
             let name = decorator.dotted().and_then(|name| self.known(&name)).unwrap_or_default();
             is_runtime |= name == "runtime_checkable";
             !DECORATORS.contains(&name.as_str())
         });
-        def.bases.retain_mut(|(name, pos)| {
-            if let Some(option) = name.strip_prefix(OPTION) {
-                done = err(*pos, format!("the option '{option}' of a class is not supported yet"));
-            }
+        def.bases.retain_mut(|(name, _)| {
             match self.resolve(name) {
-                _ if name == GENERIC => return false,
-                Some(Meaning::Known(known)) if known == "Generic" => return false,
+                _ if name.starts_with(OPTION) => return false,
+                _ if name == GENERIC => {
+                    is_generic = true;
+                    return false;
+                }
+                Some(Meaning::Known(known)) if known == "Generic" => {
+                    is_generic = true;
+                    return false;
+                }
                 Some(Meaning::Known(known)) if known == "Protocol" => {
                     is_protocol = true;
                     return false;
@@ -626,11 +629,11 @@ impl Walker<'_, '_> {
             }
             true
         });
-        done?;
+        def.has_more |= is_generic || def.body.iter().any(|stmt| matches!(stmt.kind, StmtKind::Declare { .. }));
         if is_runtime && !is_protocol {
             return err(pos, "TypeError: @runtime_checkable can be only applied to protocol classes");
         }
-        def.decorators.iter_mut().try_for_each(|e| self.expr(e))?;
+        def.decorators.iter_mut().chain(def.options.iter_mut().map(|(_, value)| value)).try_for_each(|e| self.expr(e))?;
         if is_protocol {
             let mut members = HashSet::new();
             for stmt in &def.body {

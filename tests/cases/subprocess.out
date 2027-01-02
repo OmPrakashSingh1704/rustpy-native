@@ -1,0 +1,35 @@
+### run
+0
+3 'hi\n' 'err\n' python
+b'hi' b'' 0
+'ABC\n' None
+b'cba'
+Command '['python', '-c', 'import sys; sys.exit(2)']' returned non-zero exit status 2. 2 python None
+5 0 0
+6 1
+ok
+hi (4, '')
+'shell\n' echo shell
+### popen
+0
+abab
+
+None
+'cdcd\nefef\n' None 0 0 0
+1
+2
+0 python True
+True
+True
+waits 0.1
+### environment
+0
+5 True
+into file
+
+before
+inherit
+after
+sys
+pop
+

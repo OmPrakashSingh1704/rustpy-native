@@ -188,7 +188,7 @@ fn demote(function: &mut Function, globals: &[Ty], ret: &dyn Fn(FuncId) -> Ty) {
     }
 }
 
-fn register_type(instruction: &Instruction, locals: &[Ty], globals: &[Ty], ret: &dyn Fn(FuncId) -> Ty) -> Ty {
+pub(super) fn register_type(instruction: &Instruction, locals: &[Ty], globals: &[Ty], ret: &dyn Fn(FuncId) -> Ty) -> Ty {
     use Instruction::*;
     match instruction {
         LoadLocal { local, .. } if *local == GENERATOR => Ty::Ptr,
@@ -204,7 +204,7 @@ fn register_type(instruction: &Instruction, locals: &[Ty], globals: &[Ty], ret: 
 }
 
 /// Finds the variables that are needed from the start of each block on.
-fn live_locals(function: &Function) -> Vec<Vec<bool>> {
+pub(super) fn live_locals(function: &Function) -> Vec<Vec<bool>> {
     let mut live = vec![vec![false; function.locals.len()]; function.blocks.len()];
     let mut changed = true;
     while changed {

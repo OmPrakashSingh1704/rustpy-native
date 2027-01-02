@@ -12,35 +12,47 @@
 use crate::copies::{is_copied, original, Copies};
 use crate::error::{err, unversioned, CompileError, Pos, Result, ASYNCIO, BYTEARRAY, LIBRARY_FILES, LINE_BITS, LOCALS, MEMORYVIEW, MODULE_MARK, RANGE, SLICE, VERSION_MARK};
 use crate::lexer::{self, token::{Token, TokenKind}};
+use crate::formats;
+use crate::dispatch;
+use crate::enum_calls;
+use crate::getters;
 use crate::made_classes::{self, Registry};
+use crate::missing;
 use crate::named_tuples;
 use crate::parser::{self, ast::*, matching};
 use crate::patterns::{self, Texts};
 use crate::rebinding::{self, is_builtin, Flow, Meaning};
+use crate::testcases;
 use crate::typing;
-use crate::semantic::{assigned_names, global_names, local_classes, name_inner_classes, named_names, target_names};
+use crate::semantic::{attributes::ATTRIBUTES, assigned_names, global_names, local_classes, name_inner_classes, named_names, target_names};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const LIBRARY: &[(&str, &str)] = &[
     ("_builtins", include_str!("library/_builtins.py")),
+    ("_format", include_str!("library/_format.py")),
     ("_io", include_str!("library/_io.py")),
     ("_bytearray", include_str!("library/_bytearray.py")),
+    ("_groups", include_str!("library/_groups.py")),
     ("_maketrans", include_str!("library/_maketrans.py")),
     ("_mappingproxy", include_str!("library/_mappingproxy.py")),
-    ("abc", include_str!("library/abc.py")),
     ("_python", include_str!("library/_python.py")),
+    ("_object", include_str!("library/_object.py")),
     ("_range", include_str!("library/_range.py")),
+    ("abc", include_str!("library/abc.py")),
+    ("argparse", include_str!("library/argparse.py")),
     ("base64", include_str!("library/base64.py")),
     ("binascii", include_str!("library/binascii.py")),
     ("bisect", include_str!("library/bisect.py")),
-    ("contextlib", include_str!("library/contextlib.py")),
     ("cmath", include_str!("library/cmath.py")),
     ("collections", include_str!("library/collections.py")),
+    ("contextlib", include_str!("library/contextlib.py")),
     ("copy", include_str!("library/copy.py")),
     ("csv", include_str!("library/csv.py")),
     ("dataclasses", include_str!("library/dataclasses.py")),
     ("datetime", include_str!("library/datetime.py")),
+    ("decimal", include_str!("library/decimal.py")),
+    ("difflib", include_str!("library/difflib.py")),
     ("enum", include_str!("library/enum.py")),
     ("fnmatch", include_str!("library/fnmatch.py")),
     ("fractions", include_str!("library/fractions.py")),
@@ -51,24 +63,45 @@ const LIBRARY: &[(&str, &str)] = &[
     ("io", include_str!("library/io.py")),
     ("itertools", include_str!("library/itertools.py")),
     ("json", include_str!("library/json.py")),
+    ("logging", include_str!("library/logging.py")),
     ("math", include_str!("library/math.py")),
     ("operator", include_str!("library/operator.py")),
     ("os", include_str!("library/os.py")),
     ("os.path", include_str!("library/os_path.py")),
     ("pathlib", include_str!("library/pathlib.py")),
+    ("pprint", include_str!("library/pprint.py")),
+    ("queue", include_str!("library/queue.py")),
     ("random", include_str!("library/random.py")),
     ("re", include_str!("library/re.py")),
+    ("secrets", include_str!("library/secrets.py")),
     ("shutil", include_str!("library/shutil.py")),
-    ("string", include_str!("library/string.py")),
     ("statistics", include_str!("library/statistics.py")),
+    ("string", include_str!("library/string.py")),
+    ("struct", include_str!("library/struct.py")),
+    ("subprocess", include_str!("library/subprocess.py")),
     ("sys", include_str!("library/sys.py")),
     ("tempfile", include_str!("library/tempfile.py")),
     ("textwrap", include_str!("library/textwrap.py")),
     ("time", include_str!("library/time.py")),
+    ("traceback", include_str!("library/traceback.py")),
+    ("unittest", include_str!("library/unittest.py")),
+    ("uuid", include_str!("library/uuid.py")),
+    ("warnings", include_str!("library/warnings.py")),
+];
+
+/// Modules that a compiled program cannot have, and why.
+const IMPOSSIBLE: &[(&str, &str)] = &[
+    ("threading", "compiled programs have only one thread, because their objects cannot be used by two at a time; asyncio works, and subprocess can run programs at the same time"),
+    ("_thread", "compiled programs have only one thread"),
+    ("multiprocessing", "it starts other processes with functions of the program, which needs CPython; subprocess can run programs at the same time"),
+    ("concurrent", "compiled programs have only one thread; asyncio works, and subprocess can run programs at the same time"),
+    ("ctypes", "it calls functions whose types are only known when the program runs"),
+    ("inspect", "compiled programs do not contain their source"),
+    ("ast", "compiled programs do not contain a parser for Python"),
 ];
 
 /// Python finds these before files next to the program.
-const BUILT_IN: &[&str] = &["_builtins", "_bytearray", "_io", "_maketrans", "_mappingproxy", "_range", "cmath", "itertools", "math", "sys", "time"];
+const BUILT_IN: &[&str] = &["_builtins", "_bytearray", "_format", "_io", "_maketrans", "_mappingproxy", "_object", "_range", "cmath", "itertools", "math", "sys", "time"];
 
 /// Modules that only say something to other tools. Their names stay as they are.
 const TYPING: &[&str] = &["typing", "__future__", "collections.abc"];
@@ -94,6 +127,18 @@ const UNPACKING: &[(&str, Option<&str>)] = &[
     ("any", None),
     ("all", None),
     ("abs", None),
+    ("dict", Some("_dict_values")),
+    ("round", Some("_round_values")),
+    ("ord", None),
+    ("chr", None),
+    ("hash", None),
+    ("repr", None),
+    ("hex", None),
+    ("oct", None),
+    ("bin", None),
+    ("callable", None),
+    ("id", None),
+    ("ascii", None),
 ];
 
 /// The files of a program.
@@ -101,6 +146,8 @@ pub struct Sources {
     /// Where to look for modules. Without it, only library modules exist.
     folder: Option<PathBuf>,
     files: Vec<SourceFile>,
+    /// Whether errors show a traceback even if the program never catches one.
+    pub traceback: bool,
 }
 
 struct SourceFile {
@@ -121,7 +168,7 @@ impl Sources {
     /// A program that has no place, and so no other files.
     pub fn from_text(path: &str, text: &str) -> Sources {
         let main = SourceFile { number: 0, path: path.into(), name: String::new(), text: text.into() };
-        Sources { folder: None, files: vec![main] }
+        Sources { folder: None, files: vec![main], traceback: false }
     }
 
     fn file(&self, number: u32) -> &SourceFile {
@@ -139,6 +186,20 @@ impl Sources {
     pub fn imported(&self) -> Vec<(u32, String)> {
         let own = self.files.iter().filter(|file| (1..LIBRARY_FILES).contains(&file.number));
         own.map(|file| (file.number, file.name.clone())).collect()
+    }
+
+    /// The numbers, paths and hashes of the program's own files. Tracebacks show lines
+    /// of a file if it is still the same.
+    pub fn own(&self) -> Vec<(u32, String, i64)> {
+        // Must match the function of the runtime.
+        let hash = |text: &str| text.bytes().fold(0xCBF2_9CE4_8422_2325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100_0000_01B3));
+        let own = self.files.iter().filter(|file| file.number < LIBRARY_FILES && !file.path.is_empty());
+        // Python keeps the path of the main file as it was given.
+        let shown = |file: &SourceFile| match file.number {
+            0 => file.path.clone(),
+            _ => file.path.replace('/', std::path::MAIN_SEPARATOR_STR),
+        };
+        own.map(|file| (file.number, shown(file), hash(&file.text) as i64)).collect()
     }
 }
 
@@ -171,6 +232,8 @@ struct Unit {
     /// Functions and classes, and variables.
     definitions: HashSet<String>,
     variables: HashSet<String>,
+    /// Its own classes with their bases, if it can have tests.
+    classes: HashMap<String, Vec<String>>,
     texts: Texts,
     /// What its names mean in annotations.
     types: typing::Names,
@@ -202,8 +265,10 @@ struct Loader<'a> {
     /// Builtin names that imported modules use. If the main file uses one for
     /// something else, that gets an ending as well.
     builtins: HashSet<String>,
-    /// Modules imported in a function or block, which must have run before.
-    inner: Vec<(usize, Pos)>,
+    /// Modules imported in a function or block.
+    inner: HashSet<usize>,
+    /// Those of them that run where they are imported, see [`Loader::prepare_inner`].
+    dynamic: HashSet<usize>,
     /// Classes that every place gets a copy of, with the number of the module,
     /// and the copies that are needed.
     originals: HashMap<String, (usize, Stmt)>,
@@ -225,7 +290,8 @@ pub fn load(sources: &mut Sources, copies: &Copies) -> Result<Module> {
         units: Vec::new(),
         library: Vec::new(),
         builtins: HashSet::new(),
-        inner: Vec::new(),
+        inner: HashSet::new(),
+        dynamic: HashSet::new(),
         originals: HashMap::new(),
         registry: Registry::default(),
         copies,
@@ -242,12 +308,9 @@ pub fn load(sources: &mut Sources, copies: &Copies) -> Result<Module> {
     for unit in std::mem::take(&mut loader.library) {
         loader.place(unit, &mut body);
     }
+    loader.prepare_inner(main, &mut body)?;
     loader.place(main, &mut body);
-    for (unit, pos) in &loader.inner {
-        if !loader.units[*unit].placed {
-            return err(*pos, "import your own files at the top level of the program, not inside a function or block");
-        }
-    }
+    loader.finish_calls(&mut body);
     Ok(Module { body })
 }
 
@@ -383,6 +446,10 @@ impl Loader<'_> {
 
         typing::strip(&mut body);
         named_tuples::expand(&mut body)?;
+        if !library {
+            dispatch::expand(&mut body)?;
+            enum_calls::expand(&mut body)?;
+        }
 
         let (definitions, variables) = globals(&body);
         let unit = self.units.len();
@@ -393,6 +460,7 @@ impl Loader<'_> {
             body: Vec::new(),
             definitions,
             variables,
+            classes: HashMap::new(),
             texts: Texts::new(),
             types: typing::Names::new(),
             imports: HashMap::new(),
@@ -407,13 +475,33 @@ impl Loader<'_> {
                 self.find(module, Pos::default())?;
             }
         }
-        for (word, module) in [("range", "_range"), ("bytearray", "_bytearray"), ("memoryview", "_bytearray"), ("groupindex", "_mappingproxy")] {
-            if !library && tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == word)) {
+        // `except*` needs it too.
+        let has_star = tokens.windows(2).any(|pair| (&pair[0].kind, &pair[1].kind) == (&TokenKind::Except, &TokenKind::Star));
+        let is_group = |token: &Token| matches!(&token.kind, TokenKind::Identifier(name) if name == "ExceptionGroup" || name == "BaseExceptionGroup");
+        if self.units[unit].name != "_groups" && (has_star || tokens.iter().any(is_group)) {
+            self.find("_groups", Pos::default())?;
+        }
+        for (word, module) in [("range", "_range"), ("bytearray", "_bytearray"), ("memoryview", "_bytearray"), ("groupindex", "_mappingproxy"), ("format", "_format"), ("format_map", "_format")] {
+            if (!library || self.units[unit].name == "_bytearray" && word == "range") && tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == word)) {
                 self.find(module, Pos::default())?;
             }
         }
+        let is_object = |tokens: &[Token]| matches!(&tokens[0].kind, TokenKind::Identifier(name) if name == "object")
+            && tokens[1].kind == TokenKind::LeftParen && tokens[2].kind == TokenKind::RightParen;
+        if !library && tokens.windows(3).any(is_object) {
+            self.find("_object", Pos::default())?;
+        }
         if self.units[unit].name != "_builtins" {
             self.find("_builtins", Pos::default())?;
+        }
+        if !library {
+            missing::choose_blocks(&mut body);
+            let has_marks = tokens.iter().any(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == "unittest"));
+            let Unit { name, classes, .. } = &mut self.units[unit];
+            *classes = testcases::prepare(&mut body, if name.is_empty() { "__main__" } else { name }, has_marks)?;
+            missing::replace(&mut body, &mut |stmt| self.failure(unit, stmt))?;
+            let Unit { definitions, variables, .. } = &mut self.units[unit];
+            (*definitions, *variables) = globals(&body);
         }
         let mut imports = self.load_imports(unit, &body)?;
         if !library {
@@ -683,6 +771,28 @@ impl Loader<'_> {
         Some(rest.map_or(full.clone(), |rest| format!("{full}.{rest}")))
     }
 
+    /// Whether a class with a full name has tests for `unittest`.
+    fn is_test_case(&self, full: &str) -> bool {
+        full == format!("TestCase{MODULE_MARK}unittest") || self.units.iter().enumerate().any(|(unit, data)| {
+            let bases = data.classes.iter().filter(|(name, _)| self.mangled(unit, name) == full).flat_map(|(_, bases)| bases);
+            let found = bases.filter_map(|base| self.full_name(unit, base)).any(|base| base != full && self.is_test_case(&base));
+            found
+        })
+    }
+
+    /// The names of the classes with tests in the main file, as `dir` sorts them.
+    fn test_cases(&self) -> Vec<String> {
+        let main = &self.units[0];
+        let own = main.classes.keys().map(|name| (name.clone(), self.mangled(0, name)));
+        let imported = main.imports.iter().filter_map(|(name, binding)| match binding {
+            Binding::Name(full) => Some((name.clone(), full.clone())),
+            _ => None,
+        });
+        let mut found: Vec<_> = own.chain(imported).filter(|(_, full)| !full.ends_with("unittest") && self.is_test_case(full)).collect();
+        found.sort();
+        found.into_iter().map(|(_, full)| full).collect()
+    }
+
     /// The module with a full name, which is loaded if necessary.
     fn find(&mut self, name: &str, pos: Pos) -> Result<usize> {
         if let Some((parent, _)) = name.rsplit_once('.') {
@@ -702,9 +812,102 @@ impl Loader<'_> {
             self.sources.files.push(SourceFile { number, path: label.clone(), name: label, text: (*text).into() });
             return self.parse(name.into(), number, text, name == "os", true);
         }
+        if let Some((_, reason)) = IMPOSSIBLE.iter().find(|(known, _)| *known == name.split('.').next().unwrap_or(name)) {
+            return err(pos, format!("there is no module '{name}': {reason}"));
+        }
         let public: Vec<&str> = LIBRARY.iter().map(|(name, _)| *name).filter(|name| is_public(name)).collect();
         let public = public.join(", ");
         err(pos, format!("there is no module '{name}': neither a file next to the program, nor one of the supported library modules ({public})"))
+    }
+
+    /// Whether there is a module, which does not have to be loaded for that.
+    fn exists(&self, name: &str) -> bool {
+        let mut parts = name.split('.');
+        if TYPING.contains(&name) || name == "asyncio" {
+            return true;
+        }
+        let is_file = |name: &str| {
+            let Some(folder) = &self.sources.folder else { return false };
+            let place = folder.join(name.replace('.', "/"));
+            place.is_dir() || place.with_extension("py").is_file()
+        };
+        let mut so_far = String::new();
+        parts.all(|part| {
+            so_far = if so_far.is_empty() { part.into() } else { format!("{so_far}.{part}") };
+            LIBRARY.iter().any(|(known, _)| *known == so_far && is_public(known)) || is_file(&so_far)
+        })
+    }
+
+    /// Why an import statement fails, if it does because something does not exist.
+    fn failure(&mut self, unit: usize, stmt: &Stmt) -> Result<Option<missing::Failure>> {
+        let module = |name: &str| {
+            // The first part that is missing, as in Python.
+            let ends = name.match_indices('.').map(|(at, _)| at).chain([name.len()]);
+            let known = ends.map(|end| &name[..end]).find(|part| !self.exists(part));
+            known.map(|part| match part.rsplit_once('.') {
+                Some((parent, _)) if !self.is_package(parent) => format!("No module named '{part}'; '{parent}' is not a package"),
+                _ => format!("No module named '{part}'"),
+            })
+        };
+        let given = |item: &ImportedName, is_from: bool| match &item.alias {
+            Some(alias) => alias.clone(),
+            None if is_from => item.name.clone(),
+            None => item.name.split('.').next().expect("never empty").into(),
+        };
+        match &stmt.kind {
+            StmtKind::Import(names) => {
+                for (at, item) in names.iter().enumerate() {
+                    if let Some(message) = module(&item.name) {
+                        let before = (at > 0).then(|| StmtKind::Import(names[..at].to_vec()));
+                        let names = names[at..].iter().map(|item| given(item, false)).collect();
+                        return Ok(Some(missing::Failure { before, is_module: true, message, names }));
+                    }
+                }
+                Ok(None)
+            }
+            StmtKind::ImportFrom { level, module: source, names } => {
+                let full = self.absolute(unit, *level, source, stmt.pos)?;
+                if let Some(message) = module(&full) {
+                    let names = names.iter().map(|item| given(item, true)).collect();
+                    return Ok(Some(missing::Failure { before: None, is_module: true, message, names }));
+                }
+                if TYPING.contains(&full.as_str()) || names.iter().any(|item| item.name == "*") {
+                    return Ok(None);
+                }
+                for (at, item) in names.iter().enumerate() {
+                    let exists = if full == "asyncio" {
+                        check_asyncio_name(&item.name, item.pos).is_ok()
+                    } else {
+                        let source = self.find(&full, stmt.pos)?;
+                        self.units[source].package && self.exists(&format!("{full}.{}", item.name)) || self.member(source, &item.name, item.pos).is_ok()
+                    };
+                    if exists {
+                        continue;
+                    }
+                    let path = self.units.iter().find(|unit| unit.name == full && !unit.library).and_then(|_| self.path_of(&full));
+                    let message = format!("cannot import name '{}' from '{full}' ({})", item.name, path.unwrap_or("unknown location".into()));
+                    let kind = |names: &[ImportedName]| StmtKind::ImportFrom { level: *level, module: source.clone(), names: names.to_vec() };
+                    let before = (at > 0).then(|| kind(&names[..at]));
+                    let names = names[at..].iter().map(|item| given(item, true)).collect();
+                    return Ok(Some(missing::Failure { before, is_module: false, message, names }));
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn is_package(&self, name: &str) -> bool {
+        let own = self.sources.folder.as_ref().is_some_and(|folder| folder.join(name.replace('.', "/")).is_dir());
+        own
+    }
+
+    /// The path of a file of the program, as Python shows it.
+    fn path_of(&self, name: &str) -> Option<String> {
+        let place = self.sources.folder.as_ref()?.join(name.replace('.', "/"));
+        let file = if place.is_dir() { place.join("__init__.py") } else { place.with_extension("py") };
+        file.is_file().then_some(())?;
+        Some(std::path::absolute(file).ok()?.to_string_lossy().into_owned())
     }
 
     /// Looks for a module among the files of the program.
@@ -971,9 +1174,247 @@ impl Loader<'_> {
         for piece in std::mem::take(&mut self.units[unit].resolved) {
             match piece {
                 Piece::Stmt(stmt) => out.push(stmt),
+                Piece::Run(unit) if self.dynamic.contains(&unit) => out.push(self.run_call(unit, Pos::default())),
                 Piece::Run(unit) => self.place(unit, out),
             }
         }
+    }
+
+    /// A call of the function that runs a module when it is called for the first time.
+    fn run_call(&self, unit: usize, pos: Pos) -> Stmt {
+        let call = ExprKind::Call { function: self.mangled(unit, RUN), args: Vec::new(), keywords: Vec::new() };
+        Stmt { kind: StmtKind::Expr(Expr { kind: call, pos }), pos }
+    }
+
+    /// Decides when the modules run that functions and blocks import. If nobody can tell
+    /// whether a module has run, because it only defines things, it runs at the start.
+    /// If it is certainly imported at the top level before, it runs there. For others
+    /// there is a function.
+    fn prepare_inner(&mut self, main: usize, out: &mut Vec<Stmt>) -> Result<()> {
+        if self.inner.is_empty() {
+            return Ok(());
+        }
+        // Those that the others import at their top level come with them.
+        let mut all = self.inner.clone();
+        loop {
+            let runs = all.iter().flat_map(|unit| &self.units[*unit].resolved);
+            let more: HashSet<usize> = runs.filter_map(|piece| if let Piece::Run(unit) = piece { Some(*unit) } else { None }).collect();
+            let more: Vec<usize> = more.into_iter().filter(|unit| !self.units[*unit].library && *unit != main && !all.contains(unit)).collect();
+            if more.is_empty() {
+                break;
+            }
+            all.extend(more);
+        }
+        let (library, definitions) = self.known_names();
+        let known = Known { library: &library, definitions: &definitions, making: None };
+        let quiet = |unit: usize| {
+            self.units[unit].resolved.iter().all(|piece| match piece {
+                Piece::Stmt(stmt) => is_quiet(stmt, &known),
+                Piece::Run(_) => true,
+            })
+        };
+        let mut pure: HashSet<usize> = all.iter().copied().filter(|unit| quiet(*unit)).collect();
+        loop {
+            let runs_others = |unit: &usize| {
+                self.units[*unit].resolved.iter().any(|piece| matches!(piece, Piece::Run(other) if all.contains(other) && !pure.contains(other)))
+            };
+            let Some(unit) = pure.iter().copied().find(runs_others) else { break };
+            pure.remove(&unit);
+        }
+        let mut dynamic: HashSet<usize> = all.difference(&pure).copied().collect();
+        // What the main file imports before it does anything else.
+        let mut first = Vec::new();
+        for piece in &self.units[main].resolved {
+            match piece {
+                Piece::Stmt(stmt) if is_quiet(stmt, &known) => {}
+                Piece::Stmt(_) => break,
+                Piece::Run(unit) => first.push(*unit),
+            }
+        }
+        while let Some(unit) = first.first().copied() {
+            first.remove(0);
+            let runs = |unit: usize| self.units[unit].resolved.iter().filter_map(|piece| if let Piece::Run(unit) = piece { Some(*unit) } else { None });
+            let mut inside = vec![unit];
+            let mut at = 0;
+            while at < inside.len() {
+                let more: Vec<usize> = runs(inside[at]).filter(|unit| !inside.contains(unit)).collect();
+                inside.extend(more);
+                at += 1;
+            }
+            inside.retain(|unit| !self.units[*unit].library);
+            inside.iter().for_each(|unit| {
+                dynamic.remove(unit);
+            });
+            // While it runs, it can import others in functions.
+            if inside.iter().any(|unit| !quiet(*unit) && self.imports_inside(*unit)) {
+                break;
+            }
+        }
+        let mut units: Vec<usize> = pure.into_iter().collect();
+        units.sort();
+        for unit in units {
+            self.place(unit, out);
+        }
+        let mut units: Vec<usize> = dynamic.iter().copied().collect();
+        units.sort();
+        self.dynamic = dynamic;
+        for unit in units {
+            self.make_runner(unit, out)?;
+        }
+        Ok(())
+    }
+
+    /// Whether functions or blocks of a module import files of the program.
+    fn imports_inside(&self, unit: usize) -> bool {
+        let ending = format!("{RUN}{MODULE_MARK}");
+        fn calls(body: &[Stmt], ending: &str) -> bool {
+            body.iter().any(|stmt| {
+                matches!(&stmt.kind, StmtKind::Expr(Expr { kind: ExprKind::Call { function, .. }, .. }) if function.starts_with(ending))
+                    || match &stmt.kind {
+                        StmtKind::FunctionDef(FunctionDef { body, .. }) | StmtKind::ClassDef(ClassDef { body, .. }) => calls(body, ending),
+                        _ => stmt.parts().1.into_iter().any(|block| calls(block, ending)),
+                    }
+            })
+        }
+        self.units[unit].resolved.iter().any(|piece| matches!(piece, Piece::Stmt(stmt) if calls(std::slice::from_ref(stmt), &ending)))
+    }
+
+    /// What [`Known`] refers to.
+    fn known_names(&self) -> (HashSet<String>, HashSet<String>) {
+        let module = |unit: &Unit| unit.name.replace('.', "/");
+        let library = self.units.iter().filter(|unit| unit.library).map(module).collect();
+        let numbers = (0..self.units.len()).filter(|unit| !self.units[*unit].library);
+        let definitions = numbers.flat_map(|unit| {
+            let Unit { definitions, variables, .. } = &self.units[unit];
+            definitions.iter().filter(|name| !variables.contains(*name)).map(move |name| self.mangled(unit, name))
+        });
+        (library, definitions.collect())
+    }
+
+    /// Makes the function that runs a module. Functions and classes stay outside of it.
+    fn make_runner(&mut self, unit: usize, out: &mut Vec<Stmt>) -> Result<()> {
+        self.units[unit].placed = true;
+        let (library, definitions) = self.known_names();
+        let known = Known { library: &library, definitions: &definitions, making: None };
+        let done = self.mangled(unit, "if");
+        let mut inside = Vec::new();
+        for piece in std::mem::take(&mut self.units[unit].resolved) {
+            match piece {
+                Piece::Stmt(stmt) => match &stmt.kind {
+                    StmtKind::FunctionDef(_) | StmtKind::ClassDef(_) if is_quiet(&stmt, &known) => out.push(stmt),
+                    StmtKind::ClassDef(_) => {
+                        return err(stmt.pos, "this class needs something that runs with its file, which a function or block imports; import the file at the top level of the program");
+                    }
+                    _ => inside.push(stmt),
+                },
+                Piece::Run(other) if self.dynamic.contains(&other) => inside.push(self.run_call(other, Pos::default())),
+                Piece::Run(other) => self.place(other, out),
+            }
+        }
+        let pos = Pos::default();
+        let mut names = HashSet::new();
+        assigned_names(&inside, &mut names);
+        defined(&inside, &mut names);
+        let mut names: Vec<String> = names.into_iter().collect();
+        names.push(done.clone());
+        names.sort();
+        let flag = |value| StmtKind::Assign { name: done.clone(), annotation: None, value: Expr { kind: ExprKind::Bool(value), pos } };
+        out.push(Stmt { kind: flag(false), pos });
+        inside.insert(0, Stmt { kind: flag(true), pos });
+        let is_new = ExprKind::Unary { op: UnaryOp::Not, operand: Box::new(Expr { kind: ExprKind::Name(done.clone()), pos }) };
+        let body = vec![
+            Stmt { kind: StmtKind::Global(names), pos },
+            Stmt { kind: StmtKind::If { condition: Expr { kind: is_new, pos }, body: inside, else_body: Vec::new() }, pos },
+        ];
+        let def = FunctionDef { name: self.mangled(unit, RUN), params: Vec::new(), body, is_async: false, decorators: Vec::new() };
+        out.push(Stmt { kind: StmtKind::FunctionDef(def), pos });
+        Ok(())
+    }
+
+    /// Removes the calls for modules that have run before.
+    fn finish_calls(&self, body: &mut [Stmt]) {
+        if self.inner.is_empty() {
+            return;
+        }
+        let kept: HashSet<String> = self.dynamic.iter().map(|unit| self.mangled(*unit, RUN)).collect();
+        fn walk(body: &mut [Stmt], start: &str, kept: &HashSet<String>) {
+            for stmt in body {
+                match &mut stmt.kind {
+                    StmtKind::Expr(Expr { kind: ExprKind::Call { function, .. }, .. }) if function.starts_with(start) && !kept.contains(function) => {
+                        stmt.kind = StmtKind::Pass;
+                    }
+                    StmtKind::FunctionDef(FunctionDef { body, .. }) | StmtKind::ClassDef(ClassDef { body, .. }) => walk(body, start, kept),
+                    kind => kind.blocks_mut().into_iter().for_each(|block| walk(block, start, kept)),
+                }
+            }
+        }
+        walk(body, &format!("{RUN}{MODULE_MARK}"), &kept);
+    }
+}
+
+/// The function that runs a module, and with `if` the variable that says whether it did.
+/// No program can use these names.
+const RUN: &str = "import";
+
+/// The functions and classes that are the same all the time.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    /// The names of library modules.
+    library: &'a HashSet<String>,
+    /// Those of the program's own files.
+    definitions: &'a HashSet<String>,
+    /// The class that is being defined, if nobody can see how its objects are made.
+    making: Option<&'a str>,
+}
+
+impl Known<'_> {
+    /// Whether calling it does nothing that anyone can see. That is true for what a module
+    /// of the library offers for the top level of a file.
+    fn is_library(&self, name: &str) -> bool {
+        name.split_once(MODULE_MARK).is_some_and(|(_, module)| self.library.contains(module))
+    }
+
+    fn is_known(&self, name: &str) -> bool {
+        self.is_library(name) || self.definitions.contains(name) || is_builtin(name)
+    }
+}
+
+/// Whether nobody can tell when a statement runs: a definition, or an assignment of
+/// something that does not change.
+fn is_quiet(stmt: &Stmt, known: &Known) -> bool {
+    fn value(e: &Expr, known: &Known) -> bool {
+        let is_allowed = match &e.kind {
+            ExprKind::Call { function, .. } => known.is_library(function) || known.making.is_some_and(|class| class == function),
+            ExprKind::Lambda(def) => return def.params.iter().filter_map(|param| param.default.as_ref()).all(|e| value(e, known)),
+            ExprKind::Name(name) => known.is_known(name),
+            ExprKind::MethodCall { .. } | ExprKind::CallValue { .. } | ExprKind::Attribute { .. } | ExprKind::Index { .. } | ExprKind::Slice { .. }
+            | ExprKind::Named { .. } | ExprKind::Comprehension { .. } | ExprKind::Generator { .. } => false,
+            ExprKind::Binary { op, .. } => !matches!(op, BinaryOp::Div | BinaryOp::FloorDiv | BinaryOp::Mod),
+            _ => true,
+        };
+        is_allowed && e.children().into_iter().all(|child| value(child, known))
+    }
+    match &stmt.kind {
+        StmtKind::FunctionDef(def) => {
+            def.decorators.is_empty() && def.params.iter().filter_map(|param| param.default.as_ref()).all(|e| value(e, known))
+        }
+        // What the loader has added to a class has its position.
+        StmtKind::ClassDef(def) => {
+            // The members of an enumeration are objects of it.
+            let makes = |inner: &Stmt| inner.pos != stmt.pos && matches!(&inner.kind, StmtKind::FunctionDef(def) if ["__init__", "__new__"].contains(&&*def.name));
+            let making = if def.body.iter().any(makes) { None } else { Some(def.name.as_str()) };
+            let known = &Known { making, ..*known };
+            def.decorators.iter().all(|e| matches!(&e.kind, ExprKind::Name(name) | ExprKind::Call { function: name, .. } if known.is_library(name)) && value(e, known))
+                && def.body.iter().all(|inner| match &inner.kind {
+                    StmtKind::FunctionDef(method) => {
+                        method.params.iter().filter_map(|param| param.default.as_ref()).all(|e| value(e, known))
+                    }
+                    _ => inner.pos == stmt.pos || is_quiet(inner, known),
+                })
+        }
+        StmtKind::Assign { value: e, .. } | StmtKind::Expr(e) => value(e, known),
+        StmtKind::Pass | StmtKind::Import(_) | StmtKind::ImportFrom { .. } | StmtKind::Global(_) => true,
+        _ => false,
     }
 }
 
@@ -1254,6 +1695,12 @@ impl<'l, 'a> Resolver<'l, 'a> {
         if name == "open" {
             return Some(Binding::Name(format!("open{MODULE_MARK}_io")));
         }
+        if matches!(name, "IOError" | "EnvironmentError") || name == "WindowsError" && cfg!(windows) {
+            return Some(Binding::Name("OSError".into()));
+        }
+        if let ("ExceptionGroup" | "BaseExceptionGroup", true) = (name, self.loader.units.iter().any(|unit| unit.name == "_groups")) {
+            return Some(Binding::Name(format!("{name}{MODULE_MARK}_groups")));
+        }
         if name == "slice" && self.loader.units[self.unit].name != "_builtins" {
             return Some(Binding::Name(SLICE.into()));
         }
@@ -1290,6 +1737,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             Some(Binding::Name(new)) => {
                 *name = new;
                 named_tuples::check(name, pos)?;
+                dispatch::check(name, pos)?;
                 made_classes::check(name, pos)?;
                 self.choose_copy(name, pos);
             }
@@ -1348,6 +1796,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
             Some(Binding::Module(unit)) => match self.loader.member(unit, name, pos)? {
                 Binding::Name(mut name) => {
                     named_tuples::check(&name, pos)?;
+                    dispatch::check(&name, pos)?;
                     made_classes::check(&name, pos)?;
                     self.choose_copy(&mut name, pos);
                     Ok(Some(name))
@@ -1412,11 +1861,51 @@ impl<'l, 'a> Resolver<'l, 'a> {
         Ok(out)
     }
 
-    /// Chooses the variant of a function of `re` that fits its pattern.
-    fn choose_variant(&mut self, function: &mut String, args: &[Expr], keywords: &[(String, Expr)]) {
+    /// Puts a function in place of a builtin that gets its first arguments from `partial`.
+    fn bind_builtin(&self, function: &str, args: &mut Vec<Expr>, keywords: &mut Vec<(String, Expr)>, pos: Pos) {
+        if function != format!("partial{MODULE_MARK}functools") {
+            return;
+        }
+        if let Some(Expr { kind: ExprKind::Name(name), .. }) = args.first() {
+            if self.is_builtin(name) {
+                getters::bind(args, keywords, pos);
+            }
+        }
+    }
+
+    /// Chooses the variant of a function of `re` that fits its pattern, and does the same
+    /// for the formats of `struct`.
+    fn choose_variant(&mut self, function: &mut String, args: &[Expr], keywords: &mut Vec<(String, Expr)>, pos: Pos) {
+        if *function == format!("BaseExceptionGroup{MODULE_MARK}_groups") && self.loader.units[self.unit].name != "_groups" {
+            // It makes an ExceptionGroup if it can.
+            *function = format!("_make_group{MODULE_MARK}_groups");
+        }
+        if testcases::COLLECTING.contains(&function.as_str()) && !keywords.iter().any(|(name, _)| name == "_cases") {
+            let name = |name: String| Expr { kind: ExprKind::Name(name), pos };
+            let cases = self.loader.test_cases();
+            if !cases.is_empty() {
+                keywords.insert(0, ("_cases".into(), Expr { kind: ExprKind::List(cases.into_iter().map(name).collect()), pos }));
+            }
+            for (argument, function) in [("_before", "setUpModule"), ("_after", "tearDownModule")] {
+                if self.loader.is_global(0, function) {
+                    keywords.insert(0, (argument.into(), name(self.loader.mangled(0, function))));
+                }
+            }
+        }
+        let name = original(function).unwrap_or(function);
+        formats::choose(name, args, keywords, pos, &mut |name| patterns::constant(name, &mut |name| self.constant(name, 0)));
         if patterns::has_variants(function) {
             patterns::choose(function, args, keywords, &mut |name| self.constant(name, 0));
         }
+    }
+
+    /// Code that takes the place of some calls.
+    fn replace_call(&self, function: &str, args: &[Expr], keywords: &[(String, Expr)], pos: Pos) -> Result<Option<ExprKind>> {
+        let found = formats::replace(function, args, keywords, pos).or_else(|| formats::decimal(function, args, keywords, pos));
+        if found.is_some() {
+            return Ok(found);
+        }
+        getters::replace(function, args, keywords, pos)
     }
 
     /// Whether a mode for `open` can be one for text, and one for bytes.
@@ -1439,10 +1928,19 @@ impl<'l, 'a> Resolver<'l, 'a> {
 
     /// Chooses the variant of `open` that fits its mode.
     fn choose_open(&self, function: &mut String, args: &[Expr], keywords: &[(String, Expr)]) {
-        if function != "open¦_io" {
+        let is_temporary = function == "NamedTemporaryFile¦tempfile";
+        if function != "open¦_io" && !is_temporary {
             return;
         }
-        let mode = args.get(1).or(keywords.iter().find(|(name, _)| name == "mode").map(|(_, mode)| mode));
+        let place = if is_temporary { 0 } else { 1 };
+        let mode = args.get(place).or(keywords.iter().find(|(name, _)| name == "mode").map(|(_, mode)| mode));
+        if is_temporary {
+            // Only a mode that is clearly for text makes a file for text.
+            if !matches!(mode.map(|mode| self.possible_modes(mode)), Some((true, false))) {
+                *function = "_BinaryTemporaryFile¦tempfile".into();
+            }
+            return;
+        }
         match mode.map(|mode| self.possible_modes(mode)) {
             Some((true, true)) => *function = "_open_any¦_io".into(),
             Some((false, _)) => *function = "_open_binary¦_io".into(),
@@ -1533,7 +2031,8 @@ impl<'l, 'a> Resolver<'l, 'a> {
             }
             for unit in self.loader.run_by(self.unit, &stmt)? {
                 if !self.loader.units[unit].library {
-                    self.loader.inner.push((unit, pos));
+                    self.loader.inner.insert(unit);
+                    out.push(self.loader.run_call(unit, pos));
                 }
             }
             out.push(Stmt { kind: StmtKind::Pass, pos });
@@ -1547,7 +2046,8 @@ impl<'l, 'a> Resolver<'l, 'a> {
 
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         let pos = stmt.pos;
-        if let StmtKind::Expr(e) = &stmt.kind {
+        if let StmtKind::Expr(e) = &mut stmt.kind {
+            self.computed_attribute(e)?;
             if let Some((object, name, Some(value))) = self.named_attribute(e)? {
                 stmt.kind = self.set_attribute(object, name, value, pos);
             }
@@ -1641,6 +2141,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 self.target(target)?;
             }
             StmtKind::For { target, iterable, body, else_body } => {
+                self.mark_vars(iterable);
                 self.expr(iterable)?;
                 self.target(target)?;
                 self.block(body)?;
@@ -1706,7 +2207,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
 
     fn class_parts(&mut self, def: &mut ClassDef, around: Option<&HashSet<String>>) -> Result<()> {
         self.scopes.push(around.into_iter().flatten().map(|name| (name.clone(), Local::Variable)).collect());
-        let mut done = def.decorators.iter_mut().try_for_each(|e| self.expr(e));
+        let mut done = def.decorators.iter_mut().chain(def.options.iter_mut().map(|(_, value)| value)).try_for_each(|e| self.expr(e));
         for (base, pos) in &mut def.bases {
             let no_variables = std::mem::replace(&mut self.no_variables, true);
             done = done.and_then(|()| self.dotted(base, *pos));
@@ -1721,6 +2222,12 @@ impl<'l, 'a> Resolver<'l, 'a> {
         for stmt in &def.body {
             if let StmtKind::FunctionDef(FunctionDef { name, .. }) | StmtKind::ClassDef(ClassDef { name, .. }) = &stmt.kind {
                 names.insert(name.clone());
+            }
+        }
+        if def.bases.iter().any(|(base, _)| *base == format!("Random{MODULE_MARK}random")) && !self.loader.units[self.unit].library {
+            // The other methods would not use them.
+            if let Some(name) = ["random", "getrandbits"].iter().find(|name| names.contains(**name)) {
+                return err(def.bases[0].1, format!("a class that derives from random.Random cannot have its own method '{name}'"));
             }
         }
         let scope = || names.iter().map(|name| (name.clone(), Local::Variable)).collect();
@@ -1898,25 +2405,33 @@ impl<'l, 'a> Resolver<'l, 'a> {
         !self.is_defined(name) && !self.loader.units[self.unit].imports.contains_key(name)
     }
 
+    /// Whether there can be an `argparse.Namespace`.
+    fn has_namespaces(&self) -> bool {
+        self.loader.units.iter().any(|unit| unit.library && unit.name == "argparse")
+    }
+
     /// The parts of `getattr(object, "name")` or `setattr(object, "name", value)`.
     fn named_attribute(&self, expr: &Expr) -> Result<Option<(Expr, String, Option<Expr>)>> {
         let ExprKind::Call { function, args, keywords } = &expr.kind else { return Ok(None) };
         let (count, form) = match &function[..] {
             "getattr" => (2, "getattr(object, \"name\")"),
             "setattr" => (3, "setattr(object, \"name\", value)"),
-            "hasattr" => (0, ""),
             _ => return Ok(None),
         };
-        if !self.is_builtin(function) {
+        let is_notes = args.get(1).is_some_and(|name| matches!(&name.kind, ExprKind::Str(name) if name == "__notes__"));
+        if !self.is_builtin(function) || is_notes && function != "setattr" {
             return Ok(None);
         }
-        if count == 0 {
-            return err(expr.pos, "hasattr() is not supported yet");
-        }
         if args.len() != count || !keywords.is_empty() || args.iter().any(|arg| matches!(arg.kind, ExprKind::Starred(_))) {
+            if count == 2 && args.len() == 3 && keywords.is_empty() {
+                return Ok(None);
+            }
             return err(expr.pos, format!("{function}() is only supported as in {form}"));
         }
         let ExprKind::Str(name) = &args[1].kind else {
+            if count == 3 && self.has_namespaces() {
+                return Ok(None);
+            }
             return err(args[1].pos, format!("the name of the attribute must be written out, as in {form}"));
         };
         // Python changes some other letters in names, but not in this text.
@@ -1926,6 +2441,120 @@ impl<'l, 'a> Resolver<'l, 'a> {
             return err(args[1].pos, format!("{function}() does not support the name {name:?}"));
         }
         Ok(Some((args[0].clone(), name.clone(), args.get(2).cloned())))
+    }
+
+    /// Marks a call of `getattr` and the like with a name that is not written out, for
+    /// `semantic/attributes.rs`.
+    fn computed_attribute(&self, expr: &mut Expr) -> Result<()> {
+        let ExprKind::Call { function, args, keywords } = &mut expr.kind else { return Ok(()) };
+        let counts = match &function[..] {
+            "getattr" => 2..=3,
+            "hasattr" => 2..=2,
+            "setattr" => 3..=3,
+            "delattr" => 2..=2,
+            _ => return Ok(()),
+        };
+        if !self.is_builtin(function) || matches!(args.get(1), Some(Expr { kind: ExprKind::Str(_), .. })) && function != "delattr" {
+            return Ok(());
+        }
+        if !counts.contains(&args.len()) || !keywords.is_empty() || args.iter().any(|arg| matches!(arg.kind, ExprKind::Starred(_))) {
+            return err(expr.pos, format!("TypeError: {function}() does not accept these arguments"));
+        }
+        *function = format!("{ATTRIBUTES}{function}");
+        Ok(())
+    }
+
+    /// `hasattr(object, "name")`, or `getattr(object, "name", default)`. The answer is known
+    /// here for modules. Otherwise this only checks the form.
+    fn asked_attribute(&mut self, expr: &mut Expr) -> Result<()> {
+        let pos = expr.pos;
+        let ExprKind::Call { function, args, keywords } = &mut expr.kind else { return Ok(()) };
+        let has_default = match &function[..] {
+            "hasattr" => false,
+            "getattr" if args.len() == 3 => true,
+            _ => return Ok(()),
+        };
+        if !self.is_builtin(function) {
+            return Ok(());
+        }
+        let form = if has_default { "getattr(object, \"name\", default)" } else { "hasattr(object, \"name\")" };
+        if args.len() != 2 + has_default as usize || !keywords.is_empty() || args.iter().any(|arg| matches!(arg.kind, ExprKind::Starred(_))) {
+            return err(pos, format!("{function}() is only supported as in {form}"));
+        }
+        let ExprKind::Str(name) = &args[1].kind else {
+            return err(args[1].pos, format!("the name of the attribute must be written out, as in {form}"));
+        };
+        let Some(binding) = self.module(&args[0])? else { return Ok(()) };
+        let Binding::Module(unit) = binding else { return Ok(()) };
+        let exists = self.loader.member(unit, name, pos).is_ok();
+        if !exists && self.loader.units[unit].library {
+            return err(pos, format!("whether the module '{}' has '{name}' is not known here", self.loader.units[unit].name));
+        }
+        expr.kind = match (has_default, exists) {
+            (false, exists) => ExprKind::Bool(exists),
+            (true, true) => ExprKind::Attribute { object: Box::new(args[0].clone()), name: name.clone() },
+            (true, false) => args.remove(2).kind,
+        };
+        Ok(())
+    }
+
+    /// Marks `vars(object)` in places that only look at the dict, and do not keep it.
+    /// Python gives the dict of the object itself, but here it is a new one.
+    fn mark_vars(&self, expr: &mut Expr) {
+        if let ExprKind::Call { function, args, keywords } = &mut expr.kind {
+            if function == "vars" && args.len() == 1 && keywords.is_empty() && self.is_builtin("vars") {
+                *function = "vars@now".into();
+            }
+        }
+    }
+
+    /// Does that for the parts of an expression.
+    fn mark_parts(&self, expr: &mut Expr) {
+        const READERS: &[&str] = &["print", "len", "dict", "list", "tuple", "set", "sorted", "str", "repr", "bool", "ascii", "format", "enumerate", "max", "min", "any", "all"];
+        match &mut expr.kind {
+            ExprKind::Index { base, .. } => self.mark_vars(base),
+            ExprKind::MethodCall { object, method, args, .. } => {
+                if ["items", "keys", "values", "get", "copy"].contains(&method.as_str()) {
+                    self.mark_vars(object);
+                }
+                if ["dumps", "dump", "join", "update", "pprint", "format_map"].contains(&method.as_str()) {
+                    args.iter_mut().for_each(|arg| self.mark_vars(arg));
+                }
+            }
+            ExprKind::Call { function, args, .. } if READERS.contains(&function.as_str()) && self.is_builtin(function) => {
+                args.iter_mut().for_each(|arg| self.mark_vars(arg));
+            }
+            ExprKind::Compare { first, rest } => {
+                self.mark_vars(first);
+                rest.iter_mut().for_each(|(_, value)| self.mark_vars(value));
+            }
+            ExprKind::Contains { container, .. } => self.mark_vars(container),
+            ExprKind::Binary { left, right, op: BinaryOp::BitOr } => {
+                self.mark_vars(left);
+                self.mark_vars(right);
+            }
+            ExprKind::FString(parts) => parts.iter_mut().for_each(|part| {
+                if let FStringPart::Value { value, .. } = part {
+                    self.mark_vars(value);
+                }
+            }),
+            ExprKind::Dict(items) => items.iter_mut().for_each(|(key, _)| {
+                if let ExprKind::Starred(dict) = &mut key.kind {
+                    self.mark_vars(dict);
+                }
+            }),
+            _ => {}
+        }
+        if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } | ExprKind::CallValue { args, .. } | ExprKind::List(args) | ExprKind::Tuple(args) | ExprKind::Set(args) = &mut expr.kind {
+            for arg in args {
+                if let ExprKind::Starred(value) = &mut arg.kind {
+                    self.mark_vars(value);
+                }
+            }
+        }
+        if let ExprKind::Call { keywords, .. } | ExprKind::MethodCall { keywords, .. } | ExprKind::CallValue { keywords, .. } = &mut expr.kind {
+            keywords.iter_mut().filter(|(name, _)| name == "**").for_each(|(_, dict)| self.mark_vars(dict));
+        }
     }
 
     /// `object.name = value`, but with the object evaluated first.
@@ -1985,6 +2614,29 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 }).collect();
             }
         }
+        if let ExprKind::Call { function, args, keywords } = &mut expr.kind {
+            let count = args.len();
+            // Exceptions only have this if there is a note.
+            let helper = match (function.as_str(), count) {
+                ("hasattr", 2) => "_has_notes",
+                ("getattr", 3) => "_notes_or",
+                _ => "",
+            };
+            if !helper.is_empty() && self.is_builtin(function) && matches!(&args[1].kind, ExprKind::Str(name) if name == "__notes__") {
+                args.remove(1);
+                *function = format!("{helper}{MODULE_MARK}_builtins");
+            }
+            // For the objects that keep their attributes in a dict.
+            let method = match function.as_str() {
+                "setattr" if count == 3 => "_set_attribute",
+                "vars" if count == 1 => "_vars",
+                _ => "",
+            };
+            if !method.is_empty() && self.is_builtin(function) && self.has_namespaces() && keywords.is_empty() && is_plain(args) {
+                let object = Box::new(args.remove(0));
+                expr.kind = ExprKind::MethodCall { object, method: method.into(), args: std::mem::take(args), keywords: Vec::new() };
+            }
+        }
         // Where only one unpacked value is possible, what follows it joins it.
         let joins = match &expr.kind {
             ExprKind::Call { function, .. } => !["print", "zip", "max", "min"].iter().any(|name| is_builtin(function, name)),
@@ -2033,6 +2685,66 @@ impl<'l, 'a> Resolver<'l, 'a> {
                 let Some(Expr { kind: ExprKind::Starred(rows), .. }) = args.pop() else { unreachable!("checked before") };
                 expr.kind = call("_zip_rows", vec![*rows]);
             }
+            ExprKind::Call { function, args, keywords } if is_builtin(function, "object") && args.is_empty() && keywords.is_empty() => {
+                expr.kind = ExprKind::Call { function: format!("object{MODULE_MARK}_object"), args: Vec::new(), keywords: Vec::new() };
+            }
+            ExprKind::Call { function, args, keywords } if is_builtin(function, "iter") && keywords.is_empty() && args.len() == 2 && is_plain(args) => {
+                expr.kind = call("_call_until", std::mem::take(args));
+            }
+            ExprKind::Call { function, args, keywords } if is_builtin(function, "map") && keywords.is_empty() && args.len() == 2 && is_plain(&args[..1]) && !is_plain(args) => {
+                let Some(Expr { kind: ExprKind::Starred(rows), .. }) = args.pop() else { unreachable!("checked before") };
+                args.push(Expr { kind: call("_zip_rows", vec![*rows]), pos });
+                if let ExprKind::Name(name) = &args[0].kind {
+                    if self.is_builtin(name) && rebinding::is_builtin(name) {
+                        // Builtins only take unpacked arguments where they are called.
+                        let at = args[0].pos;
+                        let new = |kind| Expr { kind, pos: at };
+                        let values = new(ExprKind::Starred(Box::new(new(ExprKind::Name("values".into())))));
+                        let result = new(ExprKind::Call { function: name.clone(), args: vec![values], keywords: Vec::new() });
+                        args[0].kind = ExprKind::Lambda(Box::new(FunctionDef {
+                            name: "<lambda>".into(),
+                            params: vec![Param { name: "values".into(), kind: ParamKind::Rest, annotation: None, default: None }],
+                            body: vec![Stmt { kind: StmtKind::Return(Some(result)), pos: at }],
+                            is_async: false,
+                            decorators: Vec::new(),
+                        }));
+                    }
+                }
+                expr.kind = call("_map_rows", std::mem::take(args));
+            }
+            ExprKind::Call { function, args, keywords } if is_builtin(function, "dict") && !keywords.is_empty() && args.len() < 2 => {
+                let text = |name| Expr { kind: ExprKind::Str(name), pos };
+                let mut named: Option<Expr> = None;
+                let mut plain = Vec::new();
+                let join = |named: &mut Option<Expr>, part| {
+                    *named = Some(match named.take() {
+                        Some(before) => Expr { kind: call("_join_named", vec![before, part]), pos },
+                        None => part,
+                    });
+                };
+                for (name, value) in std::mem::take(keywords) {
+                    if name != "**" {
+                        plain.push((text(name), value));
+                        continue;
+                    }
+                    if !plain.is_empty() {
+                        join(&mut named, Expr { kind: ExprKind::Dict(std::mem::take(&mut plain)), pos });
+                    }
+                    join(&mut named, Expr { kind: call("_named", vec![value]), pos });
+                }
+                if !plain.is_empty() {
+                    join(&mut named, Expr { kind: ExprKind::Dict(plain), pos });
+                }
+                let named = named.expect("there are keywords");
+                expr.kind = match args.is_empty() {
+                    true => named.kind,
+                    false => {
+                        let mut given = Expr { kind: ExprKind::Call { function: "dict".into(), args: std::mem::take(args), keywords: Vec::new() }, pos };
+                        self.replace_builtin(&mut given);
+                        call("_merge", vec![given, named])
+                    }
+                };
+            }
             ExprKind::Call { function, args, keywords } if UNPACKING.iter().any(|(name, _)| is_builtin(function, name)) && !is_plain(args) => {
                 let (_, new) = UNPACKING.iter().find(|(name, _)| name == function).expect("just checked");
                 match new {
@@ -2044,6 +2756,27 @@ impl<'l, 'a> Resolver<'l, 'a> {
                         self.replace_builtin(expr);
                     }
                 }
+            }
+            ExprKind::Call { function, args, keywords }
+                if ["max", "min"].iter().any(|name| is_builtin(function, name)) && args.len() == 1 && is_plain(args)
+                    && keywords.iter().any(|(name, _)| name == "default") && keywords.iter().all(|(name, _)| name == "default" || name == "key") =>
+            {
+                if matches!(&args[0].kind, ExprKind::List(items) if items.is_empty()) && keywords.len() == 1 {
+                    *expr = keywords.remove(0).1;
+                    return;
+                }
+                let is_max = function == "max";
+                // The order of the options does not matter for what they usually are.
+                let by_key = keywords.iter().position(|(name, _)| name == "key").map(|at| keywords.remove(at).1).filter(|key| key.kind != ExprKind::None);
+                args.extend(by_key);
+                let name = match (is_max, args.len()) {
+                    (true, 1) => "_largest_or",
+                    (false, 1) => "_smallest_or",
+                    (true, _) => "_largest_by_or",
+                    (false, _) => "_smallest_by_or",
+                };
+                args.extend(keywords.pop().map(|(_, default)| default));
+                expr.kind = call(name, std::mem::take(args));
             }
             ExprKind::Call { function, args, keywords } if ["max", "min"].iter().any(|name| is_builtin(function, name)) && !is_plain(args) => {
                 let key = match &mut keywords[..] {
@@ -2115,6 +2848,9 @@ impl<'l, 'a> Resolver<'l, 'a> {
 
     fn expr(&mut self, expr: &mut Expr) -> Result<()> {
         let pos = expr.pos;
+        self.computed_attribute(expr)?;
+        self.mark_parts(expr);
+        self.asked_attribute(expr)?;
         match self.named_attribute(expr)? {
             Some((_, _, Some(_))) => return err(pos, "setattr() is only supported as a statement of its own"),
             Some((object, name, None)) => expr.kind = ExprKind::Attribute { object: Box::new(object), name },
@@ -2124,6 +2860,11 @@ impl<'l, 'a> Resolver<'l, 'a> {
             ExprKind::Integer(_) | ExprKind::BigInteger(_) | ExprKind::Float(_) | ExprKind::Imaginary(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Bool(_) | ExprKind::None => {}
             ExprKind::Name(name) if name == "__name__" && self.unit != 0 && !self.is_defined(name) => {
                 expr.kind = ExprKind::Str(self.loader.units[self.unit].name.clone());
+            }
+            ExprKind::Name(name) if name == "__file__" && !self.is_defined(name) => {
+                let path = PathBuf::from(&self.loader.sources.file(pos.file()).path);
+                let whole = std::path::absolute(&path).unwrap_or(path);
+                expr.kind = ExprKind::Str(whole.to_string_lossy().into_owned());
             }
             ExprKind::Name(name) => {
                 self.name(name, pos)?;
@@ -2168,18 +2909,21 @@ impl<'l, 'a> Resolver<'l, 'a> {
                     }
                     args.push(Expr { kind: ExprKind::Dict(items.map(|(name, value)| (text(name), value)).collect()), pos });
                 }
-                self.choose_variant(function, args, keywords);
+                self.choose_variant(function, args, keywords, pos);
                 self.choose_open(function, args, keywords);
                 self.exprs(args)?;
                 keywords.iter_mut().try_for_each(|(_, e)| self.expr(e))?;
+                self.bind_builtin(function, args, keywords, pos);
                 if made_classes::is_method(function, args) {
                     expr.kind = made_classes::method_call(function, std::mem::take(args), std::mem::take(keywords));
+                } else if let Some(kind) = self.replace_call(function, args, keywords, pos)? {
+                    expr.kind = kind;
                 }
             }
             ExprKind::MethodCall { object, method, args, keywords } => {
                 let mut member = self.member(object, method, pos)?;
                 if let Some(function) = &mut member {
-                    self.choose_variant(function, args, keywords);
+                    self.choose_variant(function, args, keywords, pos);
                     self.choose_open(function, args, keywords);
                 }
                 self.exprs(args)?;
@@ -2189,8 +2933,12 @@ impl<'l, 'a> Resolver<'l, 'a> {
                         expr.kind = made_classes::method_call(&function, std::mem::take(args), std::mem::take(keywords));
                     }
                     Some(function) => {
+                        self.bind_builtin(&function, args, keywords, pos);
                         let (args, keywords) = (std::mem::take(args), std::mem::take(keywords));
-                        expr.kind = ExprKind::Call { function, args, keywords };
+                        expr.kind = match self.replace_call(&function, &args, &keywords, pos)? {
+                            Some(kind) => kind,
+                            None => ExprKind::Call { function, args, keywords },
+                        };
                     }
                     None => self.expr(object)?,
                 }
@@ -2262,6 +3010,7 @@ impl<'l, 'a> Resolver<'l, 'a> {
     /// Leaves the scopes of the clauses for what is evaluated inside them.
     fn clauses(&mut self, clauses: &mut [Clause]) -> Result<()> {
         for clause in clauses {
+            self.mark_vars(&mut clause.iterable);
             self.expr(&mut clause.iterable)?;
             let mut names = HashSet::new();
             target_names(&clause.target, &mut names);
@@ -2307,7 +3056,7 @@ fn joined(items: Vec<Expr>, pos: Pos, new: fn(Vec<Expr>) -> ExprKind, all: impl 
     parts.into_iter().reduce(join).expect("there is at least one")
 }
 
-fn joined_list(items: Vec<Expr>, pos: Pos) -> Expr {
+pub(crate) fn joined_list(items: Vec<Expr>, pos: Pos) -> Expr {
     joined(items, pos, ExprKind::List, |value| {
         // No program can use this name.
         let name = || Expr { kind: ExprKind::Name(format!("item{MODULE_MARK}")), pos: value.pos };

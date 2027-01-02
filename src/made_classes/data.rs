@@ -97,6 +97,14 @@ impl Walker<'_> {
         if option(options, "repr", true)? {
             let shown: Vec<String> = stored.iter().filter(|field| field.repr).map(|field| format!("{0}={{self.{0}!r}}", field.name)).collect();
             text += &format!("    def __repr__(self):\n        return f\"{{type(self).__qualname__}}({})\"\n", shown.join(", "));
+            // For `pprint`.
+            text += "    def _dataclass_pretty(self, printer, indent, allowance, level):\n";
+            let last = shown.len();
+            for (i, field) in stored.iter().filter(|field| field.repr).enumerate() {
+                let is_last = if i + 1 == last { "True" } else { "False" };
+                text += &format!("        printer._show_field('{0}', self.{0}, indent, allowance, level, {is_last})\n", field.name);
+            }
+            text += "        return None\n";
         }
         let path = &place.path;
         let same = format!("isinstance(other, {path}) and type(other) is type(self)");

@@ -1,0 +1,22 @@
+int 1
+str a
+seq 1-2 ()
+seq 1 (5,)
+none
+float or bytes 2.5
+float or bytes b'x'
+other {1: 2}
+int True
+seq 3 ()
+int 1
+str b
+none
+float or bytes 2.5
+seq 4 ()
+A A C object C! A? ['A', 'C', 'object', 'object']
+bool int object
+set
+base
+int base
+[1, 2]
+cannot add float
