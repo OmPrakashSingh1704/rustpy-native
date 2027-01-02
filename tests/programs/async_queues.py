@@ -33,7 +33,8 @@ async def waiter(ev, n):
 async def limited(sem, n):
     async with sem:
         print("enter", n)
-        await aio.sleep(0.03 * n)
+        for _ in range(3 * n):
+            await aio.sleep(0)
         print("leave", n)
 
 

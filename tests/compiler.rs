@@ -4,7 +4,7 @@
 
 use natrix_lang::driver::{build_files, compile_files, compile_to_ir, TempDir};
 use natrix_lang::modules::Sources;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::process::{Command, Stdio};
 
 /// Compiles and runs a program; returns stdout, stderr and the exit code.
@@ -33,7 +33,19 @@ fn run_with_arguments(sources: &mut Sources, arguments: &[&str], input: &str, ch
     });
     let mut child = Command::new(&program);
     child.current_dir(&dir.0).args(arguments);
-    let mut child = child.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // On Linux, a program cannot start while any process can write to its file. One that
+    // another test starts right now has that file for a moment too, until it is running.
+    let mut tries = 0;
+    let mut child = loop {
+        match child.spawn() {
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy && tries < 500 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => break result.unwrap(),
+        }
+    };
     // Small enough for the pipe. A program that stops early need not read it.
     let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
     let output = child.wait_with_output().unwrap();
