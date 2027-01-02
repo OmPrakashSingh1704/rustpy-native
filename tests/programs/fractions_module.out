@@ -764,3 +764,6 @@ ValueError Invalid literal for Fraction: ' -.e 2-'
 ValueError Invalid literal for Fraction: '/0/-e/1'
 ValueError Invalid literal for Fraction: '/E'
 109
+(3, Fraction(1, 2))
+(-6, Fraction(1, 2))
+(7.0, 0.0)

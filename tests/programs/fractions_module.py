@@ -27,3 +27,6 @@ for _ in range(600):
         good += 1
     except (ValueError, ZeroDivisionError) as e: print(type(e).__name__, e)
 print(good)
+print(divmod(Fraction(7, 2), 1))
+print(divmod(Fraction(-7, 2), Fraction(2, 3)))
+print(divmod(Fraction(7, 2), 0.5))
