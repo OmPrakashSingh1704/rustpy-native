@@ -65,6 +65,10 @@ enum Algorithm {
     Sha2Short,
     Sha2Long,
     Sha3,
+    Blake2Long,
+    Blake2Short,
+    /// Gives as many bytes as the caller wants.
+    Shake,
 }
 
 /// The algorithm, the size of a block and that of the result.
@@ -79,7 +83,11 @@ fn algorithm(number: i64) -> (Algorithm, usize, usize) {
         6 => (Algorithm::Sha3, 144, 28),
         7 => (Algorithm::Sha3, 136, 32),
         8 => (Algorithm::Sha3, 104, 48),
-        _ => (Algorithm::Sha3, 72, 64),
+        9 => (Algorithm::Sha3, 72, 64),
+        10 => (Algorithm::Blake2Long, 128, 64),
+        11 => (Algorithm::Blake2Short, 64, 32),
+        12 => (Algorithm::Shake, 168, 0),
+        _ => (Algorithm::Shake, 136, 0),
     }
 }
 
@@ -93,6 +101,15 @@ fn first_state(number: i64) -> Vec<u64> {
         3 => SHA2_START[..8].iter().map(|root| root >> 32).collect(),
         4 => SHA2_START[8..].to_vec(),
         5 => SHA2_START[..8].to_vec(),
+        // With the usual parameters: the size of the result, no key, and no tree. The last
+        // word counts the bytes.
+        10 | 11 => {
+            let (shift, size) = if number == 10 { (0, 64) } else { (32, 32) };
+            let mut state: Vec<u64> = SHA2_START[..8].iter().map(|root| root >> shift).collect();
+            state[0] ^= 0x0101_0000 | size;
+            state.push(0);
+            state
+        }
         _ => vec![0; 25],
     }
 }
@@ -172,40 +189,226 @@ macro_rules! sha2 {
 sha2!(sha256_block, u32, 64, |key| (key >> 32) as u32, [2, 13, 22], [6, 11, 25], [7, 18, 3], [17, 19, 10]);
 sha2!(sha512_block, u64, 80, |key| key, [28, 34, 39], [14, 18, 41], [1, 8, 7], [19, 61, 6]);
 
+/// One round of SHA-3 from one array into another. Two rounds after each other can use the
+/// same two arrays in turn, so that nothing has to be copied back. The operations come from
+/// the caller: the sum of five words, a word with another one rotated by 1, a word with
+/// another one and then rotated, and `x ^ (!y & z)`.
+macro_rules! keccak_round {
+    ($from:ident, $to:ident, $sum:ident, $turned:ident, $moved:ident, $mixed:ident) => {
+        let c0 = $sum!($from, 0);
+        let c1 = $sum!($from, 1);
+        let c2 = $sum!($from, 2);
+        let c3 = $sum!($from, 3);
+        let c4 = $sum!($from, 4);
+        let (d0, d1, d2, d3, d4) = ($turned!(c4, c1), $turned!(c0, c2), $turned!(c1, c3), $turned!(c2, c4), $turned!(c3, c0));
+        // Each word moves to the place of the next one, and is rotated by 1, 3, 6, ...
+        // This is a row of the result: where its words come from, and by how much they turn.
+        macro_rules! row {
+            ($row:literal: $one:literal $by1:literal, $two:literal $by2:literal, $three:literal $by3:literal, $four:literal $by4:literal, $five:literal $by5:literal; $e1:ident $e2:ident $e3:ident $e4:ident $e5:ident) => {
+                let b0 = $moved!($from[$one], $e1, $by1);
+                let b1 = $moved!($from[$two], $e2, $by2);
+                let b2 = $moved!($from[$three], $e3, $by3);
+                let b3 = $moved!($from[$four], $e4, $by4);
+                let b4 = $moved!($from[$five], $e5, $by5);
+                $to[$row] = $mixed!(b0, b1, b2);
+                $to[$row + 1] = $mixed!(b1, b2, b3);
+                $to[$row + 2] = $mixed!(b2, b3, b4);
+                $to[$row + 3] = $mixed!(b3, b4, b0);
+                $to[$row + 4] = $mixed!(b4, b0, b1);
+            };
+        }
+        row!(0: 0 0, 6 44, 12 43, 18 21, 24 14; d0 d1 d2 d3 d4);
+        row!(5: 3 28, 9 20, 10 3, 16 45, 22 61; d3 d4 d0 d1 d2);
+        row!(10: 1 1, 7 6, 13 25, 19 8, 20 18; d1 d2 d3 d4 d0);
+        row!(15: 4 27, 5 36, 11 10, 17 15, 23 56; d4 d0 d1 d2 d3);
+        row!(20: 2 62, 8 55, 14 39, 15 41, 21 2; d2 d3 d4 d0 d1);
+    };
+}
+
+#[inline(always)]
 fn sha3_block(state: &mut [u64], block: &[u8]) {
-    for (word, bytes) in state.iter_mut().zip(block.chunks(8)) {
+    for (word, bytes) in state.iter_mut().zip(block.chunks_exact(8)) {
         *word ^= u64::from_le_bytes(bytes.try_into().unwrap());
     }
-    for key in KECCAK_KEYS {
-        let mut columns = [0; 5];
-        state.iter().enumerate().for_each(|(i, word)| columns[i % 5] ^= word);
-        for (i, word) in state.iter_mut().enumerate() {
-            *word ^= columns[(i + 4) % 5] ^ columns[(i + 1) % 5].rotate_left(1);
+    macro_rules! sum {
+        ($a:ident, $x:literal) => { $a[$x] ^ $a[$x + 5] ^ $a[$x + 10] ^ $a[$x + 15] ^ $a[$x + 20] };
+    }
+    macro_rules! turned {
+        ($x:ident, $y:ident) => { $x ^ $y.rotate_left(1) };
+    }
+    macro_rules! moved {
+        ($x:expr, $y:ident, $by:literal) => { ($x ^ $y).rotate_left($by) };
+    }
+    macro_rules! mixed {
+        ($x:ident, $y:ident, $z:ident) => { $x ^ !$y & $z };
+    }
+    let mut a: [u64; 25] = (&*state).try_into().unwrap();
+    let mut next = [0; 25];
+    for keys in KECCAK_KEYS.chunks_exact(2) {
+        keccak_round!(a, next, sum, turned, moved, mixed);
+        next[0] ^= keys[0];
+        keccak_round!(next, a, sum, turned, moved, mixed);
+        a[0] ^= keys[1];
+    }
+    state.copy_from_slice(&a);
+}
+
+/// The order in which the rounds of BLAKE2 use the words of a block.
+const BLAKE2_ORDER: [[usize; 16]; 10] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+    [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+    [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+    [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+    [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+];
+
+/// BLAKE2b and BLAKE2s differ like the two kinds of SHA-2. The last of the nine words
+/// of the state is the number of bytes so far.
+macro_rules! blake2 {
+    ($name:ident, $word:ty, [$($round:literal)*], $start:expr, $turns:expr) => {
+        #[inline(always)]
+        fn $name(state: &mut [u64], block: &[u8], bytes: u64, is_last: bool) {
+            let mut words = [0 as $word; 16];
+            for (word, bytes) in words.iter_mut().zip(block.chunks(size_of::<$word>())) {
+                *word = <$word>::from_le_bytes(bytes.try_into().unwrap());
+            }
+            state[8] += bytes;
+            let start: fn(u64) -> $word = $start;
+            let mut v = [0 as $word; 16];
+            for i in 0..8 {
+                v[i] = state[i] as $word;
+                v[i + 8] = start(SHA2_START[i]);
+            }
+            v[12] ^= state[8] as $word;
+            v[13] ^= (state[8] as u128 >> <$word>::BITS) as $word;
+            if is_last {
+                v[14] = !v[14];
+            }
+            macro_rules! mixed {
+                ($a:literal, $b:literal, $c:literal, $d:literal, $first:expr, $second:expr) => {
+                    v[$a] = v[$a].wrapping_add(v[$b]).wrapping_add(words[$first & 15]);
+                    v[$d] = (v[$d] ^ v[$a]).rotate_right($turns[0]);
+                    v[$c] = v[$c].wrapping_add(v[$d]);
+                    v[$b] = (v[$b] ^ v[$c]).rotate_right($turns[1]);
+                    v[$a] = v[$a].wrapping_add(v[$b]).wrapping_add(words[$second & 15]);
+                    v[$d] = (v[$d] ^ v[$a]).rotate_right($turns[2]);
+                    v[$c] = v[$c].wrapping_add(v[$d]);
+                    v[$b] = (v[$b] ^ v[$c]).rotate_right($turns[3]);
+                };
+            }
+            // Each round is written out, so that the places of its words are known in advance.
+            $({
+                const ORDER: [usize; 16] = BLAKE2_ORDER[$round % 10];
+                // First the columns, then the diagonals
+                mixed!(0, 4, 8, 12, ORDER[0], ORDER[1]);
+                mixed!(1, 5, 9, 13, ORDER[2], ORDER[3]);
+                mixed!(2, 6, 10, 14, ORDER[4], ORDER[5]);
+                mixed!(3, 7, 11, 15, ORDER[6], ORDER[7]);
+                mixed!(0, 5, 10, 15, ORDER[8], ORDER[9]);
+                mixed!(1, 6, 11, 12, ORDER[10], ORDER[11]);
+                mixed!(2, 7, 8, 13, ORDER[12], ORDER[13]);
+                mixed!(3, 4, 9, 14, ORDER[14], ORDER[15]);
+            })*
+            for i in 0..8 {
+                state[i] ^= (v[i] ^ v[i + 8]) as u64;
+            }
         }
-        // Each word moves to the place of the next one, and is rotated by 1, 3, 6, ...
-        let (mut x, mut y, mut moving) = (1, 0, state[1]);
-        for step in 1..25 {
-            (x, y) = (y, (2 * x + 3 * y) % 5);
-            moving = std::mem::replace(&mut state[x + 5 * y], moving.rotate_left(step * (step + 1) / 2 % 64));
+    };
+}
+
+blake2!(blake2b_block, u64, [0 1 2 3 4 5 6 7 8 9 10 11], |root| root, [32, 24, 16, 63]);
+blake2!(blake2s_block, u32, [0 1 2 3 4 5 6 7 8 9], |root| (root >> 32) as u32, [16, 12, 8, 7]);
+
+fn add_blocks(number: i64, state: &mut [u64], data: &[u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("bmi1") && std::arch::is_x86_feature_detected!("bmi2") {
+        return unsafe { add_blocks_quickly(number, state, data) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let (Algorithm::Sha3 | Algorithm::Shake, block, _) = algorithm(number) {
+        if std::arch::is_aarch64_feature_detected!("sha3") {
+            return unsafe { data.chunks_exact(block).for_each(|block| sha3_block_quickly(state, block)) };
         }
-        for row in state.chunks_mut(5) {
-            let old = [row[0], row[1], row[2], row[3], row[4]];
-            (0..5).for_each(|i| row[i] = old[i] ^ !old[(i + 1) % 5] & old[(i + 2) % 5]);
-        }
-        state[0] ^= key;
+    }
+    add_blocks_with(number, state, data);
+}
+
+/// Does the same as `sha3_block` with the instructions that ARM processors have for it.
+/// Each word is in the lower half of a register; the upper half has the same.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,sha3")]
+unsafe fn sha3_block_quickly(state: &mut [u64], block: &[u8]) {
+    use std::arch::aarch64::*;
+    for (word, bytes) in state.iter_mut().zip(block.chunks_exact(8)) {
+        *word ^= u64::from_le_bytes(bytes.try_into().unwrap());
+    }
+    let mut a = [vdupq_n_u64(0); 25];
+    for (word, old) in a.iter_mut().zip(&*state) {
+        *word = vdupq_n_u64(*old);
+    }
+    macro_rules! sum {
+        ($a:ident, $x:literal) => { veor3q_u64(veor3q_u64($a[$x], $a[$x + 5], $a[$x + 10]), $a[$x + 15], $a[$x + 20]) };
+    }
+    macro_rules! turned {
+        ($x:ident, $y:ident) => { vrax1q_u64($x, $y) };
+    }
+    macro_rules! moved {
+        // This rotates to the right.
+        ($x:expr, $y:ident, $by:literal) => { vxarq_u64::<{ (64 - $by) % 64 }>($x, $y) };
+    }
+    macro_rules! mixed {
+        // The last one is inverted.
+        ($x:ident, $y:ident, $z:ident) => { vbcaxq_u64($x, $z, $y) };
+    }
+    let mut next = a;
+    for keys in KECCAK_KEYS.chunks_exact(2) {
+        keccak_round!(a, next, sum, turned, moved, mixed);
+        next[0] = veorq_u64(next[0], vdupq_n_u64(keys[0]));
+        keccak_round!(next, a, sum, turned, moved, mixed);
+        a[0] = veorq_u64(a[0], vdupq_n_u64(keys[1]));
+    }
+    for (word, new) in state.iter_mut().zip(a) {
+        *word = vgetq_lane_u64::<0>(new);
     }
 }
 
-fn add_blocks(number: i64, state: &mut [u64], data: &[u8]) {
+/// The same, translated for processors with more instructions.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+unsafe fn add_blocks_quickly(number: i64, state: &mut [u64], data: &[u8]) {
+    add_blocks_with(number, state, data);
+}
+
+#[inline(always)]
+fn add_blocks_with(number: i64, state: &mut [u64], data: &[u8]) {
     let (algorithm, block, _) = algorithm(number);
-    let add = match algorithm {
-        Algorithm::Md5 => md5_block,
-        Algorithm::Sha1 => sha1_block,
-        Algorithm::Sha2Short => sha256_block,
-        Algorithm::Sha2Long => sha512_block,
-        Algorithm::Sha3 => sha3_block,
-    };
-    data.chunks_exact(block).for_each(|block| add(state, block));
+    let blocks = data.chunks_exact(block);
+    match algorithm {
+        Algorithm::Md5 => blocks.for_each(|block| md5_block(state, block)),
+        Algorithm::Sha1 => blocks.for_each(|block| sha1_block(state, block)),
+        Algorithm::Sha2Short => blocks.for_each(|block| sha256_block(state, block)),
+        Algorithm::Sha2Long => blocks.for_each(|block| sha512_block(state, block)),
+        Algorithm::Sha3 | Algorithm::Shake => {
+            for block in blocks {
+                sha3_block(state, block);
+            }
+        }
+        Algorithm::Blake2Long => {
+            for block in blocks {
+                blake2b_block(state, block, 128, false);
+            }
+        }
+        Algorithm::Blake2Short => {
+            for block in blocks {
+                blake2s_block(state, block, 64, false);
+            }
+        }
+    }
 }
 
 fn state_of(number: i64, state: &[u8]) -> Vec<u64> {
@@ -215,23 +418,38 @@ fn state_of(number: i64, state: &[u8]) -> Vec<u64> {
     state.chunks(8).map(|word| u64::from_le_bytes(word.try_into().unwrap())).collect()
 }
 
-/// Continues with whole blocks of data. A new state is empty.
+/// Continues with the first bytes of the data, which must be whole blocks. A new state is
+/// empty.
 #[no_mangle]
-pub unsafe extern "C" fn py_hash_add(number: i64, state: *const PyStr, data: *const PyStr, _line: i64) -> *const PyStr {
+pub unsafe extern "C" fn py_hash_add(number: i64, state: *const PyStr, data: *const PyStr, whole: i64, _line: i64) -> *const PyStr {
     let mut state = state_of(number, raw(state));
-    add_blocks(number, &mut state, raw(data));
+    add_blocks(number, &mut state, &raw(data)[..whole as usize]);
     new_bytes(&state.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>())
 }
 
 /// The result, with the rest of the data, which is less than a block, and the
-/// number of all bytes.
+/// number of all bytes. For BLAKE2 the rest can be a whole block, and for SHAKE the
+/// number is that of the bytes in the result.
 #[no_mangle]
 pub unsafe extern "C" fn py_hash_end(number: i64, state: *const PyStr, rest: *const PyStr, size: i64, _line: i64) -> *const PyStr {
     let (algorithm, block, result) = algorithm(number);
     let mut state = state_of(number, raw(state));
     let mut last = raw(rest).to_vec();
-    if algorithm == Algorithm::Sha3 {
-        last.push(6);
+    if let Algorithm::Blake2Long | Algorithm::Blake2Short = algorithm {
+        let bytes = last.len() as u64;
+        last.resize(block, 0);
+        let mut out: Vec<u8> = if algorithm == Algorithm::Blake2Long {
+            blake2b_block(&mut state, &last, bytes, true);
+            state[..8].iter().flat_map(|word| word.to_le_bytes()).collect()
+        } else {
+            blake2s_block(&mut state, &last, bytes, true);
+            state[..8].iter().flat_map(|word| (*word as u32).to_le_bytes()).collect()
+        };
+        out.truncate(result);
+        return new_bytes(&out);
+    }
+    if let Algorithm::Sha3 | Algorithm::Shake = algorithm {
+        last.push(if algorithm == Algorithm::Sha3 { 6 } else { 31 });
         last.resize(block, 0);
         last[block - 1] |= 128;
     } else {
@@ -247,11 +465,23 @@ pub unsafe extern "C" fn py_hash_end(number: i64, state: *const PyStr, rest: *co
         }
     }
     add_blocks(number, &mut state, &last);
+    if algorithm == Algorithm::Shake {
+        let size = size as usize;
+        let mut out = Vec::with_capacity(size + block);
+        loop {
+            out.extend(state[..block / 8].iter().flat_map(|word| word.to_le_bytes()));
+            if out.len() >= size {
+                out.truncate(size);
+                return new_bytes(&out);
+            }
+            sha3_block(&mut state, &[]);
+        }
+    }
     let mut bytes: Vec<u8> = match algorithm {
         Algorithm::Md5 => state.iter().flat_map(|word| (*word as u32).to_le_bytes()).collect(),
         Algorithm::Sha1 | Algorithm::Sha2Short => state.iter().flat_map(|word| (*word as u32).to_be_bytes()).collect(),
         Algorithm::Sha2Long => state.iter().flat_map(|word| word.to_be_bytes()).collect(),
-        Algorithm::Sha3 => state.iter().flat_map(|word| word.to_le_bytes()).collect(),
+        _ => state.iter().flat_map(|word| word.to_le_bytes()).collect(),
     };
     bytes.truncate(result);
     new_bytes(&bytes)
