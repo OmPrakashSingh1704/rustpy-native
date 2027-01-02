@@ -222,6 +222,9 @@ class Fraction:
         else:
             return NotImplemented
 
+    def __divmod__(self, other):
+        return self // other, self % other
+
     def __pow__(self, other):
         if isinstance(other, float):
             return float(self) ** other
