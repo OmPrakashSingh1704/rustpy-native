@@ -996,8 +996,12 @@ fn folder(files: &[(&str, &str)]) -> (TempDir, Sources) {
 /// Removes the temporary folders from paths, also from those in the `repr` of a text.
 fn without_folders(text: &str) -> String {
     let mut text = text.to_string();
-    let start = std::env::temp_dir().join("natrix-").to_string_lossy().into_owned();
-    for (start, separator) in [(start.replace('\\', "\\\\"), "\\\\"), (start, std::path::MAIN_SEPARATOR_STR)] {
+    let folder = std::env::temp_dir();
+    let start = folder.join("natrix-").to_string_lossy().into_owned();
+    // On macOS the folder is a link, and programs see where it leads.
+    let real = folder.canonicalize().unwrap_or(folder).join("natrix-").to_string_lossy().into_owned();
+    let single = std::path::MAIN_SEPARATOR_STR;
+    for (start, separator) in [(real, single), (start.replace('\\', "\\\\"), "\\\\"), (start, single)] {
         while let Some(at) = text.find(&start) {
             let rest = text[at..].split_at(start.len()).1;
             let Some(length) = rest.find(separator) else { break };
