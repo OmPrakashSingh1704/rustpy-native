@@ -59,6 +59,8 @@ pub(super) struct Unwinding<'a> {
     tracked: HashSet<LocalId>,
     /// The blocks made so far, by what they release and where they go.
     cleanups: HashMap<Cleanup, BlockId>,
+    /// Blocks that note the line for a traceback, by where they go and the line.
+    notes: HashMap<(BlockId, u32), BlockId>,
 }
 
 /// Whether the runtime can make a value of the type `from` look like one of the
@@ -190,15 +192,56 @@ impl<'a> Lowering<'a> {
         self.release((value, ty));
     }
 
+    /// The block for errors that come from the current line. It notes that for the
+    /// traceback, so that only errors take time for it. Tracebacks do not show the
+    /// functions of the library, and not the one that [`crate::testcases`] writes.
+    fn noting_target(&mut self) -> Option<BlockId> {
+        let target = self.error_target()?;
+        let is_written = !self.source.name.contains("._call_test");
+        if self.source.library || self.spot == 0 || !is_written {
+            return Some(target);
+        }
+        let key = (target, self.spot);
+        if let Some(block) = self.unwinding.notes.get(&key) {
+            return Some(*block);
+        }
+        let block = self.new_block();
+        let current = std::mem::replace(&mut self.current, block);
+        let name = plain(&self.source.name);
+        let (name, line) = (self.string(name.rsplit('.').next().unwrap_or(&name)), self.int(self.spot as i64));
+        self.runtime_void(&rt::TRACE, vec![name, line]);
+        self.terminate(Terminator::Jump(target));
+        self.current = current;
+        self.unwinding.notes.insert(key, block);
+        Some(block)
+    }
+
+    /// The same for instructions that go there themselves.
+    pub(super) fn noting_at(&mut self, pos: Pos) -> Option<BlockId> {
+        let around = self.spot;
+        if around == 0 {
+            self.spot = pos.line;
+        }
+        let target = self.noting_target();
+        self.spot = around;
+        target
+    }
+
     /// Follows everything that can fail.
     pub(super) fn check_raised(&mut self) {
-        if let Some(target) = self.error_target() {
+        if let Some(target) = self.noting_target() {
             self.emit(Instruction::CheckRaised { target });
         }
     }
 
     /// Follows calls that always fail.
     pub(super) fn failed(&mut self) {
+        let target = self.noting_target();
+        self.terminate(target.map_or(Terminator::Unreachable, Terminator::Jump));
+    }
+
+    /// The same where an exception that was caught here goes on, which is no new place.
+    fn goes_on(&mut self) {
         let target = self.error_target();
         self.terminate(target.map_or(Terminator::Unreachable, Terminator::Jump));
     }
@@ -280,12 +323,14 @@ impl<'a> Lowering<'a> {
     // ---- Statements ----
 
     pub(super) fn raise(&mut self, value: Option<&Expr>, cause: Option<&Expr>, pos: Pos) {
+        self.spot = pos.line;
+        let is_new = value.is_some();
         let exception = match (value, self.unwinding.handling.last().copied()) {
             (Some(value), _) => {
                 let exception = self.expr(value);
                 if let Some(cause) = cause {
                     self.hold((exception, value.ty));
-                    let cause = self.expr(cause);
+                    let cause = if cause.ty == Type::None { self.zero(Ty::Ptr) } else { self.expr(cause) };
                     self.unhold(exception);
                     self.runtime_void(&rt::EXCEPTION_CAUSE, vec![exception, cause]);
                 }
@@ -304,7 +349,7 @@ impl<'a> Lowering<'a> {
         };
         let line = self.int(pos.line as i64);
         self.runtime_void(&rt::RAISE, vec![exception, line]);
-        self.failed();
+        if is_new { self.failed() } else { self.goes_on() }
     }
 
     /// Takes the pending exception. A scope owns it from here on.
@@ -319,7 +364,8 @@ impl<'a> Lowering<'a> {
     /// The same, where the program can see that the exception is being handled.
     fn handle_raised(&mut self) -> LocalId {
         let local = self.take_raised();
-        if self.program.tracks_handling {
+        // What the library handles is not for programs to see.
+        if !self.source.library {
             let exception = self.load(local);
             self.runtime_void(&rt::HANDLE, vec![exception]);
             self.unwinding.tracked.insert(local);
@@ -350,7 +396,7 @@ impl<'a> Lowering<'a> {
             if self.unwinding.tracked.contains(&exception) {
                 self.runtime_void(&rt::HANDLED, vec![]);
             }
-            self.failed();
+            self.goes_on();
         }
     }
 

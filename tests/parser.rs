@@ -176,7 +176,6 @@ fn errors() {
     assert_eq!(error("try: pass\nexcept: pass\nexcept A: pass\n"), "3:1 an 'except' without a class must be the last one");
     assert_eq!(error("assert (1, 'x')\n"), "1:9 this is a tuple, which is always true; remove the parentheses");
     assert_eq!(error("yield 1\n"), "1:1 'yield' outside a function");
-    assert_eq!(error("f = lambda: (yield)\n"), "1:14 'yield' outside a function");
     assert_eq!(error("def f():\n  [(yield x) for x in 'a']\n"), "2:5 'yield' cannot be used in a comprehension");
     assert_eq!(error("def f():\n  await g()\n"), "2:3 'await' outside an async function");
     assert_eq!(error("async def f():\n  async for x in y: pass\n"), "2:9 'async for' is not supported yet");

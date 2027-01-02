@@ -1,0 +1,52 @@
+{0.x} -> 3
+{0.d[k]} -> 1
+{0.d[5]} -> 2
+{0.l[1]:>4} ->    2
+{0.l[7]} -> IndexError list index out of range
+{0.l[a]} -> TypeError list indices must be integers or slices, not str
+{0.d[zz]} -> KeyError 'zz'
+{0.q} -> AttributeError 'P' object has no attribute 'q'
+{0.x.y} -> AttributeError 'int' object has no attribute 'y'
+{0.pr!r:>8} ->   'prop'
+{.x} {.x} -> AttributeError 'int' object has no attribute 'x'
+{0.x} {} -> ValueError cannot switch from manual field specification to automatic field numbering
+{} {0.x} -> ValueError cannot switch from automatic field numbering to manual field specification
+{0.} -> ValueError Empty attribute in format string
+{0[} -> ValueError expected '}' before end of string
+{0.l[]} -> ValueError Empty attribute in format string
+{0.l[1]x} -> ValueError Only '.' or '[' may follow ']' in format field specifier
+{ -> ValueError Single '{' encountered in format string
+} -> ValueError Single '}' encountered in format string
+{0!z} -> ValueError Unknown conversion specifier z
+{0!r -> ValueError unmatched '{' in format spec
+{0.x!} -> ValueError unmatched '{' in format spec
+{0.x:{w}} -> KeyError 'w'
+{0.x:{1}} ->     3
+{{{0.x}}} -> {3}
+{5.x} -> IndexError Replacement index 5 out of range for positional args tuple
+{name} -> KeyError 'name'
+{0.x:d} -> 3
+{0.x:>{1}} ->     3
+{0.x:q} -> ValueError Unknown format code 'q' for object of type 'int'
+{0.__class__.__name__} -> P
+{0.x!a} -> 3
+{0.pr.real} -> AttributeError 'str' object has no attribute 'real'
+1 2 P(2)   P(3)|x  |
+['1', '2'] 
+1 9 
+<1|a> <2|b> <1|a> 101
+<1|> <1|> <1|> <1|>
+5 5 5 5
+q q q q
+None None None None
+None None None None
+unsupported format string passed to NoneType.__format__
+<7|> <7|> 
+None None None
+unsupported format string passed to NoneType.__format__
+[1] {'a': 1}   5
+unsupported format string passed to list.__format__
+INFO   |hi|003
+2020-03 1.50
+2   2
+2020-03 2020

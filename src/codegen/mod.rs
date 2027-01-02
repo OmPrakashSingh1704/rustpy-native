@@ -5,7 +5,8 @@ use crate::parser::ast::CompareOp;
 use crate::runtime::{self as rt, RuntimeFn};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Type, Value,
+    types, AbiParam, Block, BlockArg, FuncRef, InstBuilder, InstructionData, MemFlagsData, Opcode, Signature, TrapCode,
+    Type, Value,
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
@@ -488,10 +489,11 @@ impl<'a, 'b> Translator<'a, 'b> {
                 let list = self.get(list);
                 (dst, self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_LEN))
             }
-            Instruction::ListItem { dst, list, index, write, line, target } => {
-                let (list, index) = (self.get(list), self.get(index));
-                (dst, self.list_item(list, index, write, line, target)?)
+            Instruction::ListItems { dst, list } => {
+                let list = self.get(list);
+                (dst, self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_ITEMS))
             }
+            Instruction::ListItem { dst, .. } => (dst, self.list_item(instruction)?),
             Instruction::TupleItem { dst, tuple, index } => {
                 let tuple = self.get(tuple);
                 let offset = self.builder.ins().iconst(types::I64, TUPLE_ITEMS + 8 * index as i64);
@@ -555,6 +557,11 @@ impl<'a, 'b> Translator<'a, 'b> {
                 }
                 if function.name == "py_mixed_renew" {
                     let value = self.renew(function, &args)?;
+                    self.set(dst.expect("it returns a value"), value);
+                    return Ok(());
+                }
+                if function.name == "py_range_len" {
+                    let value = self.range_len(function, &args)?;
                     self.set(dst.expect("it returns a value"), value);
                     return Ok(());
                 }
@@ -650,111 +657,114 @@ impl<'a, 'b> Translator<'a, 'b> {
         Ok(result)
     }
 
+    /// The number of rounds of a range. Empty ones and those that count by one are
+    /// simple.
+    fn range_len(&mut self, function: &'static RuntimeFn, args: &[Value]) -> Result<Value, Error> {
+        let (start, stop, step) = (args[0], args[1], args[2]);
+        let known = self.constant(step);
+        if known.is_some_and(|step| step <= 0) {
+            return Ok(self.call_runtime(function, args)?.expect("it returns a value"));
+        }
+        let (long, next) = (self.builder.create_block(), self.builder.create_block());
+        if known.is_none() {
+            let is_backward = self.builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, step, 0);
+            self.unless(is_backward, long);
+        }
+        let has_rounds = self.builder.create_block();
+        let some = self.builder.ins().icmp(IntCC::SignedLessThan, start, stop);
+        let none = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().brif(some, has_rounds, &[], next, &[BlockArg::Value(none)]);
+        self.builder.switch_to_block(has_rounds);
+        if known == Some(1) {
+            let (count, overflowed) = self.builder.ins().ssub_overflow(stop, start);
+            self.builder.set_cold_block(long);
+            self.unless(overflowed, long);
+            self.builder.ins().jump(next, &[BlockArg::Value(count)]);
+        } else {
+            self.builder.ins().jump(long, &[]);
+        }
+        self.builder.switch_to_block(long);
+        let count = self.call_runtime(function, args)?.expect("it returns a value");
+        self.builder.ins().jump(next, &[BlockArg::Value(count)]);
+        let result = self.builder.append_block_param(next, types::I64);
+        self.builder.switch_to_block(next);
+        Ok(result)
+    }
+
+    /// The number that a value is known to be.
+    fn constant(&self, value: Value) -> Option<i64> {
+        let instruction = self.builder.func.dfg.value_def(value).inst()?;
+        match self.builder.func.dfg.insts[instruction] {
+            InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(imm.bits()),
+            _ => None,
+        }
+    }
+
+    /// Goes on if the condition does not hold, and otherwise to `long`.
+    fn unless(&mut self, condition: Value, long: Block) {
+        let next = self.builder.create_block();
+        self.builder.ins().brif(condition, long, &[], next, &[]);
+        self.builder.switch_to_block(next);
+    }
+
     /// Most integers are small, and `src/runtime/bigint.rs` keeps the number n as
     /// 2n + 1 then. This does the operations on them without a call, which is only
     /// needed if an operand or the result is larger. `None` for other functions.
     fn small_ints(&mut self, function: &'static RuntimeFn, args: &[Value]) -> Result<Option<Option<Value>>, Error> {
         let name = function.name;
-        let a = args.first().copied();
-        let (Some(a), true) = (a, name.starts_with("py_big_")) else { return Ok(None) };
-        let b = args.get(1).copied();
-        let ins = |t: &mut Self, op: Arith, a, b| {
-            let ins = t.builder.ins();
-            match op {
-                Arith::Add => ins.sadd_overflow(a, b),
-                Arith::Sub => ins.ssub_overflow(a, b),
-                Arith::Mul => ins.smul_overflow(a, b),
-            }
-        };
-        // Whether the short way works, and its result if that is already known.
-        let (mut small, mut result) = (a, None);
-        let mut overflow = None;
-        match (name, b) {
-            ("py_big_retain" | "py_big_release" | "py_big_to_int" | "py_big_to_float", _) => {}
-            ("py_big_from_int", _) => {
-                let (double, overflowed) = ins(self, Arith::Add, a, a);
-                result = Some(self.builder.ins().bor_imm_u(double, 1));
-                overflow = Some(overflowed);
-            }
-            ("py_big_add" | "py_big_sub", Some(b)) => {
-                small = self.builder.ins().band(a, b);
-                let double = self.builder.ins().iadd_imm_s(b, -1);
-                let op = if name == "py_big_add" { Arith::Add } else { Arith::Sub };
-                let (value, overflowed) = ins(self, op, a, double);
-                (result, overflow) = (Some(value), Some(overflowed));
-            }
-            ("py_big_mul", Some(b)) => {
-                small = self.builder.ins().band(a, b);
-                let double = self.builder.ins().iadd_imm_s(a, -1);
-                let b = self.builder.ins().sshr_imm_u(b, 1);
-                let (value, overflowed) = ins(self, Arith::Mul, double, b);
-                result = Some(self.builder.ins().bor_imm_u(value, 1));
-                overflow = Some(overflowed);
-            }
-            ("py_big_int_compare", Some(b)) => {
-                let a = self.builder.ins().sshr_imm_u(a, 1);
-                let (value, overflowed) = ins(self, Arith::Sub, a, b);
-                (result, overflow) = (Some(value), Some(overflowed));
-            }
-            ("py_big_compare" | "py_big_and" | "py_big_or" | "py_big_xor", Some(b)) => {
-                small = self.builder.ins().band(a, b);
-            }
-            ("py_big_floor_div" | "py_big_mod", Some(b)) => {
-                small = self.builder.ins().band(a, b);
-                // Only for positive divisors.
-                overflow = Some(self.builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, b, 1));
-            }
-            ("py_big_shr", Some(b)) => {
-                small = self.builder.ins().band(a, b);
-                overflow = Some(self.builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, b, 2 * 62 + 1));
-            }
+        let Some(name) = name.strip_prefix("py_big_") else { return Ok(None) };
+        let Some(&a) = args.first() else { return Ok(None) };
+        let has_two = match name {
+            "retain" | "release" | "to_int" | "to_float" | "from_int" | "int_compare" => false,
+            "add" | "sub" | "mul" | "compare" | "and" | "or" | "xor" | "floor_div" | "mod" | "shr" => true,
             _ => return Ok(None),
-        }
-        let mut is_small = self.builder.ins().ireduce(types::I8, small);
-        if let Some(overflow) = overflow {
-            is_small = self.builder.ins().band_not(is_small, overflow);
-        }
-        let is_small = self.builder.ins().band_imm_u(is_small, 1);
-        let (short, long, next) = (self.builder.create_block(), self.builder.create_block(), self.builder.create_block());
+        };
+        let long = self.builder.create_block();
         self.builder.set_cold_block(long);
-        self.builder.ins().brif(is_small, short, &[], long, &[]);
 
-        self.builder.switch_to_block(short);
-        if result.is_none() && function.ret.is_some() {
-            let number = self.builder.ins().sshr_imm_u(a, 1);
-            let other = b.map(|b| self.builder.ins().sshr_imm_u(b, 1));
-            let ins = self.builder.ins();
-            result = Some(match (name, b, other) {
-                ("py_big_to_float", ..) => ins.fcvt_from_sint(types::F64, number),
-                ("py_big_compare", _, Some(other)) => ins.isub(number, other),
-                ("py_big_and", Some(b), _) => ins.band(a, b),
-                ("py_big_or", Some(b), _) => ins.bor(a, b),
-                ("py_big_xor", Some(b), _) => {
-                    let bits = ins.bxor(a, b);
-                    self.builder.ins().bor_imm_u(bits, 1)
-                }
-                ("py_big_shr", _, Some(other)) => {
-                    let bits = ins.sshr(a, other);
-                    self.builder.ins().bor_imm_u(bits, 1)
-                }
-                ("py_big_floor_div" | "py_big_mod", _, Some(other)) => {
-                    // See `IntFloorDivConst`.
-                    let quotient = ins.sdiv(number, other);
-                    let product = self.builder.ins().imul(quotient, other);
-                    let rest = self.builder.ins().isub(number, product);
-                    let sign = self.builder.ins().sshr_imm_u(rest, 63);
-                    let value = if name == "py_big_mod" {
-                        let correction = self.builder.ins().band(sign, other);
-                        self.builder.ins().iadd(rest, correction)
-                    } else {
-                        self.builder.ins().iadd(quotient, sign)
-                    };
-                    let double = self.builder.ins().ishl_imm_u(value, 1);
-                    self.builder.ins().bor_imm_u(double, 1)
-                }
-                _ => number,
-            });
+        // Whether the operands are small. Constants are written as odd numbers, so there
+        // is nothing to check for them.
+        let mut checked = Vec::new();
+        if name != "from_int" && self.constant(a).is_none_or(|a| a & 1 == 0) {
+            checked.push(a);
         }
+        if has_two && args[1] != a && self.constant(args[1]).is_none_or(|b| b & 1 == 0) {
+            checked.push(args[1]);
+        }
+        let both = match checked[..] {
+            [one, other] => Some(self.builder.ins().band(one, other)),
+            _ => checked.first().copied(),
+        };
+        if let Some(both) = both {
+            let is_small = self.builder.ins().band_imm_u(both, 1);
+            let next = self.builder.create_block();
+            self.builder.ins().brif(is_small, next, &[], long, &[]);
+            self.builder.switch_to_block(next);
+        }
+
+        let result = match name {
+            "retain" | "release" => None,
+            "to_int" => Some(self.builder.ins().sshr_imm_u(a, 1)),
+            "to_float" => {
+                let number = self.builder.ins().sshr_imm_u(a, 1);
+                Some(self.builder.ins().fcvt_from_sint(types::F64, number))
+            }
+            "from_int" => {
+                let (double, overflowed) = self.builder.ins().sadd_overflow(a, a);
+                self.unless(overflowed, long);
+                Some(self.builder.ins().bor_imm_u(double, 1))
+            }
+            "int_compare" => {
+                let number = self.builder.ins().sshr_imm_u(a, 1);
+                let (value, overflowed) = self.builder.ins().ssub_overflow(number, args[1]);
+                if self.constant(args[1]).is_none_or(|b| b.unsigned_abs() > 1 << 61) {
+                    self.unless(overflowed, long);
+                }
+                Some(value)
+            }
+            _ => Some(self.small_binary(name, a, args[1], long)),
+        };
+        let next = self.builder.create_block();
         let passed: Vec<BlockArg> = result.map(BlockArg::Value).into_iter().collect();
         self.builder.ins().jump(next, &passed);
 
@@ -765,6 +775,83 @@ impl<'a, 'b> Translator<'a, 'b> {
         let result = function.ret.map(|ty| self.builder.append_block_param(next, clif_type(ty)));
         self.builder.switch_to_block(next);
         Ok(Some(result))
+    }
+
+    /// An operation on two small integers, which goes to `long` if the result is too large.
+    fn small_binary(&mut self, name: &str, a: Value, b: Value, long: Block) -> Value {
+        match name {
+            "add" | "sub" => {
+                let double = self.builder.ins().iadd_imm_s(b, -1);
+                let (value, overflowed) = match name {
+                    "add" => self.builder.ins().sadd_overflow(a, double),
+                    _ => self.builder.ins().ssub_overflow(a, double),
+                };
+                self.unless(overflowed, long);
+                value
+            }
+            "mul" => {
+                let double = self.builder.ins().iadd_imm_s(a, -1);
+                let number = self.builder.ins().sshr_imm_u(b, 1);
+                let (value, overflowed) = self.builder.ins().smul_overflow(double, number);
+                self.unless(overflowed, long);
+                self.builder.ins().bor_imm_u(value, 1)
+            }
+            "and" => self.builder.ins().band(a, b),
+            "or" => self.builder.ins().bor(a, b),
+            "xor" => {
+                let bits = self.builder.ins().bxor(a, b);
+                self.builder.ins().bor_imm_u(bits, 1)
+            }
+            "compare" => {
+                let number = self.builder.ins().sshr_imm_u(a, 1);
+                let other = self.builder.ins().sshr_imm_u(b, 1);
+                self.builder.ins().isub(number, other)
+            }
+            "shr" => {
+                if self.constant(b).is_none_or(|b| !(1..=2 * 62 + 1).contains(&b)) {
+                    let is_far = self.builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, b, 2 * 62 + 1);
+                    self.unless(is_far, long);
+                }
+                let places = self.builder.ins().sshr_imm_u(b, 1);
+                let bits = self.builder.ins().sshr(a, places);
+                self.builder.ins().bor_imm_u(bits, 1)
+            }
+            _ => self.small_division(name == "mod", a, b, long),
+        }
+    }
+
+    fn small_division(&mut self, is_mod: bool, a: Value, b: Value, long: Block) -> Value {
+        let divisor = self.constant(b).map(|b| b >> 1).filter(|divisor| *divisor > 0);
+        // For a power of two, the lowest bits are the rest also of a negative number.
+        if let Some(divisor) = divisor.filter(|divisor| divisor.count_ones() == 1) {
+            if is_mod {
+                return self.builder.ins().band_imm_s(a, 2 * divisor - 1);
+            }
+            let bits = self.builder.ins().sshr_imm_u(a, divisor.trailing_zeros() as i64);
+            return self.builder.ins().bor_imm_u(bits, 1);
+        }
+        if divisor.is_none() {
+            let is_negative = self.builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, b, 1);
+            self.unless(is_negative, long);
+        }
+        // See `IntFloorDivConst`.
+        let number = self.builder.ins().sshr_imm_u(a, 1);
+        let other = match divisor {
+            Some(divisor) => self.builder.ins().iconst(types::I64, divisor),
+            None => self.builder.ins().sshr_imm_u(b, 1),
+        };
+        let quotient = self.builder.ins().sdiv(number, other);
+        let product = self.builder.ins().imul(quotient, other);
+        let rest = self.builder.ins().isub(number, product);
+        let sign = self.builder.ins().sshr_imm_u(rest, 63);
+        let value = if is_mod {
+            let correction = self.builder.ins().band(sign, other);
+            self.builder.ins().iadd(rest, correction)
+        } else {
+            self.builder.ins().iadd(quotient, sign)
+        };
+        let double = self.builder.ins().ishl_imm_u(value, 1);
+        self.builder.ins().bor_imm_u(double, 1)
     }
 
     fn to_item(&mut self, value: Value) -> Value {
@@ -783,18 +870,20 @@ impl<'a, 'b> Translator<'a, 'b> {
         }
     }
 
-    fn list_item(
-        &mut self,
-        list: Value,
-        index: Value,
-        write: bool,
-        line: u32,
-        target: Option<ir::BlockId>,
-    ) -> Result<Value, Error> {
-        let len = self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_LEN);
-        let from_end = self.builder.ins().iadd(index, len);
-        let negative = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, index, 0);
-        let index = self.builder.ins().select(negative, from_end, index);
+    fn list_item(&mut self, instruction: &Instruction) -> Result<Value, Error> {
+        let Instruction::ListItem { list, index, write, line, target, positive, parts, .. } = *instruction else {
+            unreachable!("only called for this one")
+        };
+        let (list, mut index) = (self.get(list), self.get(index));
+        let len = match parts {
+            Some((len, _)) => self.get(len),
+            None => self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_LEN),
+        };
+        if !positive {
+            let from_end = self.builder.ins().iadd(index, len);
+            let negative = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, index, 0);
+            index = self.builder.ins().select(negative, from_end, index);
+        }
         // As an unsigned number, an index that is still negative is too large.
         let valid = self.builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
         let (next, fail) = (self.builder.create_block(), self.builder.create_block());
@@ -806,7 +895,10 @@ impl<'a, 'b> Translator<'a, 'b> {
         self.call_runtime(&rt::INDEX_ERROR, &[write, line])?;
         self.fail(target);
         self.builder.switch_to_block(next);
-        let items = self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_ITEMS);
+        let items = match parts {
+            Some((_, items)) => self.get(items),
+            None => self.builder.ins().load(types::I64, MemFlagsData::trusted(), list, LIST_ITEMS),
+        };
         let offset = self.builder.ins().ishl_imm_u(index, 3);
         Ok(self.builder.ins().iadd(items, offset))
     }

@@ -14,7 +14,9 @@
 //! as `append`. Because several names can refer to the same list, that must
 //! also reach the places the list came from: see [`Analyzer::refine`].
 
+pub mod attributes;
 mod bigint;
+mod builtins;
 mod bytes;
 mod calls;
 mod classes;
@@ -28,10 +30,12 @@ mod mixed;
 pub mod optional;
 mod scopes;
 mod sets;
+mod special;
 mod text;
 pub mod typed;
 
-use crate::error::{err, plain, unversioned, qualified, with_module, CompileError, Pos, Result, ASYNCIO, BYTEARRAY, MEMORYVIEW, LOCALS, MODULE_MARK, RANGE, SLICE, VERSION_MARK};
+use crate::error::{err, plain, unversioned, qualified, with_module, CompileError, Pos, Result, ASYNCIO, BYTEARRAY, COPY_COLUMNS, MEMORYVIEW, LOCALS, MODULE_MARK, RANGE, SLICE, VERSION_MARK};
+use crate::formats::WRITTEN;
 use crate::made_classes;
 use crate::modules::check_asyncio_name;
 use crate::named_tuples::TUPLE;
@@ -45,6 +49,7 @@ use functions::Callable;
 use generators::viewed;
 use scopes::label;
 pub(crate) use scopes::local_classes;
+use attributes::ATTRIBUTES;
 use typed::*;
 
 #[derive(Debug)]
@@ -83,6 +88,8 @@ fn analyze_types(module: &ast::Module) -> Result<Analysis> {
 fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
     let nested = classes::with_nested_names(module);
     let module = nested.as_ref().unwrap_or(module);
+    let special = special::expand(module, extra)?;
+    let (module, descriptors) = special.as_ref().map_or((module, Vec::new()), |(module, descriptors)| (module, descriptors.clone()));
     let extended = exceptions::with_builtin_classes(module);
     let module = extended.as_ref().unwrap_or(module);
     let mut functions = HashMap::new();
@@ -107,7 +114,12 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
     }
     typed::USES_JSON.set(functions.contains_key(&format!("loads{MODULE_MARK}json")));
     let (classes, fields) = classes::collect(module, &mut functions, &mut module_names, extra)?;
-    let (module_cells, local_classes) = scopes::scan(module, &mut functions, extra)?;
+    let scopes::Scan { module_cells, classes: local_classes, shared, failed } = scopes::scan(module, &mut functions, extra)?;
+    if let Some(error) = failed {
+        // If there is a variable that can be kept in an object, the analysis starts again.
+        extra.extend(shared.into_iter().map(|(function, name)| (format!("{}{function}", special::SHARED), name)));
+        return Err(error);
+    }
     for (key, name) in extra.iter() {
         if functions.get(key).is_some_and(|source| source.parent.is_empty()) {
             module_names.insert(functions::attribute_variable(key, name, ""));
@@ -138,6 +150,16 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
 
     let known = extra.len();
     let (mut deleted_globals, mut deleted_cells) = (HashSet::new(), HashSet::new());
+    if attributes::deletes(&module.body) {
+        // Attributes of functions are variables.
+        for (key, name) in extra.iter() {
+            let Some(source) = functions.get(key) else { continue };
+            let variable = functions::attribute_variable(key, name, &source.parent);
+            deleted_cells.extend(source.captures.iter().filter(|capture| capture.name == variable).map(scopes::Capture::hidden));
+            deleted_cells.insert(format!("{variable}@{}", source.parent));
+            deleted_globals.insert(variable);
+        }
+    }
     for source in functions.values() {
         let mut deleted = HashSet::new();
         deleted_names(&source.def.body, &mut deleted);
@@ -148,8 +170,15 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
 
     let mut assigned = HashSet::new();
     classes::attribute_targets(&module.body, &|_| false, &mut assigned);
+    if attributes::is_used(&module.body, &["setattr"]) {
+        attributes::possible_names(&module.body, &mut assigned);
+    }
 
     let mut analyzer = Analyzer {
+        module,
+        descriptors,
+        param_names: Default::default(),
+        asks: false,
         extra,
         callee_parent: None,
         local_classes,
@@ -165,6 +194,10 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         instances: vec![Instance { name: "<module>".into(), ..Instance::default() }],
         changed: true,
         contradiction: None,
+        postponed: None,
+        locks_dicts: false,
+        function_stores: HashSet::new(),
+        trying: 0,
         settled: false,
         fills: false,
         strict: false,
@@ -180,8 +213,11 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
     for (settled, fills) in [(false, false), (true, false), (true, true)] {
         (analyzer.settled, analyzer.fills, analyzer.changed) = (settled, fills, true);
         while analyzer.changed {
-            analyzer.changed = false;
+            (analyzer.changed, analyzer.postponed) = (false, None);
             analyzer.round(module)?;
+        }
+        if let Some(error) = analyzer.postponed.take() {
+            return Err(error);
         }
     }
     if analyzer.extra.len() > known {
@@ -212,10 +248,13 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
     warnings.retain(|(pos, _)| pos.file() == 0);
     warnings.iter_mut().for_each(|(_, text)| *text = plain(text));
     let values = analyzer.function_values();
+    let places = analyzer.places();
     let classes = analyzer.class_layouts();
     let about: Vec<(FunctionKind, String)> = analyzer.instances.iter().map(|i| analyzer.about(&i.name)).collect();
     let captures: Vec<usize> =
         analyzer.instances.iter().map(|i| analyzer.functions.get(&i.name).map_or(0, |f| f.captures.len())).collect();
+    let used: HashSet<&str> = analyzer.instances.iter().map(|i| &i.name[..]).collect();
+    let catches = analyzer.asks || exceptions::catches(module, &used);
     let functions = analyzer
         .instances
         .into_iter()
@@ -225,7 +264,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
             name: label(&i.name).to_string(),
             kind,
             description,
-            library: analyzer.functions.get(&i.name).is_some_and(|f| f.pos.in_library()),
+            library: analyzer.functions.get(&i.name).is_some_and(|f| f.pos.in_library() || f.def.params.first().is_some_and(|p| p.name.ends_with(WRITTEN))),
             params: i.args.len() + captures,
             captures,
             locals: i.locals,
@@ -234,7 +273,7 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         })
         .collect::<Vec<Function>>();
     // Closing a generator raises an exception in it.
-    let catches = exceptions::catches(module) || functions.iter().any(|f| f.kind != FunctionKind::Plain);
+    let catches = catches || analyzer.extra.iter().any(|(_, name)| name.starts_with(classes::LATE)) || functions.iter().any(|f| f.kind != FunctionKind::Plain);
     let program = Program {
         functions,
         globals: analyzer.globals,
@@ -242,9 +281,10 @@ fn analyze_with(module: &ast::Module, extra: &mut Extra) -> Result<Analysis> {
         values,
         fields: analyzer.fields,
         catches,
+        places,
         is_library: false,
-        tracks_handling: analyzer.exceptions.tracked && catches,
         raised: analyzer.exceptions.raised.into_iter().flat_map(|(_, types)| types).collect(),
+        locks_dicts: analyzer.locks_dicts,
         origins: analyzer.exceptions.origins,
     };
     Ok(Analysis { program, warnings })
@@ -369,6 +409,41 @@ struct Source<'a> {
     cells: HashSet<String>,
 }
 
+/// The error for a loop over a value of a type `{}`.
+const NOT_ITERABLE: &str = "'{}' object is not iterable";
+
+/// The last line of some statements, as far as it can be seen.
+fn last_line(body: &[ast::Stmt]) -> u32 {
+    fn within(e: &ast::Expr) -> u32 {
+        e.children().into_iter().map(within).fold(e.pos.line, u32::max)
+    }
+    let lines = body.iter().map(|stmt| {
+        let inner = match &stmt.kind {
+            ast::StmtKind::FunctionDef(def) => last_line(&def.body),
+            ast::StmtKind::ClassDef(def) => last_line(&def.body),
+            _ => stmt.parts().1.into_iter().map(|block| last_line(block)).max().unwrap_or(0),
+        };
+        stmt.parts().0.into_iter().map(within).fold(stmt.pos.line.max(inner), u32::max)
+    });
+    lines.max().unwrap_or(0)
+}
+
+impl Analyzer<'_> {
+    /// Where the functions of the program are, if it wants to know that.
+    fn places(&self) -> Vec<(u32, u32, String)> {
+        if !self.exceptions.wants_functions {
+            return Vec::new();
+        }
+        let own = self.functions.values().filter(|source| !source.pos.in_library() && source.pos.line != 0);
+        let mut places: Vec<_> = own.map(|source| {
+            let name = plain(label(&source.def.name));
+            (source.pos.line, last_line(&source.def.body), name.rsplit('.').next().unwrap_or_default().to_string())
+        }).collect();
+        places.sort();
+        places
+    }
+}
+
 impl<'a> Source<'a> {
     fn new(def: &'a ast::FunctionDef, pos: Pos) -> Result<Self> {
         let kind = match (def.is_async, def.yields()) {
@@ -447,11 +522,18 @@ impl Default for Type {
 }
 
 struct Analyzer<'a> {
+    /// Whether `hasattr` and the like made functions that catch errors.
+    asks: bool,
     /// Methods are called `Class.method`. The keys of nested and decorated
     /// functions, lambdas and helpers contain an `@`.
     functions: HashMap<String, Source<'a>>,
     classes: Vec<ClassData<'a>>,
     fields: Vec<FieldInfo>,
+    module: &'a ast::Module,
+    /// The class variables that are descriptors, see [`special`].
+    descriptors: special::Descriptors,
+    /// The names of attributes that calls pass for parameters, see [`attributes`].
+    param_names: std::cell::RefCell<HashMap<(usize, usize), attributes::Names>>,
     /// The functions for [`HOOKS`], by class and position.
     hooks: HashMap<(usize, usize), usize>,
     /// The attributes that only code outside of a class assigns.
@@ -478,6 +560,15 @@ struct Analyzer<'a> {
     changed: bool,
     /// A use of a value from JSON that does not fit, see [`Analyzer::refine`].
     contradiction: Option<CompileError>,
+    /// The first error of this round. It only counts if the types are all known.
+    postponed: Option<CompileError>,
+    /// See [`Program::locks_dicts`].
+    locks_dicts: bool,
+    /// Where functions get attributes: the function, the name and the statement.
+    function_stores: HashSet<(String, String, Pos)>,
+    /// How many errors around the current statement would be caught, because other code
+    /// is used then.
+    trying: usize,
     /// Whether the types of all arguments that occur are known. What can then
     /// still be empty everywhere gets some type.
     settled: bool,
@@ -514,6 +605,7 @@ fn join(a: Flow, b: Flow) -> Flow {
 }
 
 /// State for the function body being walked.
+#[derive(Default)]
 struct Context {
     instance: usize,
     flow: Flow,
@@ -884,6 +976,7 @@ impl<'a> Analyzer<'a> {
                 // A frozenset can be made of a set.
                 Method::SetCopy => self.refine(cx, object, object.ty.set_of(ty.item())),
                 Method::ListToTuple => self.refine(cx, object, ty.item().list()),
+                Method::ListsRow => self.refine(cx, object, ty.some().item().list().list()),
                 Method::ListCopy | Method::DictCopy | Method::ListSorted | Method::ListSortedBy | Method::ListReversed => self.refine(cx, object, ty),
                 Method::ListExtreme | Method::ListExtremeBy => self.refine(cx, object, ty.list()),
                 Method::TupleIndex | Method::TupleToList => {
@@ -996,11 +1089,24 @@ impl<'a> Analyzer<'a> {
         for stmt in body {
             let unlikely = self.unlikely(cx, &stmt.parts().0);
             let before = unlikely.as_ref().map(|_| cx.flow.clone());
-            match self.block_statement(cx, stmt, &mut out) {
+            self.trying += unlikely.is_some() as usize;
+            let result = self.block_statement(cx, stmt, &mut out);
+            self.trying -= unlikely.is_some() as usize;
+            match result {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {
-                    let Some(name) = unlikely else { return Err(error) };
+                    let Some(name) = unlikely else {
+                        // What a library function does not accept is an error of its caller.
+                        if self.strict || self.trying > 0 || stmt.pos.in_library() {
+                            return Err(error);
+                        }
+                        // Types that are found later can still change that.
+                        self.postponed.get_or_insert(error);
+                        self.instances[cx.instance].returned = true;
+                        cx.flow = None;
+                        break;
+                    };
                     // Only None can get here, if anything.
                     cx.flow = before.unwrap();
                     out.push(Stmt::Expr(self.none_failure(cx, stmt.parts().0, matches!(stmt.kind, ast::StmtKind::For { .. }), stmt.pos, &name)));
@@ -1116,6 +1222,9 @@ impl<'a> Analyzer<'a> {
             ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom { .. } => unreachable!("`modules` resolves imports"),
             ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) | ast::StmtKind::If { .. } | ast::StmtKind::Delete(_) => unreachable!("handled by `block`"),
             ast::StmtKind::Expr(expr) => {
+                if let Some(done) = self.attribute_statement(cx, expr)? {
+                    return Ok(Some(done));
+                }
                 let mut expr = self.expr(cx, expr)?;
                 if let ExprKind::Yield { used, .. } = &mut expr.kind {
                     *used = false;
@@ -1233,6 +1342,11 @@ impl<'a> Analyzer<'a> {
                     let failure = |s: &Self, ty| s.attribute_change_failure(ty, name);
                     return self.mixed_statement(cx, source, Some(given), &failure, &make, pos).map(Some);
                 }
+                let is_raw = annotation.as_ref().is_some_and(|annotation| annotation.name == special::RAW);
+                let value = match self.ask_setattr(cx, &object, name, value, is_raw, pos)? {
+                    Ok(call) => return Ok(Some(Stmt::Expr(call))),
+                    Err(value) => value,
+                };
                 let (object, mut value) = match self.set_property(cx, object, name, value, pos)? {
                     Ok(call) => return Ok(Some(Stmt::Expr(call))),
                     Err(parts) => parts,
@@ -1253,6 +1367,12 @@ impl<'a> Analyzer<'a> {
             }
             ast::StmtKind::AugAssignAttribute { object, name, op, value } => {
                 if let Some(variable) = self.class_variable(cx, object, name)? {
+                    if self.is_late(&variable) {
+                        let old = ast::Expr { kind: ast::ExprKind::Attribute { object: Box::new(object.clone()), name: name.clone() }, pos };
+                        let sum = ast::ExprKind::Binary { left: Box::new(old), op: *op, right: Box::new(value.clone()) };
+                        let kind = ast::StmtKind::AssignAttribute { object: object.clone(), name: name.clone(), annotation: None, value: ast::Expr { kind: sum, pos } };
+                        return self.statement(cx, &ast::Stmt { kind, pos });
+                    }
                     return self.update_variable(cx, &variable, *op, value, pos).map(Some);
                 }
                 let typed = self.expr(cx, object)?;
@@ -1283,7 +1403,7 @@ impl<'a> Analyzer<'a> {
                     let dict = ast::ExprKind::Attribute { object: Box::new(object.clone()), name: name.clone() };
                     return self.update_dict(cx, dict, value, pos).map(Some);
                 }
-                if self.is_property_of(&typed, name) || self.updates_in_place(current, *op) {
+                if self.is_property_of(&typed, name) || self.asks_method(&typed, special::SET) || self.updates_in_place(current, *op) {
                     let hidden = format!("object@{}:{}", pos.line, pos.col);
                     let base = Box::new(ast::Expr { kind: ast::ExprKind::Name(hidden.clone()), pos });
                     let target = ast::Expr { kind: ast::ExprKind::Attribute { object: base, name: name.clone() }, pos };
@@ -1374,7 +1494,11 @@ impl<'a> Analyzer<'a> {
                 if self.unpacks_object(target, ty) {
                     // The items become tuples one by one, in the loop.
                     let item = ast::Expr { kind: ast::ExprKind::Name(format!("item@{}:{}", pos.line, pos.col)), pos };
-                    let value = Self::with_tuples(&item, target, ty);
+                    let is_known = |ty: Type| !matches!(ty, Type::Class(_) | Type::Iterator(_) | Type::View(..));
+                    let value = match ty.is_mixed() && ty.members().into_iter().all(is_known) {
+                        true => item.clone(),
+                        false => Self::with_tuples(&item, target, ty),
+                    };
                     let unpack = ast::Stmt { kind: ast::StmtKind::Unpack { target: target.clone(), value }, pos };
                     let body = std::iter::once(unpack).chain(body.iter().cloned()).collect();
                     let kind = ast::StmtKind::For { target: item, iterable: source.clone(), body, else_body: else_body.clone() };
@@ -1411,7 +1535,7 @@ impl<'a> Analyzer<'a> {
                 let mut value = typed;
                 if matches!(target.kind, ast::ExprKind::Tuple(_)) && value.ty.is_mixed() {
                     self.some(&mut value, "TypeError: cannot unpack non-iterable NoneType object");
-                    value = self.mixed_items(cx, value)?;
+                    value = self.mixed_items(cx, value, "cannot unpack non-iterable {} object")?;
                 }
                 let is_text = matches!((&target.kind, value.ty.some()), (ast::ExprKind::Tuple(_), Type::Str | Type::Bytes));
                 if is_text {
@@ -1468,6 +1592,10 @@ impl<'a> Analyzer<'a> {
             }
             return Ok(Stmt::Delete { var, name: name.clone(), checked, pos });
         }
+        let (target, is_raw) = match &target.kind {
+            ast::ExprKind::Call { function, args, .. } if function == special::RAW => (&args[0], true),
+            _ => (target, false),
+        };
         if let ast::ExprKind::Attribute { object: source, name } = &target.kind {
             if let Some(class) = self.class_ref(cx, source) {
                 return err(target.pos, format!("the class variable '{name}' of '{}' cannot be deleted", label(&class.0.name)));
@@ -1484,6 +1612,9 @@ impl<'a> Analyzer<'a> {
                 let failure = |s: &Self, ty| s.attribute_change_failure(ty, name);
                 return self.mixed_statement(cx, source, None, &failure, &make, pos);
             }
+            if !is_raw && self.asks_method(&object, special::DELETE) {
+                return self.ask_method(cx, &object, special::DELETE, name, Vec::new(), pos).map(Stmt::Expr);
+            }
             if self.is_property_of(&object, name) {
                 return self.delete_property(cx, object, name, pos).map(Stmt::Expr);
             }
@@ -1494,7 +1625,7 @@ impl<'a> Analyzer<'a> {
             if let Type::Class(class) = object.ty {
                 // Then the class has the default, which would be the value from now on.
                 let has_default = |def: &ast::FunctionDef| def.params.iter().any(|param| param.name == *name && param.default.is_some());
-                if self.has_method(class, made_classes::ARGUMENTS) && self.methods_named(class, "__init__").any(has_default) {
+                if self.find_variable(class, name).is_none() && self.has_method(class, made_classes::ARGUMENTS) && self.methods_named(class, "__init__").any(has_default) {
                     return err(target.pos, format!("the field '{name}' of '{}' cannot be deleted yet, because it has a default", label(&class.0.name)));
                 }
             }
@@ -1852,7 +1983,7 @@ impl<'a> Analyzer<'a> {
         }
         if let (Type::List(_), true) = (target.ty, value.ty.is_mixed() || value.ty == Type::Str) {
             let items = std::mem::replace(value, Expr { kind: ExprKind::None, ty: Type::None, pos });
-            *value = self.mixed_items(cx, items)?;
+            *value = self.mixed_items(cx, items, NOT_ITERABLE)?;
         }
         let value_ty = value.ty;
         if value_ty.is_mixed() && !target.ty.is_like(value_ty) {
@@ -1956,6 +2087,17 @@ impl<'a> Analyzer<'a> {
             }
             if name == "_replace" && (class.0.is_named_tuple || self.has_method(class, made_classes::ARGUMENTS)) && args.is_empty() {
                 return self.replace_fields(cx, *object, class, keywords, pos);
+            }
+            if let Some(function) = self.exception_method(class, name) {
+                let object = self.not_none(cx, *object, name);
+                let Some(mut given) = self.given(cx, args, keywords)? else {
+                    return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
+                };
+                if given.values.len() != 1 || !given.named.is_empty() {
+                    return err(pos, format!("TypeError: {name}() takes exactly one argument"));
+                }
+                given = Given::plain(vec![object, given.values.remove(0)]);
+                return self.call_directly(cx, &function, None, Some(given), pos);
             }
             if !self.has_method(class, name) || self.is_property_of(&object, name) {
                 // It can still hold a function.
@@ -2191,6 +2333,9 @@ impl<'a> Analyzer<'a> {
                     return Ok(Pattern::Var(self.assign(cx, &variable, ty, pos)?));
                 }
                 let object = self.expr(cx, object)?;
+                if self.asks_method(&object, special::SET) {
+                    return self.bind_call(cx, ty, pos, |s, cx, value| s.ask_method(cx, &object, special::SET, name, vec![value], pos));
+                }
                 if self.is_property_of(&object, name) {
                     return self.bind_call(cx, ty, pos, |s, cx, value| match s.set_property(cx, object, name, value, pos)? {
                         Ok(call) => Ok(call),
@@ -2353,8 +2498,12 @@ impl<'a> Analyzer<'a> {
                 return Ok((Iterable::Enumerate { inner: Box::new(inner), start }, Type::tuple(vec![Type::Int, ty])));
             }
             ast::ExprKind::Call { args, keywords, .. } if self.is_builtin_call(iterable, "zip") => {
-                if args.is_empty() || !keywords.is_empty() {
-                    return err(pos, "zip() needs arguments, and options are not supported yet");
+                if !keywords.is_empty() {
+                    return err(pos, "options of zip() are not supported yet");
+                }
+                if args.is_empty() {
+                    let nothing = Expr { kind: ExprKind::List(Vec::new()), ty: Type::tuple(Vec::new()).list(), pos };
+                    return self.iterate(cx, nothing, (true, false), pos);
                 }
                 let all = args.iter().map(|a| self.iterable(cx, a)).collect::<Result<Vec<_>>>()?;
                 let (inner, types) = all.into_iter().unzip();
@@ -2389,7 +2538,7 @@ impl<'a> Analyzer<'a> {
         };
         self.some(&mut object, "TypeError: 'NoneType' object is not iterable");
         if object.ty.is_mixed() {
-            object = self.mixed_items(cx, object)?;
+            object = self.mixed_items(cx, object, NOT_ITERABLE)?;
         }
         self.iterate(cx, object, parts, pos)
     }
@@ -2630,7 +2779,7 @@ impl<'a> Analyzer<'a> {
         };
         self.some(&mut object, "TypeError: 'NoneType' object is not iterable");
         if object.ty.is_mixed() {
-            return self.mixed_items(cx, object);
+            return self.mixed_items(cx, object, NOT_ITERABLE);
         }
         object = self.tuple_in(cx, object)?;
         if matches!(object.ty, Type::Class(class) if class.0.name != library::FILE) {
@@ -2786,19 +2935,20 @@ impl<'a> Analyzer<'a> {
             }
     }
 
-    /// Whether a loop with this target unpacks named tuples.
+    /// Whether a loop with this target unpacks named tuples, or values of several types.
     fn unpacks_object(&self, target: &ast::Expr, ty: Type) -> bool {
         let ast::ExprKind::Tuple(targets) = &target.kind else { return false };
         match ty.some() {
             Type::Tuple(items) if items.len() == targets.len() => {
                 targets.iter().zip(items).any(|(target, ty)| self.unpacks_object(target, *ty))
             }
-            ty => ty.is_named_tuple(),
+            // Values of several types, such as tuples of different lengths.
+            ty => ty.is_named_tuple() || ty.is_mixed(),
         }
     }
 
     /// The value of a loop, in which named tuples that the target unpacks become
-    /// tuples.
+    /// tuples, and values of several types lists.
     fn with_tuples(value: &ast::Expr, target: &ast::Expr, ty: Type) -> ast::Expr {
         let (ast::ExprKind::Tuple(targets), pos) = (&target.kind, value.pos) else { return value.clone() };
         let kind = match ty.some() {
@@ -2812,6 +2962,9 @@ impl<'a> Analyzer<'a> {
             }
             ty if ty.is_named_tuple() => {
                 ast::ExprKind::MethodCall { object: Box::new(value.clone()), method: TUPLE.into(), args: vec![], keywords: vec![] }
+            }
+            ty if ty.is_mixed() => {
+                ast::ExprKind::Call { function: format!("_unpacked{MODULE_MARK}_builtins"), args: vec![value.clone()], keywords: vec![] }
             }
             _ => return value.clone(),
         };
@@ -2899,7 +3052,12 @@ impl<'a> Analyzer<'a> {
     /// they are.
     pub(super) fn dict_in(&mut self, cx: &mut Context, value: Expr, wrong: &str) -> Result<Expr> {
         let pos = value.pos;
-        let mut value = if value.ty.is_dict_object() { self.attribute_of(cx, value, "_data", pos)? } else { value };
+        let mut value = match value.ty {
+            ty if ty.is_dict_object() => self.attribute_of(cx, value, "_data", pos)?,
+            // `os.environ`
+            Type::Class(class) if class.0.name == format!("_Environ{MODULE_MARK}os") => self.invoke(cx, value, "copy", Given::plain(Vec::new()), 0, pos)?,
+            _ => value,
+        };
         self.only(&mut value, |ty| matches!(ty, Type::Dict(..)), format!("TypeError: '{{}}' object is not {wrong}"));
         Ok(value)
     }
@@ -2955,30 +3113,47 @@ impl<'a> Analyzer<'a> {
                 let pos = value.pos;
                 Expr { kind: ExprKind::Builtin { builtin, arg: Box::new(value) }, ty: Type::Str, pos }
             };
-            let formats = |ty: Type| matches!(ty, Type::Class(class) if self.has_method(class, "__format__"));
+            let formats = match value.ty {
+                Type::Class(class) => self.has_method(class, "__format__"),
+                ty => ty.is_mixed() && self.has_format(ty),
+            };
             match conversion {
                 None => {}
                 Some('r') => value = to_string(Builtin::Repr, value),
                 // Without a spec or `__format__`, the value becomes a string below
                 // anyway, which keeps the quicker ways for numbers.
-                Some('s') if spec.is_empty() && !formats(value.ty) => {}
+                Some('s') if spec.is_empty() && !formats => {}
                 Some('s') => value = to_string(Builtin::Str, value),
-                Some(_) => return err(value.pos, "the conversion '!a' is not supported yet"),
+                Some(_) => value = self.native(cx, "str_ascii", vec![to_string(Builtin::Repr, value)], pos)?,
             }
-            let formats = formats(value.ty);
+            let formats = formats && conversion.is_none();
             typed.push(if spec.is_empty() && !formats {
                 to_string(Builtin::Str, value)
             } else {
                 let spec = self.fstring(cx, spec, pos)?;
-                self.some(&mut value, "TypeError: unsupported format string passed to NoneType.__format__");
                 self.format_value(cx, value, spec)?
             });
         }
         Ok(Expr { kind: ExprKind::Concat(typed), ty: Type::Str, pos })
     }
 
-    fn format_value(&mut self, cx: &Context, value: Expr, spec: Expr) -> Result<Expr> {
+    fn format_value(&mut self, cx: &Context, mut value: Expr, spec: Expr) -> Result<Expr> {
         let pos = value.pos;
+        // None and most objects can be formatted if nothing says how.
+        let is_empty = match &spec.kind {
+            ExprKind::Str(text) => text.is_empty(),
+            ExprKind::Concat(parts) => parts.is_empty(),
+            _ => false,
+        };
+        let is_written = is_empty || matches!(spec.kind, ExprKind::Str(_)) || matches!(&spec.kind, ExprKind::Concat(parts) if matches!(parts[..], [Expr { kind: ExprKind::Str(_), .. }]));
+        let can_be_none = value.ty.can_be_none() && !self.is_certain(cx, &value);
+        if can_be_none && !value.ty.is_mixed() && value.ty != Type::None {
+            if is_written && !is_empty && !value.ty.is_nullable() {
+                self.some(&mut value, "TypeError: unsupported format string passed to NoneType.__format__");
+            } else {
+                return self.call_directly(cx, &format!("_format_optional{MODULE_MARK}_builtins"), None, Some(Given::plain(vec![value, spec])), pos);
+            }
+        }
         if value.ty.is_mixed() {
             return self.mixed_format(cx, value, spec, pos);
         }
@@ -2986,6 +3161,9 @@ impl<'a> Analyzer<'a> {
             return Ok(self.object_builtin(cx, "format", vec![value, spec], pos)?.ok().expect("there is such a method"));
         }
         if !value.ty.is_numeric() && !matches!(value.ty, Type::Complex | Type::Str | Type::Unknown) {
+            if is_empty || !is_written || value.ty == Type::None {
+                return self.call_directly(cx, &format!("_format_plain{MODULE_MARK}_builtins"), None, Some(Given::plain(vec![value, spec])), pos);
+            }
             return err(pos, format!("{} does not support formats; convert it with str() first", value.ty));
         }
         Ok(Expr { kind: ExprKind::Format { value: Box::new(value), spec: Box::new(spec) }, ty: Type::Str, pos })
@@ -3026,6 +3204,14 @@ impl<'a> Analyzer<'a> {
                 self.refine(cx, arg, ty);
             }
             return Ok(Expr { kind: ExprKind::Extreme { args, max: name == "max" }, ty, pos });
+        }
+        if let ("sum", [items, rest @ ..]) = (name, args) {
+            // Objects such as decimals, which the library adds up.
+            let is_object = |ty: Type| matches!(ty, Type::Class(class) if class.0.value.is_none());
+            let start = rest.first().map(|start| self.type_of(cx, start)).transpose()?;
+            if rest.len() < 2 && (start.is_some_and(is_object) || self.type_of(cx, items).is_ok_and(|ty| is_object(ty.item()) || matches!(ty, Type::Tuple(items) if items.first().is_some_and(|ty| is_object(*ty))))) {
+                return self.call(cx, &format!("_add_up{MODULE_MARK}_builtins"), args, &[], pos);
+            }
         }
         let arg = match (name, args) {
             ("list", []) => return Ok(Expr { kind: ExprKind::List(Vec::new()), ty: Type::Unknown.list(), pos }),
@@ -3120,6 +3306,10 @@ impl<'a> Analyzer<'a> {
             }
             ast::ExprKind::Integer(n) => ExprKind::Bool(*n != 0),
             ast::ExprKind::BigInteger(_) => ExprKind::Bool(true),
+            // Whether there are any `**kwargs`, for functions that are compiled for each call.
+            ast::ExprKind::Name(_) if expr.pos.in_library() && self.keyword_names(cx, expr).is_some() => {
+                ExprKind::Bool(self.keyword_names(cx, expr).is_some_and(|names| !names.is_empty()))
+            }
             _ => {
                 let value = self.expr(cx, expr)?;
                 if value.ty == Type::Bool {
@@ -3132,6 +3322,13 @@ impl<'a> Analyzer<'a> {
     }
 
     fn expr(&mut self, cx: &mut Context, expr: &ast::Expr) -> Result<Expr> {
+        if let (true, ast::ExprKind::Call { function, args, .. }) = (self.strict, &expr.kind) {
+            if function == special::FIELDS {
+                // The function that it calls has no place in the source for this error.
+                let ty = self.type_of(cx, &args[0])?;
+                self.function_order(ty, self.function_names(ty), expr.pos)?;
+            }
+        }
         self.any_expr(cx, expr).map_err(|error| {
             if !error.pos.in_library() || expr.pos.in_library() {
                 return error;
@@ -3143,6 +3340,9 @@ impl<'a> Analyzer<'a> {
 
     fn any_expr(&mut self, cx: &mut Context, expr: &ast::Expr) -> Result<Expr> {
         let pos = expr.pos;
+        if let Some(test) = self.type_test(cx, expr)? {
+            return Ok(test);
+        }
         let (kind, ty) = match &expr.kind {
             ast::ExprKind::Integer(n) => (ExprKind::Int(*n), Type::Int),
             ast::ExprKind::BigInteger(digits) => (ExprKind::BigInt(bigint::literal(digits)), Type::Big),
@@ -3293,6 +3493,14 @@ impl<'a> Analyzer<'a> {
                         || matches!(ty, Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Frozen(_) | Type::Iterator(_) | Type::Task(_) | Type::Unknown)
                 };
                 let none = left.ty == Type::None || right.ty == Type::None;
+                let is_simple = |ty: Type| matches!(ty, Type::Int | Type::Big | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::Complex | Type::Tuple(_) | Type::Row(_));
+                let is_other = |ty: Type| matches!(ty.some(), Type::Class(_) | Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Iterator(_));
+                if is_simple(left.ty) && is_other(right.ty) || is_other(left.ty) && is_simple(right.ty) {
+                    return Ok(self.never(cx.instance, vec![*left, *right], ExprKind::Bool(*negated), Type::Bool, pos));
+                }
+                if !self.strict && (left.ty == Type::Unknown || right.ty == Type::Unknown) {
+                    return Ok(Expr { kind: ExprKind::None, ty: Type::Unknown, pos });
+                }
                 if !none && !(has_identity(left.ty.some()) && has_identity(right.ty.some())) {
                     return err(pos, format!("use == to compare {} with {}", left.ty, right.ty));
                 }
@@ -3506,6 +3714,11 @@ impl<'a> Analyzer<'a> {
             ast::ExprKind::Await(value) => return self.await_value(cx, value, pos),
             ast::ExprKind::Lambda(def) => return self.function_value(cx, &scopes::nested_key(&def.name, pos), pos),
             ast::ExprKind::CallValue { callee, args, keywords } => {
+                if let ast::ExprKind::Call { function, args: parts, .. } = &callee.kind {
+                    if let Some(function) = function.strip_prefix(ATTRIBUTES) {
+                        return self.computed_attribute(cx, function, parts, Some((args, keywords)), pos);
+                    }
+                }
                 let callee = self.expr(cx, callee)?;
                 return self.call_with(cx, callee, args, keywords, pos);
             }
@@ -3973,6 +4186,9 @@ impl<'a> Analyzer<'a> {
         if let Some(function) = name.strip_prefix(MATCH) {
             return self.pattern_call(cx, function, args, pos);
         }
+        if let Some(function) = name.strip_prefix(ATTRIBUTES) {
+            return self.computed_attribute(cx, function, args, None, pos);
+        }
         if cx.scoped(name) != name || self.is_local(cx, name) || self.module_names.contains(name) {
             let callee = self.load(cx, name, pos)?;
             return self.call_with(cx, callee, args, keywords, pos);
@@ -3982,11 +4198,8 @@ impl<'a> Analyzer<'a> {
             let object = self.expr(cx, object)?;
             return self.class_of_object(cx, object, pos);
         }
-        if let ("issubclass", [class, base], true) = (name, args, hidden) {
-            let (Some(class), Some(base)) = (self.class_ref(cx, class), self.class_ref(cx, base)) else {
-                return err(pos, "issubclass() only supports the names of two classes");
-            };
-            return Ok(Expr { kind: ExprKind::Bool(class.is_a(base)), ty: Type::Bool, pos });
+        if let ("issubclass", true) = (name, hidden) {
+            return self.is_subclass(cx, args, pos);
         }
         if cx.instance != 0 && self.functions[self.instances[cx.instance].name.as_str()].outer.contains_key(name) {
             let callee = self.load(cx, name, pos)?;
@@ -3995,8 +4208,20 @@ impl<'a> Analyzer<'a> {
         if let Some(class) = self.class_named(cx, name) {
             return self.construct(cx, class, args, keywords, pos);
         }
+        if let ("__is_class", [value]) = (name, args) {
+            // For the library: whether this can only be a class, which the types say.
+            let value = self.expr(cx, value)?;
+            let is_class = match value.ty {
+                Type::Function(functions) => functions.0.iter().map(|info| self.class_by_id(cx, info.id, pos)).collect::<Result<Vec<_>>>()?.iter().all(Option::is_some),
+                _ => false,
+            };
+            return Ok(Expr { kind: ExprKind::Bool(is_class), ty: Type::Bool, pos });
+        }
         if name == "isinstance" && !self.functions.contains_key(name) {
             return self.is_instance(cx, args, pos);
+        }
+        if let Some(answer) = self.question(cx, name, args, keywords, pos)? {
+            return Ok(answer);
         }
         if let Some(iterator) = self.iterator_builtin(cx, name, args, keywords, pos)? {
             return Ok(iterator);
@@ -4235,7 +4460,15 @@ impl<'a> Analyzer<'a> {
         if !BUILTINS.contains(&name) {
             return err(pos, format!("function '{name}' is not defined"));
         }
-        if typed.iter().any(|arg| arg.ty.is_mixed()) && !matches!(name, "str" | "repr" | "hash" | "bool" | "format" | "input") {
+        if let ("format", [_] | [_, _], true) = (name, args, keywords.is_empty()) {
+            let empty = Expr { kind: ExprKind::Str(String::new()), ty: Type::Str, pos };
+            let spec = if args.len() == 2 { typed.pop().unwrap() } else { empty };
+            if !matches!(spec.ty, Type::Str | Type::Unknown) {
+                return err(spec.pos, "the format must be a string");
+            }
+            return self.format_value(cx, typed.pop().unwrap(), spec);
+        }
+        if typed.iter().any(|arg| arg.ty.is_mixed()) && !matches!(name, "str" | "repr" | "hash" | "bool" | "input") {
             return self.mixed_builtin(cx, name, args, typed, keywords, pos);
         }
         if name == "complex" {
@@ -4269,15 +4502,6 @@ impl<'a> Analyzer<'a> {
             Ok(call) => return Ok(call),
             Err(typed) => typed,
         };
-        if let ("format", [_, _], true) = (name, args, keywords.is_empty()) {
-            let spec = typed.pop().unwrap();
-            if !matches!(spec.ty, Type::Str | Type::Unknown) {
-                return err(spec.pos, "the format must be a string");
-            }
-            let mut value = typed.pop().unwrap();
-            self.some(&mut value, "TypeError: unsupported format string passed to NoneType.__format__");
-            return self.format_value(cx, value, spec);
-        }
         let zero = match name {
             "int" => Some((ExprKind::Int(0), Type::Int)),
             "float" => Some((ExprKind::Float(0.0), Type::Float)),
@@ -4404,4 +4628,5 @@ const BUILTINS: &[&str] = &[
     "iter", "next",
     "print", "range", "int", "float", "str", "bool", "abs", "len", "repr", "format", "enumerate", "zip", "map", "filter", "isinstance",
     "super", "input", "round", "ord", "chr", "divmod", "pow", "hash", "iter", "next", "type", "issubclass", "bytes", "hex", "oct", "bin", "complex",
+    "callable", "id", "ascii",
 ];

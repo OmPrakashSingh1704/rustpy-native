@@ -1,0 +1,26 @@
+[79, 32, 94, 45, 88] 5 c 0
+[860, 476, 794, 965, 255] [3, 1] [3, 1, 2, 1] ['b', 'b', 'a', 'a', 'b']
+[9, 8, 0, 3, 5, 4, 7, 1, 2, 6] 69039796929984030919118573872 b'\xfb\xee\x9e5'
+0.639426798458 1.100043021 2.872434429
+0.273599007 2.811460418 0.045476202
+0.495578705 0.749713697 6.243542109
+1.345280985 1.287531784 1.674000413
+2 42
+3741588942
+4124137760
+861777964
+3315820543
+1798626889
+1390851128
+999817988
+True 868 868
+True
+True
+True True
+1
+IndexError Cannot choose from an empty sequence
+ValueError empty range in randrange(5, 5)
+ValueError empty range in randrange(3, 2)
+ValueError zero step for randrange()
+Sample larger than population or is negative
+The number of weights does not match the population

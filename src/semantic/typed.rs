@@ -273,7 +273,7 @@ impl Type {
     }
 
     /// Types live as long as the compiler runs.
-    fn leak(self) -> &'static Type {
+    pub(super) fn leak(self) -> &'static Type {
         match self {
             Type::Int => &Type::Int,
             Type::Big => &Type::Big,
@@ -816,6 +816,8 @@ impl Type {
     /// same, so that every function gets its own copy of what it is passed to.
     pub fn is_compatible(self, other: Type) -> bool {
         match (self, other) {
+            // Functions are compiled for each copy, so that these do not have to meet.
+            (Type::Class(a), Type::Class(b)) if a.ancestors().any(|a| b.ancestors().any(|b| copies::are_copies(&a.0.name, &b.0.name))) => false,
             (Type::None | Type::Class(_), Type::None | Type::Class(_)) => self.merge(other).is_some(),
             (Type::List(a), Type::List(b)) | (Type::Set(a), Type::Set(b)) | (Type::Frozen(a), Type::Frozen(b)) | (Type::Row(a), Type::Row(b)) => a.is_compatible(*b),
             (Type::Dict(k, v), Type::Dict(l, w)) => k.is_compatible(*l) && v.is_compatible(*w),
@@ -925,10 +927,12 @@ pub struct Program {
     pub fields: Vec<FieldInfo>,
     /// Whether errors can be caught, so that compiled code must check for them.
     pub catches: bool,
+    /// The first and last lines and the names of functions, if the program needs them.
+    pub places: Vec<(u32, u32, String)>,
     /// Whether functions can still be called when the top-level code has ended.
     pub is_library: bool,
-    /// Whether the runtime must know which exceptions are being handled.
-    pub tracks_handling: bool,
+    /// Whether dicts can be copies of `object.__dict__`, so that changes must check that.
+    pub locks_dicts: bool,
     /// The types of what exceptions are created with.
     pub raised: Vec<Type>,
     /// The types of arguments that the runtime makes, by `Origin` in the runtime,
@@ -965,6 +969,18 @@ pub struct FieldInfo {
     pub ty: Type,
     /// Objects may exist without the attribute, so reading it needs a check.
     pub checked: bool,
+    /// Where objects keep the order in which they got their attributes, see [`ORDER`].
+    pub order: Option<usize>,
+}
+
+/// A hidden attribute of classes whose objects are asked for their whole `__dict__`: text
+/// with one character for each attribute, in the order in which the object got them.
+pub const ORDER: &str = "order@";
+
+/// The character for an attribute in [`ORDER`]. Some numbers are not characters.
+pub fn order_mark(field: usize) -> char {
+    let number = field as u32 + 1;
+    char::from_u32(if number < 0xD800 { number } else { number + 0x800 }).expect("programs have fewer attributes")
 }
 
 /// Methods that the runtime calls, with their results. All take the object,
@@ -1399,6 +1415,8 @@ pub enum Method {
     DictSetDefault,
     DictUpdate,
     DictClear,
+    /// Marks a copy of `object.__dict__`, which must not be changed from then on.
+    DictLock,
     DictCopy,
     DictKeys,
     DictValues,
@@ -1517,6 +1535,8 @@ pub enum Method {
     TupleToList,
     /// A [`Type::Row`] of a list's items.
     ListToTuple,
+    /// A tuple of the items at one place of all lists in a list. None if one is too short.
+    ListsRow,
     /// (other tuple) `a + b` where the result is a [`Type::Row`]
     TupleConcat,
     /// (value) `tuple.index`, for a list of its items
@@ -1553,5 +1573,11 @@ pub enum Builtin {
     Len,
     /// `type(x).__name__`
     TypeName,
+    /// `id(x)`
+    Id,
+    /// Whether a generator has not started (0), runs (1), has ended (2) or waits (3).
+    GeneratorState,
+    GeneratorName,
+    GeneratorQualname,
     Hash,
 }

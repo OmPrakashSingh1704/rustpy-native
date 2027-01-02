@@ -1,0 +1,76 @@
+### basic
+0
+<Logger __main__ (INFO)> <RootLogger root (INFO)> False 20 0
+--- errors
+WARNING:__main__:8:<module>:main.py:start a [1, 2]
+INFO:__main__:5:work:main.py:working 3
+INFO:root:10:<module>:main.py:root
+ERROR:__main__:13:m:main.py:in method 1 2
+INFO:__main__:15:<module>:main.py:no args %s
+INFO:__main__:16:<module>:main.py:{'a': 1}
+Level 25:__main__:17:<module>:main.py:custom level
+ERROR:__main__:20:<module>:main.py:failed: division by zero
+Traceback (most recent call last):
+  File "main.py", line 18, in <module>
+    try: 1 / 0
+ZeroDivisionError: division by zero
+ERROR:__main__:21:<module>:main.py:with info
+Traceback (most recent call last):
+  File "main.py", line 18, in <module>
+    try: 1 / 0
+ZeroDivisionError: division by zero
+ERROR:__main__:22:<module>:main.py:with exc
+Traceback (most recent call last):
+  File "main.py", line 18, in <module>
+    try: 1 / 0
+ZeroDivisionError: division by zero
+WARNING:__main__:23:<module>:main.py:extra
+### default
+0
+--- errors
+WARNING:root:w
+ERROR:root:e 1
+WARNING:x:x
+### last resort
+0
+--- errors
+x 1
+### handlers
+0
+[WARNING ] app - w
+[CRITICAL] app - c
+[ERROR   ] app.sub.deep - from child
+<Logger app (DEBUG)> app.sub.deep [<StreamHandler <stdout> (WARNING)>, <FileHandler out.log (NOTSET)>] True True
+10|d
+20|i
+30|w
+50|c
+40|from child
+40|only file
+
+### formatter
+0
+<LogRecord: n, 20, /a/b.py, 5, "msg %s"> msg q b b.py INFO 5
+True msg q! msg q? msg q
+23 True
+Invalid format 'x' for '%' style
+Formatting field not found in record: 'nope'
+INFO 40 Level 33
+ODD
+Unknown level: 'nope'
+### custom
+0
+['AXB#warning', 'X3#error']
+['AXB#warning', 'X3#error', 'X KEPT#error']
+['AXB#warning', 'X3#error', 'X KEPT#error', 'X ON#error']
+### bad args
+0
+--- errors
+ok
+all done
+### dict config styles
+0
+<Logger a (DEBUG)> a.z
+--- errors
+DEBUG: dbg
+INFO: ab

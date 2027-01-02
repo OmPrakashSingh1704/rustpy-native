@@ -1,0 +1,18 @@
+1 a
+cannot assign x
+cannot delete y
+set a 1
+set b text
+set a 6
+set a 7
+set b other
+7 other
+4 x!
+bad age
+16 [('a', 11), ('b', 2), ('c', 3)]
+no b
+a True 11
+zz False -1
+Immutable is immutable
+1 two
+['a: None -> 1', 'a: 1 -> 2', 'b: None -> x'] 2 x

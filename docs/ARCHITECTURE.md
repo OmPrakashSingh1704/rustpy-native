@@ -108,6 +108,13 @@ in `collections` gets its own copy of the class. If objects of two copies meet, 
 one variable, the program is loaded and typed again with one copy for both places. See
 `src/copies.rs`.
 
+Some things only exist when Python runs a program, so the loader replaces them by ordinary code
+that it can type: imports that fail (`src/missing.rs`), `singledispatch` (`src/dispatch.rs`),
+`Enum("Color", "RED GREEN")` (`src/enum_calls.rs`), `attrgetter` (`src/getters.rs`), the tests
+of `unittest` (`src/testcases.rs`), and functions whose results depend on a format or option that is
+written out, such as `struct.unpack` (`src/formats.rs`). `struct.pack("<Ihd", …)` even becomes a
+function that writes each value at its place, and `Decimal("1.25")` gets its digits and exponent.
+
 A named tuple becomes an ordinary class right after parsing, see `src/named_tuples.rs`. Its
 method `@tuple` returns the fields as a tuple, and the type checker calls it (`tuple_in`) where
 Python treats a named tuple as a tuple: for unpacking, slices, `+` and so on.
@@ -158,6 +165,17 @@ to write in Python: `sum(items, start)`, `x in range(...)` and `a ** -b`. `repla
 in `src/modules.rs` puts calls of them into the program. It also has the class `slice`, which
 objects get for `x[a:b]`.
 
+Questions about a value, such as `hasattr(x, "name")`, `callable(x)`, `type(x) is int`, `vars(x)` and
+`dir(x)`, are answered in `src/semantic/builtins.rs`. The types mostly decide them, so they cost nothing,
+and what an answer rules out is not compiled. For a mixed value, a function is compiled that asks once for
+each type. If the answer depends on what the types do not say, such as the order in which attributes are
+assigned, that is a compile error. `src/semantic/builtin_names.rs` has the names of the attributes that
+the builtin types have in CPython.
+
+Formats that are not written in the call are read when the program runs: by the runtime
+(`src/runtime/text.rs`) for plain values, and by `src/library/_format.py` if a value has a `__format__`
+or attributes that the format could ask for. That remembers the last format it has read.
+
 An empty container such as `[]` gets the type of its items from what the program puts in.
 That can also happen in a function it is passed to: `specialize_in` in `src/semantic/mod.rs`
 compiles the function for a container of unknown items once nothing else says what they are,
@@ -182,10 +200,33 @@ and starts again with that attribute (`analyze_types` in `src/semantic/mod.rs`).
 `src/modules.rs` turns `setattr(obj, "x", value)` into such an assignment. If the value
 might change what the name of the object means, or the object is not a name, a hidden variable holds it meanwhile.
 
+`src/semantic/special.rs` changes the syntax tree before the analysis, so that the rest needs to
+know little about these features:
+
+- A descriptor in a class variable becomes a property that calls its `__get__`, `__set__` and
+  `__delete__`. There are two copies of `__get__`, for objects and for the class itself.
+- `__setattr__` and `__delattr__` get a copy for each attribute name, in which conditions on the
+  name are decided. So `self.x = 1` has its own types for each `x`.
+- Uses of `object.__dict__` become calls that `src/semantic/attributes.rs` types. The whole dict is a
+  copy with a mark. Only in programs that make such copies, a change of a dict checks for it.
+  Objects of classes that can be asked for the whole dict note in a hidden attribute in which order they
+  get the others (`ORDER` in `src/semantic/typed.rs`).
+- A variable that gets a new value after `del` gets another name from there on, and so its own type.
+
+`src/semantic/attributes.rs` handles attributes whose names are computed. It follows the expression
+for the name back to the texts that it can come from: constants, loops over lists, arguments of
+calls, f-strings. The result is a comparison with each name that fits, and one typed access for each.
+
+An error in a round of the analysis that is not the last may only come from types that are not
+complete yet. It is kept, the rest of its block is skipped, and it only counts if it is still
+there when the types no longer change.
+
 A class in a function gets a name such as `f.<locals>.C` and is one class for the whole
 program, however often the function runs. The variables of the function that its methods use
 are kept in hidden attributes of each object, which `ExprKind::New` sets before `__init__`
-runs. Methods read them first.
+runs. Methods read them first. If such a variable can change after the class is defined, the
+analysis starts again with the variable in an object, which the function and the methods share
+(`share_variables` in `src/semantic/special.rs`).
 
 `return NotImplemented` raises a hidden exception. The analysis knows which methods can do
 that (`Instance::declines`), and only calls of those catch it, see `with_fallback` in
@@ -198,6 +239,21 @@ the body from one `yield` to the next. What the body still needs after a `yield`
 kept in the object, see `src/ir/suspend.rs`. Loops over `enumerate(x)` and similar
 calls, and calls such as `sum(x for x in y)`, need no object. Coroutines are generators
 too, which the event loop in `src/runtime/rt.rs` runs.
+
+## Making programs faster
+Cranelift improves the code within a function. Two steps before it work on the IR, so the demo
+page has them too:
+
+- `src/ir/inline.rs` copies small functions into those that call them, which saves the call. A
+  function that calls itself is copied into itself twice.
+- `src/ir/loops.rs` looks up things once before a loop that cannot change in it, such as the list
+  `a[i]` in a loop over `k` with `a[i][k]`, and the length of a list. It only does so if nothing
+  in the loop could change a list, and if an error would still come at the same point. It also
+  finds indexes that cannot be negative.
+
+The code generator treats some functions of the runtime as if they were instructions, such as
+those for small integers (`small_ints`), reference counts and the length of a `range`. It writes
+the usual case in place and only calls the function for the others.
 
 ## Memory management
 
@@ -223,7 +279,12 @@ that only other tracked objects refer to, and frees them; see `collect_circles` 
 In a program with a `try`, `with` or generator, compiled code checks for a pending exception
 after everything that can fail, and releases what it was using on the way to the
 handler; see `src/ir/unwind.rs`. Other programs contain no such checks: their first
-error ends them.
+error ends them, unless `--traceback` adds the checks.
+
+For tracebacks, each function notes its name and line in the error when the error passes
+through it, which costs nothing as long as there is none. `src/runtime/exceptions.rs` keeps
+these notes and prints them. `src/parser/star.rs` turns `except*` into an ordinary `except`,
+with functions of `src/library/_groups.py` that split the group.
 
 ## Modules for CPython
 

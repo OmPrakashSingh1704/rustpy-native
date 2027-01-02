@@ -164,15 +164,107 @@ def _copy_dict(items):
     return result
 
 
-# zip(*rows), as a list
+# zip(*rows)
 def _zip_rows(rows):
-    columns = [list(row) for row in rows]
-    result = []
-    if columns:
-        size = min([len(column) for column in columns])
-        for i in range(size):
-            result.append(tuple([column[i] for column in columns]))
+    columns = list(rows)
+    for row in columns:
+        if not isinstance(row, (list, tuple, str)):
+            return _zip_iterators([iter(row) for row in columns])
+    return _zip_columns(columns)
+
+
+def _zip_columns(columns):
+    i = 0
+    while columns:
+        # Of lists, the runtime makes the row. Otherwise this is _row.
+        row = _row_at(columns, i)
+        if row is None:
+            return
+        yield row
+        i += 1
+
+
+def _row(columns, i):
+    for column in columns:
+        if isinstance(column, (list, tuple, str)) and i >= len(column):
+            return None
+    return tuple([_item_at(column, i) for column in columns])
+
+
+def _item_at(column, i):
+    if isinstance(column, (list, tuple, str)):
+        return column[i]
+    # Never happens, but says what the items are.
+    return next(iter(column))
+
+
+def _zip_iterators(columns):
+    while True:
+        values = []
+        for column in columns:
+            try:
+                values.append(next(column))
+            except StopIteration:
+                return
+        yield tuple(values)
+
+
+# map(function, *rows)
+def _map_rows(function, rows):
+    for values in rows:
+        yield function(*values)
+
+
+# iter(function, value)
+def _call_until(function, value):
+    while True:
+        try:
+            found = function()
+        except StopIteration:
+            return
+        if found == value:
+            return
+        yield found
+
+
+# What `for a, b in items` unpacks if the items have several types
+def _unpacked(item):
+    if item is None or isinstance(item, (int, float, complex)):
+        raise TypeError(f"cannot unpack non-iterable {type(item).__name__} object")
+    parts = []
+    for part in item:
+        parts.append(part)
+    return parts
+
+
+# dict(**items)
+def _named(items):
+    result = {}
+    for key, value in items.items():
+        if not isinstance(key, str):
+            raise TypeError("keywords must be strings")
+        result[key] = value
     return result
+
+
+def _join_named(first, second):
+    for key in second:
+        if key in first:
+            raise TypeError(f"dict() got multiple values for keyword argument '{key}'")
+    return _merge(first, second)
+
+
+# format(value, spec) for values that do not support formats
+def _format_plain(value, spec):
+    if spec:
+        raise TypeError(f"unsupported format string passed to {type(value).__name__}.__format__")
+    return str(value)
+
+
+def _format_optional(value, spec):
+    if value is None:
+        return _format_plain(None, spec)
+    return format(value, spec)
 
 
 # dict(mapping) of an object with keys(), such as a ChainMap
@@ -207,6 +299,46 @@ def _smallest_by(values, key):
     items = list(values)
     _check_several(items, "min")
     return min(items, key=key)
+
+
+# max(items, default=default) and the like
+def _largest_or(items, default):
+    values = items if isinstance(items, list) else list(items)
+    return max(values) if values else default
+
+
+def _smallest_or(items, default):
+    values = items if isinstance(items, list) else list(items)
+    return min(values) if values else default
+
+
+def _largest_by_or(items, key, default):
+    values = items if isinstance(items, list) else list(items)
+    return max(values, key=key) if values else default
+
+
+def _smallest_by_or(items, key, default):
+    values = items if isinstance(items, list) else list(items)
+    return min(values, key=key) if values else default
+
+
+# dict(*values)
+def _dict_values(*values):
+    _check_at_most_one(values, "dict")
+    return dict(values[0]) if values else {}
+
+
+def _round_values(*values):
+    if len(values) == 1:
+        return round(values[0])
+    if len(values) == 2:
+        digits = values[1]
+        if isinstance(digits, int):
+            return round(values[0], digits)
+        raise TypeError(f"'{type(digits).__name__}' object cannot be interpreted as an integer")
+    if len(values) == 0:
+        raise TypeError("round() missing required argument 'number' (pos 1)")
+    raise TypeError(f"round() takes at most 2 arguments ({len(values)} given)")
 
 
 # pow(*values)
@@ -474,3 +606,144 @@ def _texts(parts):
         else:
             raise TypeError(f"sequence item {i}: expected str instance, {type(part).__name__} found")
     return texts
+
+
+# The error for getattr(object, name), where `left_out` are attributes that exist, but that
+# the compiler could not include.
+def _no_attribute(kind, name, left_out, is_class):
+    if name in left_out.split(" "):
+        raise TypeError(f"the compiled program cannot look up the attribute '{name}' by a name that is computed here")
+    if is_class:
+        raise AttributeError(f"{kind} has no attribute '{name}'")
+    if kind != "":
+        raise AttributeError(f"'{kind}' object has no attribute '{name}'")
+    return True
+
+
+def _no_new_attribute(name):
+    if name != "@":
+        raise TypeError(f"the compiled program cannot create the attribute '{name}', because its name is computed")
+    return True
+
+
+def _no_key(name):
+    if name != "@":
+        raise KeyError(name)
+    return True
+
+
+def _misfit(text):
+    raise TypeError(text)
+
+
+# What uses a name without a value, see src/missing.rs
+def _undefined(name):
+    raise NameError(f"name '{name}' is not defined")
+
+
+def _unbound(name):
+    raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
+
+
+# What exceptions have, see `src/runtime/exceptions.rs`.
+
+
+class _Code:
+    def __init__(self, name, path):
+        self.co_name = name
+        self.co_filename = path
+
+
+class _Frame:
+    def __init__(self, name, path, line):
+        self.f_code = _Code(name, path)
+        self.f_lineno = line
+
+
+class _Traceback:
+    def __init__(self, data, parts, at):
+        self._data = data
+        self._parts = parts
+        self._at = at
+        self.tb_lineno = int(parts[at + 2])
+        self.tb_frame = _Frame(parts[at], parts[at + 1], self.tb_lineno)
+
+    @property
+    def tb_next(self):
+        if self._at + 4 >= len(self._parts):
+            return None
+        return _Traceback(self._data[16:], self._parts, self._at + 4)
+
+
+def _traceback_of(error):
+    data = __error_trace(error)
+    if not data:
+        return None
+    return _Traceback(data, __trace_parts(data), 0)
+
+
+def _traceback_or_none(error):
+    if error is None:
+        return None
+    return _traceback_of(error)
+
+
+def _with_traceback(error, trace):
+    if trace is None:
+        __error_set_trace(error, b"")
+    else:
+        __error_set_trace(error, trace._data)
+    return error
+
+
+def _add_note(error, note):
+    if not isinstance(note, str):
+        raise TypeError(f"note must be a str, not '{type(note).__name__}'")
+    notes = error.__note_list__
+    if notes is None:
+        error.__note_list__ = [note]
+    else:
+        notes.append(note)
+
+
+def _notes_of(error):
+    notes = error.__note_list__
+    if notes is None:
+        raise AttributeError(f"'{type(error).__name__}' object has no attribute '__notes__'")
+    return notes
+
+
+def _has_notes(error):
+    return error.__note_list__ is not None
+
+
+def _notes_or(error, other):
+    notes = error.__note_list__
+    if notes is None:
+        return other
+    return notes
+
+
+# sum() of objects
+def _add_up(items, start=0):
+    total = None
+    for item in items:
+        if total is None:
+            total = start + item
+        else:
+            total = total + item
+    if total is None:
+        return start
+    return total
+
+
+# For `operator`, which has a function with that name
+def _abs(a):
+    return abs(a)
+
+
+def _arrange(found, order, names):
+    for mark in order or "":
+        name = names.get(mark)
+        if name is not None and name in found:
+            found[name] = found.pop(name)

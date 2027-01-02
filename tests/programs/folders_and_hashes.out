@@ -1,0 +1,27 @@
+one
+two
+ False True True
+True True
+b'abc' True
+False tmp
+x
+ zz
+False
+632c2812e46d4604102ba7618e9d6d7d2f8128f6266b4a03264d2a0460b7dcb3 7a40a0bcecb1e9d995e150029f52f9064e17f220ba2f6ec2ec29ca794a7baf10a6c1df04cb9b02faaedb3311d98bc025f2dd
+328de8f1895f8bb09f6e6b4c2012ef2b2a6f067cd002794b750aa040a6f6d8bd 900150983cd24fb0d6963f7d28e17f72
+ChainMap({'x': 9}, {'a': 1}) ChainMap({'q': 2, 'x': 9}, {'a': 1}) ChainMap({}, {'a': 1})
+OrderedDict([('bbbbbbbbbbbbbbbbbbbb', 1),
+             ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 2),
+             ('cccccccccccccccccccccccccccccc', [1, 2])])
+OrderedDict({'a': 1, 'b': 2})
+{'x': OrderedDict({'z': 1})}
+defaultdict(<class 'int'>, {'b': 1, 'a': 2})
+defaultdict(<class 'int'>,
+            {'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': 2,
+             'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb': 1})
+Counter({'b': 3, 'a': 2})
+b'\x00\x00\x00\x00\x00' b'\x00\x00\x00' b'\x00\x00\x00' b'\x00' 9 bytearray(b'\x00\x00\x00\x00\x00') b'\x00\x00\x00\x00'
+ValueError
+OverflowError
+MemoryError
+b'\x00\x00\x00'

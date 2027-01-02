@@ -1,0 +1,72 @@
+False
+True
+True
+False
+False
+True
+True
+True
+True
+True
+[False, True] True True
+1
+3 4 1
+<class 'int'> int <class 'int'>
+<class 'float'> float <class 'float'>
+<class 'str'> str <class 'str'>
+<class 'NoneType'> NoneType <class 'NoneType'>
+<class 'bool'> bool <class 'bool'>
+<class 'list'> list <class 'list'>
+<class 'tuple'> tuple <class 'tuple'>
+<class 'dict'> dict <class 'dict'>
+<class 'set'> set <class 'set'>
+<class 'bytes'> bytes <class 'bytes'>
+<class 'complex'> complex <class 'complex'>
+<class 'frozenset'> frozenset <class 'frozenset'>
+<class 'int'> int <class 'int'>
+<class 'function'> <class 'type'> <class '__main__.show_type_values.<locals>.A'> <class 'builtin_function_or_method'> <class 'builtin_function_or_method'> <class 'type'>
+True False True True
+<class 'NoneType'> True
+2
+a!
+2
+1
+False
+other
+other
+1208925819614629174706177
+(False, False, True) (True, False, False) (False, True, False)
+True True True True
+False True False True
+Counter({'int': 2, 'str': 1})
+{<class 'int'>: 2, <class 'str'>: 1, <class 'NoneType'>: 1}
+int
+str
+{<class 'int'>: [1, 2], <class 'str'>: ['a']}
+True False True
+True True True
+False True True
+True True True
+True True True True
+[i1,'a',[float,NoneType]]
+(True, True) (False, False) (False, False) (True, True) (False, False)
+True True False
+False False True
+False False True
+True True False
+True False True True 2
+A B
+5 5.0 5
+['X', 'Base'] True False
+True KeyError
+True True False False
+False False True
+5 0 5 1 2.5 0.0 1 1 1180591620717411303424 1 -0.0
+1 0
+2.5 0.0
+0.0 3.0
+1 0
+once
+0
+1
+'float' object has no attribute 'numerator'

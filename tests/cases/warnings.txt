@@ -1,0 +1,15 @@
+### catch
+import warnings
+with warnings.catch_warnings(record=True) as w:
+    warnings.simplefilter("always")
+    warnings.warn("one"); warnings.warn("two", FutureWarning)
+    print(len(w), w[0].message, w[1].category.__name__, w[0].lineno, w[1].category is FutureWarning)
+warnings.warn("after")
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    warnings.warn("hidden")
+warnings.filterwarnings("ignore", message="foo.*")
+warnings.warn("foobar"); warnings.warn("barfoo")
+warnings.filterwarnings("ignore", category=RuntimeWarning)
+warnings.warn("r", RuntimeWarning); warnings.resetwarnings(); warnings.warn("r", RuntimeWarning)
+warnings.warn("dd", DeprecationWarning)

@@ -1,0 +1,12 @@
+abc abab abab cab
+unsupported operand type(s) for +: 'NoneType' and 'str'
+b'abc'
+unsupported operand type(s) for +: 'NoneType' and 'bytes'
+b'abab'
+unsupported operand type(s) for *: 'NoneType' and 'int'
+b'abab'
+unsupported operand type(s) for *: 'int' and 'NoneType'
+b'cab'
+can't concat NoneType to bytes
+b'xa' b'qqq'
+b'ab\x00\x00\x00\x00\x00'

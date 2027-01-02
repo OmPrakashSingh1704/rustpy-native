@@ -13,11 +13,16 @@ pub enum Kind {
     MixedInt,
     MixedText,
     Flag,
+    IntFlag,
 }
 
 impl Kind {
     fn is_int(self) -> bool {
-        matches!(self, Kind::Int | Kind::MixedInt)
+        matches!(self, Kind::Int | Kind::MixedInt | Kind::IntFlag)
+    }
+
+    fn is_flag(self) -> bool {
+        matches!(self, Kind::Flag | Kind::IntFlag)
     }
 
     fn is_text(self) -> bool {
@@ -97,6 +102,7 @@ impl Walker<'_> {
                 "IntEnum¦enum" => Some(Kind::Int),
                 "StrEnum¦enum" => Some(Kind::Text),
                 "Flag¦enum" => Some(Kind::Flag),
+                "IntFlag¦enum" => Some(Kind::IntFlag),
                 _ => {
                     let base = self.info(base);
                     if base.is_some_and(|base| base.has_members) {
@@ -113,7 +119,7 @@ impl Walker<'_> {
             kind = match (def.bases[at].0.as_str(), kind) {
                 ("int", Kind::Plain | Kind::MixedInt) => Kind::MixedInt,
                 ("str", Kind::Plain | Kind::MixedText) => Kind::MixedText,
-                ("int", Kind::Int) | ("str", Kind::Text) => kind,
+                ("int", Kind::Int | Kind::IntFlag) | ("str", Kind::Text) => kind,
                 (name, _) => return err(def.bases[at].1, format!("an enum that is also a {name} is not supported yet")),
             };
             def.bases.remove(at);
@@ -168,7 +174,7 @@ impl Walker<'_> {
                 value
             };
             let wrong = match kind {
-                Kind::Int | Kind::MixedInt | Kind::Flag => constant(&value).is_some() && !is_plain_number(&value),
+                Kind::Int | Kind::MixedInt | Kind::Flag | Kind::IntFlag => constant(&value).is_some() && !is_plain_number(&value),
                 Kind::Text | Kind::MixedText => constant(&value).is_some() && !matches!(value.kind, ExprKind::Str(_)),
                 Kind::Plain => false,
             };
@@ -194,7 +200,7 @@ impl Walker<'_> {
         let listed: Vec<&Member> = members
             .iter()
             .enumerate()
-            .filter(|(i, member)| original(*i) == *i && (kind != Kind::Flag || single(member)))
+            .filter(|(i, member)| original(*i) == *i && (!kind.is_flag() || single(member)))
             .map(|(_, member)| member)
             .collect();
 
@@ -232,8 +238,9 @@ impl Walker<'_> {
         );
         let every: Vec<&Member> = (0..members.len()).filter(|i| original(*i) == *i).map(|i| &members[i]).collect();
         text += &format!(
-            "    @staticmethod\n    def {HAS}(value):\n        if isinstance(value, {path}):\n            return True\n        for member in [{}]:\n            if member.value == value:\n                return True\n        return False\n",
-            list(&every)
+            "    @staticmethod\n    def {HAS}(value):\n        if isinstance(value, {path}):\n            return True\n        for member in [{}]:\n            if member.value == value:\n                return True\n        return {}\n",
+            list(&every),
+            if kind == Kind::IntFlag { "isinstance(value, int)" } else { "False" }
         );
         text += &format!(
             "    @staticmethod\n    def {FIND}(value):\n        if isinstance(value, {path}):\n            return value\n        for member in [{}]:\n            if member.value == value:\n                return member\n",
@@ -243,30 +250,47 @@ impl Walker<'_> {
             text += &format!("        found = {path}._missing_(value)\n        if found is not None:\n            return found\n");
         }
         let error = format!("raise ValueError(f\"{{value!r}} is not a valid {}\")\n", place.title);
-        if kind == Kind::Flag {
+        if kind.is_flag() {
             let all = members.iter().map(|member| if let ExprKind::Integer(value) = member.value.kind { value } else { 0 }).fold(0, |all, value| all | value);
+            if kind == Kind::IntFlag {
+                // Bits that no member has are kept.
+                let bits = if all == 0 { 0 } else { u64::MAX >> (all as u64).leading_zeros() };
+                text += &format!("        if isinstance(value, int):\n            if value < 0:\n                return {path}.{FIND}(max({}, 1 << value.bit_length()) + value)\n", bits + 1);
+                text += &format!("            other = value & ~{all}\n            if other:\n                names = [member.name for member in [{}] if member.value and member.value & value == member.value]\n", list(&every));
+                text += &format!("                return {path}(\"|\".join(names + [str(other)]) if names else \"\", value, LIB_new_IN_enum=1)\n");
+            }
             text += &format!(
                 "        if isinstance(value, int) and value & ~{all} == 0:\n            names = [member.name for member in {path}.{MEMBERS}() if member.value & value]\n            return {path}(\"|\".join(names), value, LIB_new_IN_enum=1)\n        {error}"
             );
-            text += &format!("    def __or__(self, other):\n        return {path}.{FIND}(self.value | other.value)\n");
-            text += &format!("    def __and__(self, other):\n        return {path}.{FIND}(self.value & other.value)\n");
-            text += &format!("    def __xor__(self, other):\n        return {path}.{FIND}(self.value ^ other.value)\n");
+            for (name, symbol) in [("or", "|"), ("and", "&"), ("xor", "^")] {
+                if kind == Kind::Flag {
+                    text += &format!("    def __{name}__(self, other):\n        return {path}.{FIND}(self.value {symbol} other.value)\n");
+                    continue;
+                }
+                for reflected in ["", "r"] {
+                    text += &format!("    def __{reflected}{name}__(self, other):\n        if isinstance(other, {path}):\n            return {path}.{FIND}(self.value {symbol} other.value)\n        return {path}.{FIND}(self.value {symbol} int(other))\n");
+                }
+            }
             text += &format!("    def __invert__(self):\n        return {path}.{FIND}({all} & ~self.value)\n");
             text += "    def __contains__(self, other):\n        return self.value & other.value == other.value\n";
             text += "    def __bool__(self):\n        return self.value != 0\n";
             text += &format!("    def __iter__(self):\n        return iter([member for member in {path}.{MEMBERS}() if member.value & self.value])\n");
-            text += &format!("    def __len__(self):\n        return len([member for member in {path}.{MEMBERS}() if member.value & self.value])\n");
-            // Combinations are new objects each time.
-            text += &format!("    def __eq__(self, other):\n        if isinstance(other, {path}):\n            return self.value == other.value\n        return NotImplemented\n");
-            text += "    def __hash__(self):\n        return hash(self.value)\n";
+            text += "    def __len__(self):\n        return self.value.bit_count()\n";
+            if kind == Kind::Flag {
+                // Combinations are new objects each time.
+                text += &format!("    def __eq__(self, other):\n        if isinstance(other, {path}):\n            return self.value == other.value\n        return NotImplemented\n");
+                text += "    def __hash__(self):\n        return hash(self.value)\n";
+            }
             text += "    def __repr__(self):\n        if self.name:\n            return f\"<{type(self).__name__}.{self.name}: {self.value!r}>\"\n        return f\"<{type(self).__name__}: {self.value!r}>\"\n";
-            text += "    def __str__(self):\n        if self.name:\n            return f\"{type(self).__name__}.{self.name}\"\n        return f\"{type(self).__name__}({self.value!r})\"\n";
+            if kind == Kind::Flag {
+                text += "    def __str__(self):\n        if self.name:\n            return f\"{type(self).__name__}.{self.name}\"\n        return f\"{type(self).__name__}({self.value!r})\"\n";
+            }
         } else {
             text += &format!("        {error}");
             text += "    def __repr__(self):\n        return f\"<{type(self).__name__}.{self.name}: {self.value!r}>\"\n";
         }
         match kind {
-            Kind::Int => text += "    def __str__(self):\n        return str(self.value)\n    def __format__(self, spec):\n        return format(self.value, spec)\n",
+            Kind::Int | Kind::IntFlag => text += "    def __str__(self):\n        return str(self.value)\n    def __format__(self, spec):\n        return format(self.value, spec)\n",
             Kind::Text => text += "    def __str__(self):\n        return self.value\n    def __format__(self, spec):\n        return format(self.value, spec)\n",
             Kind::Flag => {}
             _ => {
@@ -278,7 +302,7 @@ impl Walker<'_> {
                 text += "    def __str__(self):\n        return f\"{type(self).__name__}.{self.name}\"\n";
             }
         }
-        if !matches!(kind, Kind::Int | Kind::Text) {
+        if !matches!(kind, Kind::Int | Kind::Text | Kind::IntFlag) {
             text += "    def __format__(self, spec):\n        return format(str(self), spec)\n";
         }
         if (kind.is_int() || kind.is_text()) && !info.methods.contains("__eq__") && !info.methods.contains("__hash__") {
@@ -297,16 +321,19 @@ impl Walker<'_> {
         }
         if kind.is_int() {
             let operators = [
-                ("add", "+"), ("sub", "-"), ("mul", "*"), ("truediv", "/"), ("floordiv", "//"), ("mod", "%"), ("and", "&"), ("or", "|"),
-                ("xor", "^"), ("lshift", "<<"), ("rshift", ">>"), ("pow", "**"),
+                ("add", "+"), ("sub", "-"), ("mul", "*"), ("truediv", "/"), ("floordiv", "//"), ("mod", "%"), ("lshift", "<<"),
+                ("rshift", ">>"), ("pow", "**"), ("and", "&"), ("or", "|"), ("xor", "^"),
             ];
-            for (name, symbol) in operators {
+            // A flag has its own for the last three.
+            for (name, symbol) in &operators[..operators.len() - if kind.is_flag() { 3 } else { 0 }] {
                 text += &format!("    def __{name}__(self, other):\n        return self.value {symbol} other\n");
                 text += &format!("    def __r{name}__(self, other):\n        return other {symbol} self.value\n");
             }
             text += "    def __int__(self):\n        return self.value\n    def __index__(self):\n        return self.value\n";
-            text += "    def __float__(self):\n        return float(self.value)\n    def __bool__(self):\n        return self.value != 0\n";
-            text += "    def __neg__(self):\n        return -self.value\n    def __abs__(self):\n        return abs(self.value)\n    def __invert__(self):\n        return ~self.value\n";
+            text += "    def __float__(self):\n        return float(self.value)\n    def __neg__(self):\n        return -self.value\n    def __abs__(self):\n        return abs(self.value)\n";
+            if !kind.is_flag() {
+                text += "    def __bool__(self):\n        return self.value != 0\n    def __invert__(self):\n        return ~self.value\n";
+            }
         }
         if kind.is_text() {
             text += "    def __add__(self, other):\n        return self.value + other\n    def __radd__(self, other):\n        return other + self.value\n";
@@ -399,8 +426,8 @@ fn next_value(name: &str, members: &[Member], kind: Kind, pos: Pos) -> Result<Ex
         most = if i == 0 { value } else { value.max(most) };
     }
     Ok(ExprKind::Integer(match kind {
-        Kind::Flag if most <= 0 => 1,
-        Kind::Flag => 1 << (64 - most.leading_zeros()),
+        Kind::Flag | Kind::IntFlag if most <= 0 => 1,
+        Kind::Flag | Kind::IntFlag => 1 << (64 - most.leading_zeros()),
         _ if members.is_empty() => 1,
         _ => most + 1,
     }))

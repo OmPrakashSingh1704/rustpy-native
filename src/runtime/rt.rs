@@ -54,6 +54,11 @@ static OUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 fn flush() {
     let mut out = OUT.lock().unwrap();
+    if let Some(target) = redirected(1) {
+        let text = std::mem::take(&mut *out);
+        drop(out);
+        return write_redirected(target, &text);
+    }
     #[cfg(natrix_module)]
     {
         // Python code can run now, and use this again.
@@ -90,7 +95,7 @@ fn write_bytes(data: &[u8]) {
 fn fatal(message: &str) -> ! {
     close_files();
     flush();
-    system::print_error(format!("{message}\n").as_bytes());
+    print_error(format!("{message}\n").as_bytes());
     system::exit(1);
 }
 
@@ -886,12 +891,24 @@ pub unsafe extern "C" fn py_str_slice_step(
 
 #[no_mangle]
 pub unsafe extern "C" fn py_str_upper(s: *const PyStr) -> *const PyStr {
-    new_str(&text(s).to_uppercase())
+    let text = text(s);
+    if text.is_ascii() {
+        return new_str(&text.to_ascii_uppercase());
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    text.chars().for_each(|c| push_upper(c, &mut out));
+    new_str(&out)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn py_str_lower(s: *const PyStr) -> *const PyStr {
-    new_str(&text(s).to_lowercase())
+    let text = text(s);
+    if text.is_ascii() {
+        return new_str(&text.to_ascii_lowercase());
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    text.char_indices().for_each(|(i, c)| push_lower(text, i, c, &mut out));
+    new_str(&out)
 }
 
 /// What Python regards as white space, which is slightly more than Rust does.
@@ -1153,20 +1170,103 @@ pub unsafe extern "C" fn py_str_zeros(s: *const PyStr, width: i64) -> *const PyS
     result
 }
 
+/// Whether the library of Rust can know something about a letter that Python does not,
+/// because it has a newer version of Unicode. Common alphabets are complete.
+fn can_be_newer(c: char) -> bool {
+    !matches!(c as u32, 0..=0x17f | 0x370..=0x52f | 0x1e00..=0x1fff)
+}
+
+fn is_upper(c: char) -> bool {
+    if let Some(lower) = quick_case(c, false) {
+        return lower != c;
+    }
+    c.is_uppercase() && (!can_be_newer(c) || is_printable(c))
+}
+
+fn is_lower(c: char) -> bool {
+    c.is_lowercase() && (!can_be_newer(c) || is_printable(c)) || c == '\u{295}'
+}
+
 fn is_cased(c: char) -> bool {
-    c.is_lowercase() || c.is_uppercase()
+    if let (Some(lower), Some(upper)) = (quick_case(c, false), quick_case(c, true)) {
+        return lower != upper || c == 'ß';
+    }
+    is_lower(c) || is_upper(c) || is_title(c)
+}
+
+/// Two letters in one character, of which only the first is a capital.
+fn is_title(c: char) -> bool {
+    matches!(c as u32, 0x1c5 | 0x1c8 | 0x1cb | 0x1f2 | 0x1f88..=0x1f8f | 0x1f98..=0x1f9f | 0x1fa8..=0x1faf | 0x1fbc | 0x1fcc | 0x1ffc)
+}
+
+/// Whether Rust knows another case of a character, but Python does not, because one of
+/// them is newer.
+fn is_newer_case(c: char) -> bool {
+    can_be_newer(c) && c.to_uppercase().chain(c.to_lowercase()).any(|other| other != c && !(is_printable(c) && is_printable(other)))
+}
+
+/// The other case of letters in common alphabets, where it is easy to find. Letters
+/// without one stay as they are.
+#[inline]
+fn quick_case(c: char, upper: bool) -> Option<char> {
+    let code = c as u32;
+    let other = match code {
+        0..=0x7f => return Some(if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }),
+        0xc0..=0xd6 | 0xd8..=0xde | 0x410..=0x42f if !upper => code + 32,
+        0xe0..=0xf6 | 0xf8..=0xfe | 0x430..=0x44f if upper => code - 32,
+        0xc0..=0xde | 0x410..=0x42f if upper => code,
+        0xdf..=0xff | 0x430..=0x44f if !upper => code,
+        0x4e00..=0x9fff | 0xac00..=0xd7a3 => code,
+        _ => return None,
+    };
+    char::from_u32(other)
+}
+
+fn push_upper(c: char, out: &mut String) {
+    if let Some(other) = quick_case(c, true) {
+        return out.push(other);
+    }
+    if is_newer_case(c) { out.push(c) } else { out.extend(c.to_uppercase()) }
 }
 
 /// Appends a character as it looks at the start of a word: "ß" becomes "Ss".
 fn push_title(c: char, out: &mut String) {
+    if let Some(other) = quick_case(c, true) {
+        return out.push(other);
+    }
+    if is_newer_case(c) {
+        return out.push(c);
+    }
+    let code = c as u32;
+    let special = match code {
+        0x1c4..=0x1cc => 0x1c5 + (code - 0x1c4) / 3 * 3,
+        0x1f1..=0x1f3 => 0x1f2,
+        // Georgian has capitals, but not for this.
+        0x10d0..=0x10ff => code,
+        0x1f80..=0x1faf => code | 8,
+        0x1fb3 | 0x1fc3 | 0x1ff3 => code + 9,
+        0x1fbc | 0x1fcc | 0x1ffc => code,
+        _ => 0,
+    };
+    if special != 0 {
+        return out.extend(char::from_u32(special));
+    }
+    if c == 'ŉ' {
+        return out.push_str("ʼN");
+    }
     let mut upper = c.to_uppercase();
     out.extend(upper.next());
-    out.extend(upper.flat_map(char::to_lowercase));
+    // The iota below some Greek letters stays there.
+    let is_greek = (0x1f00..=0x1fff).contains(&code);
+    out.extend(upper.flat_map(char::to_lowercase).map(|c| if is_greek && c == 'ι' { '\u{345}' } else { c }));
 }
 
 /// Appends the character at `offset` in lower case. A sigma has another form at
 /// the end of a word.
 fn push_lower(text: &str, offset: usize, c: char, out: &mut String) {
+    if let Some(other) = quick_case(c, false) {
+        return out.push(other);
+    }
     // Punctuation that can be part of a word.
     let ignored = |c: &char| matches!(c, '\'' | '.' | ':' | '^' | '`' | '\u{b7}' | '\u{2019}');
     let cased = |c: Option<char>| c.is_some_and(is_cased);
@@ -1176,6 +1276,8 @@ fn push_lower(text: &str, offset: usize, c: char, out: &mut String) {
     };
     if c == 'Σ' && is_final() {
         out.push('ς');
+    } else if is_newer_case(c) {
+        out.push(c);
     } else {
         out.extend(c.to_lowercase());
     }
@@ -1191,7 +1293,12 @@ pub unsafe extern "C" fn py_str_case(s: *const PyStr, which: i64) -> *const PySt
         let starts = if which == 0 { !in_word } else { i == 0 };
         in_word = is_cased(c);
         match which {
-            2 if !c.is_uppercase() => out.extend(c.to_uppercase()),
+            2 => match quick_case(c, true) {
+                Some(upper) if upper != c => out.push(upper),
+                _ if is_title(c) => out.push(c),
+                _ if !is_upper(c) => push_upper(c, &mut out),
+                _ => push_lower(text, i, c, &mut out),
+            },
             0 | 1 if starts => push_title(c, &mut out),
             _ => push_lower(text, i, c, &mut out),
         }
@@ -1235,16 +1342,16 @@ pub unsafe extern "C" fn py_str_is(s: *const PyStr, which: i64) -> u8 {
     let result = match which {
         0 => all(is_digit),
         1 => all(|c| decimal_value(c).is_some()),
-        2 => all(|c| c.is_numeric()),
-        3 => all(|c| c.is_alphabetic() && !c.is_numeric()),
-        4 => all(|c| c.is_alphanumeric()),
+        2 => all(|c| if c.is_ascii() { c.is_ascii_digit() } else { is_in(&NUMERIC, c) }),
+        3 => all(|c| if c.is_ascii() { c.is_ascii_alphabetic() } else { is_in(&ALPHABETIC, c) }),
+        4 => all(|c| if c.is_ascii() { c.is_ascii_alphanumeric() } else { is_in(&ALPHANUMERIC, c) }),
         5 => all(is_space),
-        6 => text.chars().any(char::is_uppercase) && !text.chars().any(char::is_lowercase),
-        7 => text.chars().any(char::is_lowercase) && !text.chars().any(char::is_uppercase),
+        6 => text.chars().any(is_upper) && !text.chars().any(|c| is_lower(c) || is_title(c)),
+        7 => text.chars().any(is_lower) && !text.chars().any(|c| is_upper(c) || is_title(c)),
         8 => {
             let mut after_cased = false;
             let fits = |c: char| {
-                let fine = if after_cased { !c.is_uppercase() } else { !c.is_lowercase() };
+                let fine = if after_cased { !is_upper(c) && !is_title(c) } else { !is_lower(c) };
                 after_cased = is_cased(c);
                 fine
             };
@@ -1625,6 +1732,8 @@ unsafe fn kinds_equal(first: i64, a: u64, second: i64, b: u64) -> bool {
         // Both can be None.
         (KIND_OBJECT, KIND_NONE) | (KIND_NONE, KIND_OBJECT) => a == b,
         (KIND_SET | KIND_FROZENSET, KIND_SET | KIND_FROZENSET) => compare_sets(a as *const PySet, b as *const PySet, EQUAL),
+        (KIND_OBJECT, KIND_INT | KIND_BIG | KIND_BOOL | KIND_FLOAT | KIND_COMPLEX) => object_equals_number(a, second, b),
+        (KIND_INT | KIND_BIG | KIND_BOOL | KIND_FLOAT | KIND_COMPLEX, KIND_OBJECT) => object_equals_number(b, first, a),
         _ if first != second => false,
         (KIND_STR | KIND_BYTES, _) => a == b || raw(a as *const PyStr) == raw(b as *const PyStr),
         (KIND_LIST, _) => lists_equal(a as *const PyList, b as *const PyList),
@@ -1632,6 +1741,20 @@ unsafe fn kinds_equal(first: i64, a: u64, second: i64, b: u64) -> bool {
         (KIND_TUPLE, _) => tuples_equal(a as *const PyTuple, b as *const PyTuple),
         _ => a == b,
     }
+}
+
+/// Whether an object in a container is equal to a number there. Only the numbers of
+/// the library can be. Equal numbers have the same hash, and if it is the same, nothing
+/// here can tell whether they are equal.
+unsafe fn object_equals_number(object: u64, kind: i64, number: u64) -> bool {
+    if object == 0 || !matches!(class_data((*(object as *mut PyObject)).class).name.as_str(), "fractions\u{a6}Fraction" | "decimal\u{a6}Decimal") {
+        return false;
+    }
+    if hash_value(KIND_OBJECT, object) != hash_value(kind, number) {
+        return false;
+    }
+    let (first, second) = (type_name(KIND_OBJECT, object), type_name(kind, number));
+    fail(0, &format!("NotImplementedError: natrix cannot compare {first} with {second} in a container; use only one of them there"))
 }
 
 /// Compares two values. The outcome is `None` if a NaN decides it, unless the
@@ -2555,6 +2678,24 @@ pub unsafe extern "C" fn py_list_to_tuple(list: *const PyList) -> *mut PyTuple {
     tuple_of((*list).kind, values)
 }
 
+/// The items at one place of all lists in a list, or None if one of them has no such place.
+#[no_mangle]
+pub unsafe extern "C" fn py_lists_row(lists: *const PyList, index: i64) -> *mut PyTuple {
+    let lists = items(lists);
+    let column = |list: &u64| *list as *const PyList;
+    let Some(first) = lists.first().map(column) else { return std::ptr::null_mut() };
+    if lists.iter().any(|list| items(column(list)).len() <= index as usize) {
+        return std::ptr::null_mut();
+    }
+    let kind = (*first).kind;
+    let tuple = new_tuple(same_kinds(kind, lists.len()), lists.len() as i64);
+    for (i, list) in lists.iter().enumerate() {
+        *(tuple.add(1) as *mut u64).add(i) = items(column(list))[index as usize];
+    }
+    retain_values(kind, tuple_items(tuple));
+    tuple
+}
+
 /// `tuple(list[lower:upper])`
 #[no_mangle]
 pub unsafe extern "C" fn py_list_slice_to_tuple(list: *const PyList, lower: i64, upper: i64) -> *mut PyTuple {
@@ -2908,6 +3049,30 @@ pub unsafe extern "C" fn py_object_mark(object: *mut PyObject, attribute: i64) {
     *assigned_bits(object, attribute as usize) |= 1 << (attribute % 64);
 }
 
+/// Changes the text with the order in which an object got its attributes.
+unsafe fn change_order(object: *mut PyObject, slot: i64, change: impl FnOnce(&str) -> Option<String>) {
+    check_alive(object);
+    let place = attributes(object).add(slot as usize) as *mut *const PyStr;
+    let old = *place;
+    if let Some(new) = change(if old.is_null() { "" } else { text(old) }) {
+        *place = new_str(&new);
+        py_release(old as *mut PyStr);
+    }
+}
+
+/// Notes that an object has an attribute, whose character is `mark`, from now on.
+#[no_mangle]
+pub unsafe extern "C" fn py_object_order(object: *mut PyObject, slot: i64, mark: i64) {
+    let mark = char::from_u32_unchecked(mark as u32);
+    change_order(object, slot, |order| (!order.contains(mark)).then(|| format!("{order}{mark}")));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_object_unorder(object: *mut PyObject, slot: i64, mark: i64) {
+    let mark = char::from_u32_unchecked(mark as u32);
+    change_order(object, slot, |order| Some(order.replace(mark, "")));
+}
+
 /// Makes sure that `del` finds the attribute, and marks it as missing.
 #[no_mangle]
 pub unsafe extern "C" fn py_object_unmark(object: *mut PyObject, attribute: i64, name: *const PyStr, line: i64) {
@@ -2936,7 +3101,10 @@ unsafe fn marked_name(object: *const PyObject) -> &'static str {
 
 /// The same as Python shows it, but without `__main__`.
 unsafe fn qualified_name(object: *const PyObject) -> String {
-    marked_name(object).replace(MODULE_MARK, ".")
+    let name = marked_name(object);
+    // The class `object` belongs to no module, and exception groups are builtins in Python.
+    let name = name.strip_prefix("_object").and_then(|name| name.strip_prefix(MODULE_MARK)).unwrap_or(name);
+    name.strip_prefix("_groups\u{a6}").unwrap_or(name).replace(MODULE_MARK, ".")
 }
 
 /// The name of a class with its module. Up to the class `last_builtin`, classes
@@ -3343,6 +3511,8 @@ pub struct PyDict {
     /// index of an entry plus 1. The size is a power of two, or 0 as long as there
     /// are at most [`SMALL_DICT`] entries, which are searched one by one.
     table: Vec<u32>,
+    /// Whether this is a copy of `object.__dict__`. Only [`py_dict_check_lock`] looks at it.
+    locked: bool,
 }
 
 const SMALL_DICT: usize = 8;
@@ -3673,7 +3843,7 @@ unsafe fn dict_mut<'a>(dict: *mut PyDict) -> &'a mut PyDict {
 fn new_dict(kind: i64, len: usize, entries: Vec<Entry>, first: usize, table: Vec<u32>) -> *mut PyDict {
     #[cfg(natrix_check)]
     LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Box::into_raw(Box::new(PyDict { refs: 1, len, kind, entries, first, table }))
+    Box::into_raw(Box::new(PyDict { refs: 1, len, kind, entries, first, table, locked: false }))
 }
 
 #[no_mangle]
@@ -3997,6 +4167,20 @@ unsafe fn check_options(options: *const PyDict, rule: &str, given: &[&str], line
     }
 }
 
+/// Marks a copy of `object.__dict__`. Compiled code then asks before it changes a dict.
+#[no_mangle]
+pub unsafe extern "C" fn py_dict_lock(this: *mut PyDict) {
+    dict_mut(this).locked = true;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_dict_check_lock(this: *const PyDict, line: i64) -> u8 {
+    if dict(this).locked {
+        return raise(line, "TypeError: this copy of __dict__ cannot be changed; change the object or use dict(obj.__dict__)");
+    }
+    1
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn py_dict_copy(this: *const PyDict) -> *mut PyDict {
     let this = dict(this);
@@ -4085,7 +4269,14 @@ const FREE: u64 = 1 << 63;
 const REMOVED: u64 = u64::MAX;
 const FREE_PLACE: Place = Place { hash: FREE, key: 0 };
 
+#[inline]
 unsafe fn set_hash(kind: i64, key: u64) -> u64 {
+    if kind == KIND_INT && key < HASH_PRIME {
+        return key;
+    }
+    if kind == KIND_STR && !raw(key as *const PyStr).is_empty() {
+        return hash_key(KIND_STR, key) << 1 >> 2;
+    }
     match hash_value(kind, key) as u64 {
         FREE | REMOVED => 1,
         hash => hash,
@@ -4227,6 +4418,29 @@ impl PySet {
             this.fill += 1;
             if this.fill * 5 >= (this.table.len() - 1) * 3 {
                 this.resize(this.growth());
+            }
+        }
+    }
+
+    /// Adds the items of a list of a kind for which this runs no method of the program.
+    unsafe fn add_all<const KIND: i64>(this: *mut PySet, list: *const PyList) {
+        for &key in items(list) {
+            let hash = set_hash(KIND, key);
+            let set = &mut *this;
+            // Most keys belong where the search starts.
+            let at = hash as usize & (set.table.len() - 1);
+            let place = &mut set.table[at];
+            if place.hash != FREE {
+                if (place.hash, place.key) != (hash, key) {
+                    PySet::add(this, hash, key);
+                }
+                continue;
+            }
+            *place = Place { hash, key };
+            retain_values(KIND, &[key]);
+            (set.len, set.fill) = (set.len + 1, set.fill + 1);
+            if set.fill * 5 >= (set.table.len() - 1) * 3 {
+                set.resize(set.growth());
             }
         }
     }
@@ -4375,10 +4589,16 @@ unsafe fn set_of_list(list: *const PyList, source: i64) -> *mut PySet {
     if source == FROM_DICT {
         set_mut(result.0).reserve(items(list).len());
     }
-    each_item(list as *const PySet, WITH_LIST, |place| {
-        PySet::add(result.0, place.hash, place.key);
-        true
-    });
+    match kind {
+        KIND_INT => PySet::add_all::<KIND_INT>(result.0, list),
+        KIND_STR => PySet::add_all::<KIND_STR>(result.0, list),
+        _ => {
+            each_item(list as *const PySet, WITH_LIST, |place| {
+                PySet::add(result.0, place.hash, place.key);
+                true
+            });
+        }
+    }
     let result = result.finish();
     if !matches!(source, FROM_CONSTANTS | CONSTANT_IN_LOOP) {
         return result;
@@ -4540,6 +4760,8 @@ unsafe fn each_item(other: *const PySet, code: i64, mut run: impl FnMut(Place) -
 unsafe fn change_set(this: *mut PySet, other: *const PySet, code: i64) {
     match code {
         UNION => PySet::merge(this, other),
+        _ if code == UNION | WITH_LIST && (*(other as *const PyList)).kind == KIND_INT => PySet::add_all::<KIND_INT>(this, other as *const PyList),
+        _ if code == UNION | WITH_LIST && (*(other as *const PyList)).kind == KIND_STR => PySet::add_all::<KIND_STR>(this, other as *const PyList),
         _ if code == UNION | WITH_LIST => {
             each_item(other, code, |place| {
                 PySet::add(this, place.hash, place.key);
@@ -5973,7 +6195,7 @@ unsafe fn aside(what: impl Fn() -> String, run: impl FnOnce()) {
     let raised = py_take_raised();
     if !raised.is_null() {
         flush();
-        system::print_error(format!("Exception ignored in: {}\n", what()).as_bytes());
+        print_error(format!("Exception ignored in: {}\n", what()).as_bytes());
         report(raised);
         py_object_release(raised);
     }
@@ -6255,7 +6477,7 @@ pub unsafe extern "C" fn py_task_release(this: *mut PyTask) {
     }
     if !(*this).exception.is_null() && !(*this).retrieved && matches!((*this).work, Work::Coroutine(_)) {
         flush();
-        system::print_error(b"Task exception was never retrieved\n");
+        print_error(b"Task exception was never retrieved\n");
         aside(|| "a task".to_string(), || {
             report((*this).exception);
         });

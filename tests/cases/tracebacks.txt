@@ -1,0 +1,279 @@
+### uncaught
+import sys
+def f(d, k):
+    return d[k]
+class A:
+    def go(self, k):
+        return f({1: 2}, k)
+def main():
+    try:
+        A().go(1)
+    finally:
+        print("fin")
+    a = A()
+    a.go(
+        5)
+main()
+### chained
+def f():
+    try:
+        int("x")
+    except ValueError:
+        {"a": 1}["k"]
+def g():
+    try:
+        f()
+    except KeyError as e:
+        raise RuntimeError("bad") from e
+g()
+### from none
+def g():
+    try:
+        [0][1]
+    except IndexError:
+        raise RuntimeError("bad") from None
+g()
+### reraise
+def f():
+    raise ValueError("v")
+def g():
+    try:
+        f()
+    except ValueError as e:
+        print("log")
+        raise
+def h():
+    try:
+        g()
+    except ValueError as e:
+        raise e
+h()
+### notes
+def f():
+    e = ValueError("v\nw")
+    e.add_note("one")
+    e.add_note("two\nthree")
+    print(e.__notes__, hasattr(e, "__notes__"), getattr(e, "__notes__", None), hasattr(ValueError(), "__notes__"))
+    try: e.add_note(3)
+    except TypeError as x: print(x)
+    try: print(KeyError().__notes__)
+    except AttributeError as x: print(x)
+    raise e
+f()
+### recursion
+def f(n):
+    if n == 0: raise ValueError("deep")
+    f(n - 1)
+def g(): return 1
+try: f(2)
+except ValueError: print("c")
+f(10)
+### lambda gen
+import sys
+def gen():
+    yield 1
+    raise KeyError("g")
+def use():
+    for x in gen(): print(x)
+try: use()
+except KeyError as e:
+    t = e.__traceback__
+    while t is not None:
+        print(t.tb_lineno, t.tb_frame.f_code.co_name)
+        t = t.tb_next
+h = lambda a: 1 // a
+print([h(x) for x in [1, 0]])
+### exc_info
+import sys, traceback
+print(sys.exc_info(), sys.exception())
+def log():
+    t, e, tb = sys.exc_info()
+    print(t.__name__, e, tb.tb_lineno, sys.exception() is e)
+    print(traceback.format_exc())
+def f(): raise OSError("o")
+try: f()
+except OSError:
+    log()
+    try: 1 / 0
+    except ZeroDivisionError: log()
+    log()
+print(sys.exc_info())
+### traceback module
+import traceback, sys
+def f(x):
+    return 10 // x
+try: f(0)
+except ZeroDivisionError as e:
+    print(traceback.format_exception(e))
+    print(traceback.format_exception(type(e), e, e.__traceback__))
+    print(traceback.format_exception_only(e), traceback.format_exception_only(type(e), e))
+    print(traceback.format_tb(e.__traceback__))
+    for s in traceback.extract_tb(e.__traceback__):
+        print(s.lineno, s.name, s.line)
+    traceback.print_exc()
+    traceback.print_exception(e, file=sys.stdout)
+    traceback.print_exc(limit=1, file=sys.stdout)
+    traceback.print_exc(limit=-1, file=sys.stdout)
+    print("".join(traceback.TracebackException.from_exception(e).format()))
+    e2 = e.with_traceback(None)
+    print(e2.__traceback__, traceback.format_exception(e2))
+print(traceback.format_exc())
+### context attrs
+def f():
+    try:
+        raise KeyError("a")
+    except KeyError:
+        raise ValueError("b")
+try: f()
+except ValueError as e:
+    print(repr(e.__context__), e.__cause__, e.__suppress_context__)
+try:
+    try: f()
+    except ValueError as e: raise TypeError("c") from e
+except TypeError as e: print(repr(e.__cause__), repr(e.__cause__.__context__), e.__suppress_context__)
+### exit trace
+import traceback
+class C:
+    def __enter__(self): return self
+    def __exit__(self, t, e, tb):
+        if t is not None:
+            print(t.__name__, tb.tb_lineno, traceback.format_exception(t, e, tb))
+        return True
+with C(): raise ValueError("x")
+with C(): pass
+### callback
+def key(x): return 1 / x
+try: print(sorted([1, 0, 2], key=key))
+except ZeroDivisionError: print("e")
+class P:
+    def __eq__(self, o): raise ValueError("eq")
+    def __str__(self): raise TypeError("str")
+print(str(P()))
+### finally raise
+def f():
+    try:
+        raise ValueError(1)
+    finally:
+        raise KeyError(2)
+f()
+### sysexit
+import sys
+try: sys.exit(3)
+except SystemExit as e: print(e.code)
+sys.exit("bye")
+### imported
+import m
+def f(): return m.boom(3)
+try: m.boom(0)
+except ZeroDivisionError: print("z")
+f()
+--- m.py
+def boom(x):
+    if x: raise LookupError(x)
+    return 1 / x
+### group
+g = ExceptionGroup("top", [ValueError(1), TypeError("t"), ExceptionGroup("in", [KeyError("k"), ValueError(2)])])
+print(g, repr(g), g.message, g.exceptions, g.args)
+print(repr(g.subgroup(ValueError)), g.subgroup(OSError), repr(g.subgroup(lambda e: isinstance(e, KeyError))))
+a, b = g.split((ValueError, KeyError))
+print(repr(a), repr(b))
+print(repr(g.derive([ValueError(9)])), type(BaseExceptionGroup("x", [ValueError(1)])).__name__, type(BaseExceptionGroup("x", [KeyboardInterrupt()])).__name__)
+for e in g.exceptions: print(type(e).__name__, e)
+for bad in (lambda: ExceptionGroup("x", []), lambda: ExceptionGroup("x", [KeyboardInterrupt()]), lambda: ExceptionGroup("one", [ValueError(3)])):
+    try: print(bad())
+    except (ValueError, TypeError) as e: print(type(e).__name__, e)
+try: raise g
+except ExceptionGroup as e: print("caught", len(e.exceptions), isinstance(e, Exception))
+### star
+def run(f):
+    try:
+        f()
+    except* ValueError as e: print("values", e.exceptions, e.message)
+    except* (KeyError, TypeError) as e: print("keys", repr(e))
+    else: print("fine")
+    finally: print("finally")
+def many(*e):
+    def f(): raise ExceptionGroup("g", list(e))
+    return f
+run(lambda: None)
+run(many(ValueError(1)))
+run(many(ValueError(1), KeyError("a"), ValueError(2)))
+def plain(): raise ValueError("plain")
+run(plain)
+try: run(many(ValueError(1), OSError("o")))
+except ExceptionGroup as e: print("rest", repr(e))
+def other(): raise OSError("naked")
+try: run(other)
+except OSError as e: print("rest", repr(e))
+### raise in star
+def f(kind):
+    try:
+        raise ExceptionGroup("g", [ValueError(1), TypeError(2), OSError(3)])
+    except* ValueError as e:
+        if kind == 1: raise
+        if kind == 2: raise RuntimeError("new")
+    except* TypeError as e:
+        if kind == 1: raise
+        if kind == 3: raise KeyError("k") from e
+for k in range(4):
+    try: f(k)
+    except BaseException as e: print(k, repr(e), repr(e.__context__), repr(e.__cause__))
+try:
+    try: raise ValueError("p")
+    except* ValueError: raise TypeError("q")
+except BaseException as e: print(repr(e))
+try:
+    try: raise ValueError("p")
+    except* ValueError: raise
+except BaseException as e: print(repr(e))
+### uncaught
+def g(): raise ValueError("inner")
+errors = []
+for i in range(2):
+    try: g()
+    except ValueError as e: errors.append(e)
+errors[0].add_note("a note")
+raise ExceptionGroup("many", errors)
+### uncaught nested
+try:
+    raise TypeError("first")
+except TypeError as e:
+    raise ExceptionGroup("out", [ValueError("a"), ExceptionGroup("in", [KeyError("b"), OSError("c\nd")]), ValueError("z")]) from e
+### format
+import traceback
+try: raise ExceptionGroup("g", [ValueError(1)])
+except ExceptionGroup as e:
+    print("".join(traceback.format_exception(e)))
+    print(traceback.format_exception_only(e))
+### custom
+class MyGroup(ExceptionGroup):
+    def derive(self, excs): return MyGroup(self.message, excs)
+g = MyGroup("m", [ValueError(1), KeyError(2)])
+print(repr(g.subgroup(ValueError)), repr(g.split(KeyError)))
+### list items
+import traceback
+def g(x): return x[9]
+def k(x, v):
+    x[7] = v
+def a(x):
+    x[3] += 1
+def n(x):
+    y = (x[0] +
+         x[5])
+    return y
+def both(x): return g(x) + x[1]
+def d(x): return 1 // x[0]
+def de(x): del x[4]
+def un(x):
+    p, q = x
+def nest(x): x[0][5] = 2
+def go(f, *args):
+    try: f(*args)
+    except Exception: traceback.print_exc()
+go(g, [1]); go(k, [1], 2); go(a, [1]); go(n, [1]); go(both, [1]); go(d, [0]); go(de, [1]); go(un, [1]); go(nest, [[1]])
+def key(x): return x[9]
+try: sorted([[1], [2]], key=key)
+except IndexError: traceback.print_exc()
+try: max([[1]], key=lambda x: x[2])
+except IndexError: traceback.print_exc()
+print([x for x in map(g, [[1]])])

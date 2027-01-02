@@ -554,7 +554,7 @@ impl<'a> Translator<'a> {
         match instruction {
             ConstFloat { .. } | FloatArith { .. } | FloatNeg { .. } | FloatAbs { .. } | IntToFloat { .. } => F64,
             ConstBool { .. } | IntCompare { .. } | FloatCompare { .. } | BoolNot { .. } => I32,
-            ListItem { .. } | TupleItem { .. } => I32,
+            ListItem { .. } | ListItems { .. } | TupleItem { .. } => I32,
             LoadLocal { local, .. } => value_type(self.function.locals[local.0 as usize]),
             LoadGlobal { global, .. } => value_type(self.shared.module.globals[global.0 as usize]),
             LoadItem { ty, .. } | FromItem { ty, .. } => value_type(*ty),
@@ -1217,19 +1217,31 @@ impl<'a> Translator<'a> {
                 self.memory(0x35, LEN);
                 self.write(dst);
             }
-            ListItem { dst, list, index, write, line, target } => {
-                // index + (index < 0 ? len : 0)
-                self.read(index, I64);
+            ListItems { dst, list } => {
                 self.read(list, I32);
-                self.memory(0x35, LEN);
-                self.i64(0);
+                self.memory(0x28, LIST_ITEMS);
+                self.write(dst);
+            }
+            ListItem { dst, list, index, write, line, target, positive, parts } => {
+                let length = |t: &mut Self| match parts {
+                    Some((len, _)) => t.read(len, I64),
+                    None => {
+                        t.read(list, I32);
+                        t.memory(0x35, LEN);
+                    }
+                };
                 self.read(index, I64);
-                self.i64(0);
-                self.code.extend_from_slice(&[0x53, 0x1B, 0x7C]);
+                if !positive {
+                    // index + (index < 0 ? len : 0)
+                    length(self);
+                    self.i64(0);
+                    self.read(index, I64);
+                    self.i64(0);
+                    self.code.extend_from_slice(&[0x53, 0x1B, 0x7C]);
+                }
                 self.set(self.index);
                 self.get(self.index);
-                self.read(list, I32);
-                self.memory(0x35, LEN);
+                length(self);
                 self.code.push(0x5A);
                 self.open_if();
                 self.i32(write as i32);
@@ -1237,8 +1249,13 @@ impl<'a> Translator<'a> {
                 self.runtime(&rt::INDEX_ERROR);
                 self.fail(target);
                 self.close_if();
-                self.read(list, I32);
-                self.memory(0x28, LIST_ITEMS);
+                match parts {
+                    Some((_, items)) => self.read(items, I32),
+                    None => {
+                        self.read(list, I32);
+                        self.memory(0x28, LIST_ITEMS);
+                    }
+                }
                 self.get(self.index);
                 self.code.push(0xA7);
                 self.i32(3);

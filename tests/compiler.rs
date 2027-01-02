@@ -19,6 +19,10 @@ fn run_with(source: &str, input: &str, check: bool) -> (String, String, i32) {
 
 /// Runs a program in a folder of its own.
 fn run_files(sources: &mut Sources, input: &str, check: bool) -> (String, String, i32) {
+    run_with_arguments(sources, &[], input, check)
+}
+
+fn run_with_arguments(sources: &mut Sources, arguments: &[&str], input: &str, check: bool) -> (String, String, i32) {
     let dir = TempDir::new().unwrap();
     let program = dir.0.join("program").with_extension(std::env::consts::EXE_EXTENSION);
     std::thread::scope(|scope| {
@@ -28,7 +32,7 @@ fn run_files(sources: &mut Sources, input: &str, check: bool) -> (String, String
         worker.unwrap().join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     });
     let mut child = Command::new(&program);
-    child.current_dir(&dir.0);
+    child.current_dir(&dir.0).args(arguments);
     let mut child = child.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // Small enough for the pipe. A program that stops early need not read it.
     let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
@@ -82,8 +86,11 @@ macro_rules! programs {
 programs!(
     arguments,
     arithmetic,
+    asking_attributes,
+    asking_types,
     assignment,
     async_await,
+    attribute_hooks,
     base64_module,
     big_containers,
     big_everywhere,
@@ -96,6 +103,7 @@ programs!(
     bits,
     bound_methods,
     builtin_values,
+    builtins_together,
     bytearrays,
     bytes,
     bytes_join_none,
@@ -109,10 +117,13 @@ programs!(
     changed_targets,
     circles,
     circles_in_use,
+    class_hooks,
     class_iterators,
     class_values,
     classes,
+    classes_as_values,
     closures,
+    collections_together,
     collections_use,
     combinations,
     combined_features,
@@ -120,9 +131,11 @@ programs!(
     complex_math,
     complex_numbers,
     comprehensions,
+    computed_attributes,
     contextlib_module,
     control_flow,
     conversions,
+    copied_dict,
     copy_collections,
     copy_containers,
     copy_large,
@@ -138,12 +151,20 @@ programs!(
     date_sums,
     dates,
     dates_use,
+    decimal_module,
     decorators,
     default_dicts,
     definitions_in_blocks,
+    deleted_variables,
+    deleted_variables_more,
     deques,
     deques_mixed,
+    descriptor_names,
+    descriptors,
+    descriptors_more,
+    descriptors_together,
     dict_ends,
+    dict_order,
     dict_sizes,
     dicts,
     direct_numbers,
@@ -160,6 +181,7 @@ programs!(
     failing_methods,
     failure_points,
     fast_library,
+    fast_loops,
     fast_paths,
     features_together,
     file_encodings,
@@ -167,15 +189,19 @@ programs!(
     files,
     filled_containers,
     float_methods,
+    folders_and_hashes,
+    format_at_run_time,
     fractions_module,
     frozensets,
     fstrings,
     function_attributes,
+    function_attributes_deleted,
     function_attributes_more,
     function_exceptions,
     functions,
     functools_abc,
     functools_cache,
+    functools_more,
     generator_edges,
     generator_exceptions,
     generator_modules,
@@ -189,8 +215,11 @@ programs!(
     in_iterators,
     index_and_bytes,
     inheritance,
+    int_flags,
     isinstance_branches,
+    isinstance_types,
     isinstance_values,
+    iterator_values,
     iterators,
     itertools_module,
     json_change,
@@ -210,13 +239,13 @@ programs!(
     local_classes_more,
     logic,
     many_attributes,
-    math_floats,
-    math_module,
     match_classes,
     match_effects,
     match_lengths,
     match_scopes,
     match_statement,
+    math_floats,
+    math_module,
     members,
     methods,
     missing_keys,
@@ -239,27 +268,33 @@ programs!(
     mixed_trees,
     mixed_types,
     mixed_updates,
+    more_builtins,
     named_tuples,
     nested_classes,
     not_implemented,
     not_implemented_operators,
     number_extras,
     number_texts,
+    object_creation,
+    object_dict,
     object_keys,
     object_protocols,
     operator_module,
     optional,
+    optional_bytes,
     optional_functions,
     optional_generators,
     outside_attributes,
     ownership,
     pathlib_module,
+    pprint_module,
     primes,
     print_objects,
     print_str,
     print_unpacked,
     property_targets,
     protocols,
+    random_extras,
     random_module,
     random_ranges,
     range_values,
@@ -271,12 +306,19 @@ programs!(
     set_objects,
     sets,
     several_bases,
+    shared_class_variables,
+    shared_class_variables_more,
+    single_dispatch,
     slice_objects,
     slice_targets,
+    small_modules,
     sort_kinds,
     statistics_module,
+    streams,
     string_module,
     strings,
+    struct_module,
+    system_names,
     text,
     text_format,
     text_methods,
@@ -307,7 +349,19 @@ programs!(
     unpacking,
     unrelated_equality,
     wrapped_functions,
+    wrong_argument_counts,
+    zip_and_unpack,
 );
+
+/// A traceback as one line, like in programs without `try`: with the last line of the
+/// program in it, and the error.
+fn short(stderr: &str) -> String {
+    let Some(rest) = stderr.strip_prefix("Traceback (most recent call last):\n") else { return stderr.to_string() };
+    let line = rest.rsplit_once("\", line ").map_or("?", |(_, line)| line.split(',').next().unwrap());
+    let is_frame = |line: &str| line.starts_with("  ");
+    let error: Vec<&str> = rest.lines().skip_while(|line| is_frame(line)).collect();
+    format!("line {line}: {}", error.join("\n"))
+}
 
 /// Each program prints "start" and must then fail with the given message.
 macro_rules! runtime_errors {
@@ -315,11 +369,19 @@ macro_rules! runtime_errors {
         #[test]
         fn $name() {
             let (stdout, stderr, code) = run(&format!("print('start')\n{}\n", $source), true);
-            assert_eq!((stdout.as_str(), stderr.as_str(), code), ("start\n", $message, 1));
+            assert_eq!((stdout.as_str(), short(&stderr).as_str(), code), ("start\n", $message, 1));
         }
     )*};
 }
 runtime_errors! {
+    changed_copy_of_dict: "class A: pass\na = A()\na.x = 1\ndef f(d): d['x'] = 2\nf(a.__dict__)"
+        => "line 5: TypeError: this copy of __dict__ cannot be changed; change the object or use dict(obj.__dict__)";
+    computed_attribute_missing: "class A: pass\nname = 'x'\ngetattr(A(), name)"
+        => "line 4: AttributeError: 'A' object has no attribute 'x'";
+    computed_attribute_unforeseen: "import sys\nclass A: pass\nsetattr(A(), sys.platform[:0] + 'q', 1)"
+        => "line 4: TypeError: the compiled program cannot create the attribute 'q', because its name is computed";
+    misfitting_function: "def f(a): return a\ndef g(a, b): return a\nfor h in [f, g]: h(1)"
+        => "line 4: TypeError: g() missing 1 required positional argument: 'b'";
     set_remove: "s = {(1, 'a')}\ns.remove((2, 'b'))"
         => "line 3: KeyError: (2, 'b')";
     set_remove_set: "s = {1}\nsets = {frozenset([2])}\nsets.remove(s)"
@@ -346,8 +408,8 @@ runtime_errors! {
         => "line 3: ValueError: not enough values to unpack (expected 2, got 1)";
     format_without_values: "print('{} {}'.format(1))"
         => "line 2: IndexError: Replacement index 1 out of range for positional args tuple";
-    format_attribute: "class A:\n  x = 1\nform = '{0.x}' * 2\nprint(form.format(A()))"
-        => "line 5: NotImplementedError: an attribute in a format needs a format that is a constant";
+    format_attribute: "class A:\n  def x(self): pass\nform = '{0.x}' * 2\nprint(form.format(A()))"
+        => "line 5: NotImplementedError: this attribute in a format needs a format that is a constant";
     translated_to_float: "print('ab'.translate({97: 1.5}))"
         => "line 2: TypeError: character mapping must return integer, None or str";
     maketrans_lengths: "print(str.maketrans('ab', 'c'))"
@@ -480,7 +542,7 @@ runtime_errors! {
     sorted_tuples_with_none: "class A:\n  def __lt__(self, o): return True\nx = [(1, None), (1, A())]\nsorted(x)"
         => "line 5: TypeError: '<' not supported between instances of 'A' and 'NoneType'";
     uncaught_recursion: "def f(n):\n  if n < 0:\n    return 0\n  return 1 + f(n + 1)\ntry:\n  f(0)\nfinally:\n  pass"
-        => "RecursionError: maximum recursion depth exceeded";
+        => "line 5: RecursionError: maximum recursion depth exceeded";
     endless_recursion: "def f(n):\n  if n < 0:\n    return 0\n  return 1 + f(n + 1)\nprint(f(0))"
         => "RecursionError: maximum recursion depth exceeded";
 }
@@ -553,7 +615,9 @@ fn function_value_errors() {
     assert_eq!(error("m = super\n"), "1:5 function 'super' can only be called, not used as a value");
     assert_eq!(error("def f(): return 1\nf()\nprint(f.x)\n"), "3:8 function has no attribute 'x', and nothing assigns it");
     assert_eq!(error("len.x = 1\n"), "1:1 'len' cannot have the attribute 'x', because it is not a function written in Python");
-    assert_eq!(error("def f(): return 1\nf.x = 1\ndel f.x\n"), "3:1 cannot delete 'x' of a function yet");
+    assert_eq!(error("def f(): return 1\nf()\ndel f.x\n"), "3:1 cannot delete the attribute 'x' of a function");
+    assert_eq!(error("def f(): return 1\ndef g(): f.b = 1\nf()\ng()\nf.a = 2\nprint(f.__dict__)\n"),
+        "6:8 the order of the attributes in __dict__ of 'f' depends on how the program runs; assign them one after the other, next to the function");
     assert_eq!(error("f = len\nprint(isinstance(1, f))\n"), "2:21 'len' is not a class");
     assert_eq!(error("for i in range(3):\n  f = lambda: 1\n  f.n = i\nprint(f.n)\n"), "2:7 a lambda in a loop outside of functions cannot have attributes");
     assert_eq!(error("f = [1].foo\n"), "1:8 list[int] has no attribute 'foo'");
@@ -588,7 +652,7 @@ fn class_errors() {
     assert_eq!(error_in("print(1 is 1)"), "4:7 use == to compare int with int");
     assert_eq!(error("class A(B): pass\n"), "1:1 the base class 'B' is not defined before this class");
     assert_eq!(error("a = A()\nclass A: pass\n"), "1:5 'A' is used before it is defined");
-    assert_eq!(error("class A:\n  def __new__(cls): return 1\n"), "2:3 the special method '__new__' is not supported yet");
+    assert_eq!(error("class A:\n  def __getattribute__(self, n): return 1\n"), "2:3 the special method '__getattribute__' is not supported yet");
     assert_eq!(error("class A:\n  def __str__(self): return 5\nA()\n"), "2:3 'A.__str__' must return str, not int");
     assert_eq!(error("class A:\n  def __eq__(self, o): return True\nd = {A(): 1}\n"),
         "3:6 A cannot be a dict key, because its class defines __eq__ but not __hash__");
@@ -601,11 +665,11 @@ fn class_member_errors() {
     assert_eq!(error_in("A().x = 5"), "6:1 the property 'x' of 'A' cannot be assigned, because it has no setter");
     assert_eq!(error_in("a = A()\na.x, b = 1, 2"), "7:2 the property 'x' of 'A' cannot be assigned, because it has no setter");
     assert_eq!(error_in("del A().x"), "6:1 the property 'x' of 'A' cannot be deleted, because it has no deleter");
-    assert_eq!(error_in("A.y = 1\ndel A.f"), "6:1 'A' has no class variable 'y'; assign it in the class body first");
+    assert_eq!(error_in("A.y = 1\ndel A.f"), "7:6 the class variable 'f' of 'A' cannot be deleted");
     assert_eq!(error_in("del A.f"), "6:6 the class variable 'f' of 'A' cannot be deleted");
     assert_eq!(error_in("A().x()"), "6:4 this is int, which cannot be called");
     assert_eq!(error_in("A.f(1, 2)"), "6:2 'A.f' takes 1 argument(s), got 2");
-    assert_eq!(error_in("A.y = 2"), "6:1 'A' has no class variable 'y'; assign it in the class body first");
+    assert_eq!(error_in("print(A.y)"), "6:8 class 'A' has no variable 'y'");
     assert_eq!(error_in("A()()"), "6:1 'A' has no method '__call__'");
     assert_eq!(error_in("for i in A(): pass"), "6:10 cannot iterate over A, because it has no '__iter__'");
     assert_eq!(error("class A: pass\nclass B(A): pass\nclass C(A, B): pass\n"),
@@ -620,24 +684,71 @@ fn class_member_errors() {
 fn attribute_builtin_errors() {
     let error_in = |line: &str| error(&format!("class A: pass\na = A()\nn = 'x'\n{line}\n"));
     let form = "setattr() is only supported as in setattr(object, \"name\", value)";
-    for call in ["setattr(a, 'x')", "setattr(a, 'x', value=1)", "setattr(*[a, 'x', 1])"] {
+    assert_eq!(error_in("setattr(*[a, 'x', 1])"), "4:1 TypeError: setattr() does not accept these arguments");
+    for call in ["setattr(a, 'x')", "setattr(a, 'x', value=1)"] {
         assert_eq!(error_in(call), format!("4:1 {form}"));
     }
-    for name in ["n", "f'{n}'"] {
-        assert!(error_in(&format!("setattr(a, {name}, 1)")).ends_with("the name of the attribute must be written out, as in setattr(object, \"name\", value)"));
+    assert_eq!(error_in("y = setattr(a, n, 1)"), "4:5 setattr is only supported as a statement of its own");
+    assert_eq!(error_in("getattr(a, 5)"), "4:12 TypeError: attribute name must be string, not 'int'");
+    for change in ["b['q'] = 1", "b['q'] += 1", "del b['q']", "b.update(q=1)"] {
+        assert!(error_in(&format!("b = a.__dict__\n{change}")).contains("this variable holds a copy of '__dict__'"), "{change}");
     }
     for name in ["a b", "class", "", "\u{fb01}", "__class__"] {
         assert_eq!(error_in(&format!("setattr(a, '{name}', 1)")), format!("4:12 setattr() does not support the name {name:?}"));
     }
     assert_eq!(error_in("y = setattr(a, 'x', 1)"), "4:5 setattr() is only supported as a statement of its own");
     assert_eq!(error_in("f = lambda: setattr(a, 'x', 1)"), "4:13 setattr() is only supported as a statement of its own");
-    assert_eq!(error_in("getattr(a, 'x', 1)"), "4:1 getattr() is only supported as in getattr(object, \"name\")");
-    assert_eq!(error_in("hasattr(a, 'x')"), "4:1 hasattr() is not supported yet");
+    assert_eq!(error_in("getattr(a, 'x', default=1)"), "4:1 getattr() is only supported as in getattr(object, \"name\")");
+    assert_eq!(error_in("hasattr(a)"), "4:1 TypeError: hasattr() does not accept these arguments");
+    assert_eq!(run("class A: pass\na = A()\nn = 'x'\nprint(hasattr(a, n))\n", true), ("False\n".into(), "".into(), 0));
+    assert_eq!(error_in("import math\nhasattr(math, 'zz')"), "5:1 whether the module 'math' has 'zz' is not known here");
+}
+
+#[test]
+fn path_of_the_file() {
+    let source = "import os, other\nprint(os.path.isabs(__file__), os.path.exists(__file__), os.path.basename(__file__))\nprint(other.path())\n";
+    let (_dir, mut sources) = folder(&[("main.py", source), ("other.py", "import os\ndef path(): return os.path.basename(__file__)\n")]);
+    assert_eq!(run_files(&mut sources, "", true), ("True True main.py\nother.py\n".into(), "".into(), 0));
+}
+
+#[test]
+fn vars_and_dir_errors() {
+    let order = |name: &str| format!("the order of the attributes in vars() depends on how the program runs for '{name}' at 1:1; assign them one after the other in __init__");
+    let class = "class A:\n  def __init__(self):\n    self.x = 1\n    self.y = 2\na = A()\n";
+    assert!(error(&format!("{class}v = vars(a)")).starts_with("6:5 vars() can only be used at once here"));
+    assert!(error("vars()").starts_with("1:1 vars() without an argument is not possible"));
+    assert!(error("dir()").starts_with("1:1 dir() without an argument is not possible"));
+    assert!(error("print(vars(5))").ends_with("vars() argument must have __dict__ attribute, which int has not"));
+    // The attribute would come last in Python.
+    assert_eq!(error(&format!("{class}del a.x\na.x = 3\nprint(vars(a))")), format!("8:7 {}", order("A")));
+    // Other code adds an attribute before __init__ has ended.
+    let passed = "class A:\n  def __init__(self):\n    setup(self)\n    self.y = 2\ndef setup(a): a.x = 1\nprint(vars(A()))";
+    assert_eq!(error(passed), format!("6:7 {}", order("A")));
+    let branches = "class A:\n  def __init__(self, n):\n    if n:\n      self.x = 1\n      self.y = 2\n    else:\n      self.y = 1\n      self.x = 2\nprint(vars(A(1)))";
+    assert_eq!(error(branches), format!("9:7 {}", order("A")));
+    assert_eq!(error("class A:\n  n: int\nprint(dir(A()))"), "3:7 dir() does not support 'A'");
+    assert_eq!(error("class A[T]: pass\nprint(dir(A()))"), "2:7 dir() does not support 'A'");
+}
+
+/// `object.__dict__` is a copy. Changing it would not change the object, so that is an error.
+#[test]
+fn changed_copies_of_dict() {
+    let changes = [
+        "d['x'] = 5", "d['x'] += 5", "del d['x']", "d.update({'x': 3})", "d.update(x=3)", "d.pop('x')", "d.pop('x', 0)", "d.setdefault('z', 3)",
+        "d.clear()", "d |= {'x': 2}", "d.popitem()", "f = d.update; f({'x': 2})", "d['x'], other = 4, 5",
+    ];
+    let mut source = String::from("class P:\n  def __init__(self): self.x = 1; self.y = 2\n  def fields(self): return self.__dict__\np = P()\n");
+    for (i, change) in changes.iter().enumerate() {
+        source += &format!("def change{i}(d): {change}\ntry: change{i}(p.fields())\nexcept TypeError as e: print(e)\n");
+    }
+    source += "print(p.fields())\n";
+    let message = "this copy of __dict__ cannot be changed; change the object or use dict(obj.__dict__)\n";
+    assert_eq!(run(&source, true), (message.repeat(changes.len()) + "{'x': 1, 'y': 2}\n", String::new(), 0));
 }
 
 #[test]
 fn local_class_errors() {
-    assert_eq!(error("def f():\n  n = 0\n  class A:\n    def g(self): return n\n  n = 1\n  return A().g()\nf()\n"),
+    assert_eq!(error("def f():\n  n = 0\n  class A:\n    def g(self): return n\n  if (n := 1): pass\n  return A().g()\nf()\n"),
         "4:5 a method cannot use the variable 'n' of a function around its class, because it can change after the class is defined; keep it in an object or a list");
     assert_eq!(error("def f():\n  global A\n  class A: pass\nf()\n"),
         "3:3 'A' is the name of a class and of something else in this function, which is not supported");
@@ -681,6 +792,23 @@ fn programs_that_catch_nothing_have_no_checks() {
     };
     assert!(!checks("def f(x):\n  raise ValueError\nf(1)\n"));
     assert!(checks("def f(x):\n  raise ValueError\ntry: f(1)\nexcept ValueError: pass\n"));
+}
+
+/// `hasattr` and the like catch errors, also in a program that does not.
+#[test]
+fn questions_about_unset_attributes() {
+    let class = "class A:\n  def __init__(self, n):\n    self.x = 1\n    if n: self.y = 2\na = A(0)\n";
+    for (asked, answer) in [
+        ("hasattr(a, 'y')", "False"),
+        ("getattr(a, 'y', 5)", "5"),
+        ("vars(a)", "{'x': 1}"),
+        ("[n for n in dir(a) if n[0] != '_']", "['x']"),
+    ] {
+        let source = format!("{class}print({asked})\n");
+        assert_eq!(run(&source, true), (format!("{answer}\n"), "".into(), 0), "{asked}");
+    }
+    let stops = "def f(): return next(it)\nit = iter([1, 2])\nprint(list(iter(f, 9)), list(zip(*[iter([1]), iter([2, 3])])))\n";
+    assert_eq!(run(stops, true), ("[1, 2] [(1, 2)]\n".into(), "".into(), 0));
 }
 
 /// The library mentions exceptions, but that alone must not cost anything.
@@ -865,6 +993,96 @@ fn folder(files: &[(&str, &str)]) -> (TempDir, Sources) {
     (dir, sources)
 }
 
+/// Removes the temporary folders from paths, also from those in the `repr` of a text.
+fn without_folders(text: &str) -> String {
+    let mut text = text.to_string();
+    let folder = std::env::temp_dir();
+    let start = folder.join("natrix-").to_string_lossy().into_owned();
+    // On macOS the folder is a link, and programs see where it leads.
+    let real = folder.canonicalize().unwrap_or(folder).join("natrix-").to_string_lossy().into_owned();
+    let single = std::path::MAIN_SEPARATOR_STR;
+    for (start, separator) in [(real, single), (start.replace('\\', "\\\\"), "\\\\"), (start, single)] {
+        while let Some(at) = text.find(&start) {
+            let rest = text[at..].split_at(start.len()).1;
+            let Some(length) = rest.find(separator) else { break };
+            text.replace_range(at..at + start.len() + length + separator.len(), "");
+        }
+    }
+    text
+}
+
+/// Runs the programs in a file in `tests/cases`. Each starts with `### name`, and its
+/// other files with `--- name`. The `.out` file has the exit code and the output of
+/// CPython, and its errors, without paths and without marks below the lines.
+fn run_cases(programs: &str, expected: &str) {
+    let split = |text: &str| -> Vec<(String, String)> {
+        let text = text.replace("\r\n", "\n");
+        let parts = format!("\n{text}").split("\n### ").skip(1).map(str::to_string).collect::<Vec<_>>();
+        parts.iter().map(|part| part.split_once('\n').unwrap()).map(|(a, b)| (a.into(), b.into())).collect()
+    };
+    // Only Windows always calls it `python`.
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let programs = programs.replace("\"python\"", &format!("\"{python}\""));
+    for ((name, program), (same, expected)) in split(&programs).into_iter().zip(split(expected)) {
+        assert_eq!(name, same);
+        let mut files = vec![("main.py", String::new())];
+        for line in program.lines() {
+            match line.strip_prefix("--- ") {
+                Some(file) => files.push((file, String::new())),
+                None => {
+                    let text = &mut files.last_mut().unwrap().1;
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
+        }
+        let arguments = program.lines().find_map(|line| line.strip_prefix("# args: ")).unwrap_or("");
+        let arguments: Vec<&str> = arguments.split_whitespace().collect();
+        let dir = TempDir::new().unwrap();
+        for (file, text) in &files {
+            let path = dir.0.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut sources = Sources::new(&dir.0.join("main.py").to_string_lossy(), &files[0].1);
+        let (stdout, stderr, code) = run_with_arguments(&mut sources, &arguments, "", true);
+        // `unittest` prints how long it took.
+        let without_time = |line: &str| match line.split_once(" in ") {
+            Some((start, _)) if start.starts_with("Ran ") => start.to_string(),
+            _ => line.to_string(),
+        };
+        // The expected output has names of files without folders, as the folders change.
+        let plain = |text: &str| without_folders(&text.replace("\r\n", "\n")).replace(python, "python");
+        let (stdout, stderr) = (plain(&stdout), plain(&stderr));
+        let stderr: Vec<String> = stderr.lines().map(without_time).collect();
+        let (output, errors) = expected.split_once("--- errors\n").unwrap_or((&expected, ""));
+        let found = format!("{code}\n{stdout}");
+        assert_eq!((found.trim_end(), stderr.join("\n").trim_end()), (output.trim_end(), errors.trim_end()), "case '{name}'");
+    }
+}
+
+macro_rules! cases {
+    ($($(#[$only:meta])* $test:ident: $name:literal;)*) => {$(
+        #[test]
+        $(#[$only])*
+        fn $test() {
+            run_cases(include_str!(concat!("cases/", $name, ".txt")), include_str!(concat!("cases/", $name, ".out")));
+        }
+    )*};
+}
+cases! {
+    argparse_cases: "argparse";
+    // With backslashes and the messages of Windows
+    #[cfg(windows)]
+    folder_cases: "folders";
+    import_cases: "imports";
+    logging_cases: "logging";
+    subprocess_cases: "subprocess";
+    traceback_cases: "tracebacks";
+    unittest_cases: "unittest";
+    warning_cases: "warnings";
+}
+
 #[test]
 fn patterns_that_python_rejects() {
     let case = |pattern: &str| error(&format!("match [1]:\n    case {pattern}: pass\n"));
@@ -907,7 +1125,7 @@ fn errors_name_the_imported_file() {
 
 #[test]
 fn errors_in_library_modules_belong_to_the_caller() {
-    let run = |source: &str| run(source, true).1;
+    let run = |source: &str| short(&run(source, true).1);
     assert_eq!(run("import math\nprint(math.sqrt(-1))\n"), "line 2: ValueError: math domain error");
     assert_eq!(run("import math\n\nprint(math.factorial(-1))\n"), "line 3: ValueError: factorial() not defined for negative values");
     assert_eq!(run("import math\nfs = [math.factorial, math.isqrt]\nfs[0](-2)\n"), "line 3: ValueError: factorial() not defined for negative values");
@@ -938,9 +1156,7 @@ fn import_errors() {
     assert_eq!(error("import random\nrandom.sample('ab', 2, [1, 1])\n"), "2:7 'sample' takes 2 argument(s), got 3");
     assert_eq!(error("print(1, file=5)\n"), "1:15 print() needs an object with a method 'write' here, not int");
     assert_eq!(error("def f(math):\n  return math.pi\nimport math\nf(1)\n"), "2:14 int has no attribute 'pi'");
-    let (_dir, mut sources) = folder(&[("main.py", "def f():\n  import other\nf()\n"), ("other.py", "")]);
-    let error = compile_files(&mut sources).err().unwrap();
-    assert_eq!(error.message, "import your own files at the top level of the program, not inside a function or block");
+    assert!(error("import threading\n").starts_with("1:8 there is no module 'threading': compiled programs have only one thread"));
     let (_dir, mut sources) = folder(&[("main.py", "import main\n")]);
     assert_eq!(compile_files(&mut sources).err().unwrap().message, "'main' is the main file of this program, which cannot be imported");
 }
@@ -1111,9 +1327,9 @@ fn json_limits() {
     assert_eq!(error("if isinstance(data, dict):\n    d = data\n    d[5] = 1"), message);
     assert_eq!(error("json.loads('1', parse_float=str)"), "3:29 'loads' has no parameter 'parse_float'");
     let (_, message, code) = run(&format!("{load}json.loads('[nothing]')"), true);
-    assert_eq!((message.as_str(), code), ("line 3: json.JSONDecodeError: Expecting value: line 1 column 2 (char 1)", 1));
+    assert_eq!((short(&message).as_str(), code), ("line 3: json.JSONDecodeError: Expecting value: line 1 column 2 (char 1)", 1));
     let (_, message, code) = run(&format!("{load}data[5] = 1"), true);
-    assert_eq!((message.as_str(), code), ("line 3: TypeError: the keys of JSON values are strings, not int", 1));
+    assert_eq!((short(&message).as_str(), code), ("line 3: TypeError: the keys of JSON values are strings, not int", 1));
 }
 
 /// A dict or list that can also be something else, where the runtime needs one.
@@ -1123,7 +1339,7 @@ fn mixed_containers() {
     let program = "rest = {'h': 5}\nrest.update(data)\nprint(rest, {**data, 'z': 1}, dict(data))\nrest.update({'a': 1} if many else 5)";
     let (out, message, _) = run(&format!("{source}{program}"), true);
     assert_eq!(out, "{'h': 5, 'p': 1} {'p': 1, 'z': 1} {'p': 1}\n");
-    assert_eq!(message, "line 7: TypeError: 'int' object is not iterable");
+    assert_eq!(short(&message), "line 7: TypeError: 'int' object is not iterable");
     let unreachable = "def f():\n    x = 5 if many else [1]\n    return x\n    x[0] = 2\nprint(f())";
     assert_eq!(run(&format!("{source}{unreachable}"), true).0, "[1]\n");
 }
@@ -1146,7 +1362,7 @@ fn typing_errors() {
     assert_eq!(error("from typing import List\nList[int]()\n"), "2:5 TypeError: Type List cannot be instantiated; use list() instead");
     assert_eq!(error("x = ...\n"), "1:5 '...' only works as a statement of its own, and in types");
     assert_eq!(error("class A[T, T]: pass\n"), "1:12 duplicate type parameter 'T'");
-    assert_eq!(error("class A(kind=3): pass\n"), "1:9 the option 'kind' of a class is not supported yet");
+    assert_eq!(error("class A(kind=3): pass\n"), "1:14 TypeError: A.__init_subclass__() takes no keyword arguments");
     assert_eq!(error("from typing import TypedDict\nclass A(TypedDict):\n  x = 3\n"), "3:3 a TypedDict can only contain annotations, as in 'name: str'");
     let protocol = "from typing import Protocol, runtime_checkable\n";
     let message = "TypeError: Instance and class checks can only be used with @runtime_checkable protocols";

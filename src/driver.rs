@@ -32,8 +32,9 @@ fn compile(sources: &mut Sources, is_library: bool) -> Result<(ir::instruction::
         }
     };
     analysis.program.is_library = is_library;
+    analysis.program.catches |= sources.traceback;
     let warnings = analysis.warnings.into_iter().map(|(pos, text)| format!("line {}: {text}", pos.line)).collect();
-    Ok((ir::lower(&analysis.program, &sources.imported())?, warnings))
+    Ok((ir::lower(&analysis.program, &sources.imported(), &sources.own())?, warnings))
 }
 
 #[derive(Debug)]

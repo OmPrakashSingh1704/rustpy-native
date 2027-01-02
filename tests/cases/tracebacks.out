@@ -1,0 +1,412 @@
+### uncaught
+1
+fin
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 15, in <module>
+    main()
+  File "main.py", line 13, in main
+    a.go(
+  File "main.py", line 6, in go
+    return f({1: 2}, k)
+  File "main.py", line 3, in f
+    return d[k]
+KeyError: 5
+### chained
+1
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 3, in f
+    int("x")
+ValueError: invalid literal for int() with base 10: 'x'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "main.py", line 8, in g
+    f()
+  File "main.py", line 5, in f
+    {"a": 1}["k"]
+KeyError: 'k'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "main.py", line 11, in <module>
+    g()
+  File "main.py", line 10, in g
+    raise RuntimeError("bad") from e
+RuntimeError: bad
+### from none
+1
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 6, in <module>
+    g()
+  File "main.py", line 5, in g
+    raise RuntimeError("bad") from None
+RuntimeError: bad
+### reraise
+1
+log
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 14, in <module>
+    h()
+  File "main.py", line 13, in h
+    raise e
+  File "main.py", line 11, in h
+    g()
+  File "main.py", line 5, in g
+    f()
+  File "main.py", line 2, in f
+    raise ValueError("v")
+ValueError: v
+### notes
+1
+['one', 'two\nthree'] True ['one', 'two\nthree'] False
+note must be a str, not 'int'
+'KeyError' object has no attribute '__notes__'
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 11, in <module>
+    f()
+  File "main.py", line 10, in f
+    raise e
+ValueError: v
+w
+one
+two
+three
+### recursion
+1
+c
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 7, in <module>
+    f(10)
+  File "main.py", line 3, in f
+    f(n - 1)
+  File "main.py", line 3, in f
+    f(n - 1)
+  File "main.py", line 3, in f
+    f(n - 1)
+  [Previous line repeated 7 more times]
+  File "main.py", line 2, in f
+    if n == 0: raise ValueError("deep")
+ValueError: deep
+### lambda gen
+1
+1
+7 <module>
+6 use
+4 gen
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 14, in <module>
+    print([h(x) for x in [1, 0]])
+  File "main.py", line 13, in <lambda>
+    h = lambda a: 1 // a
+ZeroDivisionError: integer division or modulo by zero
+### exc_info
+0
+(None, None, None) None
+OSError o 8 True
+Traceback (most recent call last):
+  File "main.py", line 8, in <module>
+    try: f()
+  File "main.py", line 7, in f
+    def f(): raise OSError("o")
+OSError: o
+
+ZeroDivisionError division by zero 11 True
+Traceback (most recent call last):
+  File "main.py", line 8, in <module>
+    try: f()
+  File "main.py", line 7, in f
+    def f(): raise OSError("o")
+OSError: o
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "main.py", line 11, in <module>
+    try: 1 / 0
+ZeroDivisionError: division by zero
+
+OSError o 8 True
+Traceback (most recent call last):
+  File "main.py", line 8, in <module>
+    try: f()
+  File "main.py", line 7, in f
+    def f(): raise OSError("o")
+OSError: o
+
+(None, None, None)
+### traceback module
+0
+['Traceback (most recent call last):\n', '  File "main.py", line 4, in <module>\n    try: f(0)\n', '  File "main.py", line 3, in f\n    return 10 // x\n', 'ZeroDivisionError: integer division or modulo by zero\n']
+['Traceback (most recent call last):\n', '  File "main.py", line 4, in <module>\n    try: f(0)\n', '  File "main.py", line 3, in f\n    return 10 // x\n', 'ZeroDivisionError: integer division or modulo by zero\n']
+['ZeroDivisionError: integer division or modulo by zero\n'] ['ZeroDivisionError: integer division or modulo by zero\n']
+['  File "main.py", line 4, in <module>\n    try: f(0)\n', '  File "main.py", line 3, in f\n    return 10 // x\n']
+4 <module> try: f(0)
+3 f return 10 // x
+Traceback (most recent call last):
+  File "main.py", line 4, in <module>
+    try: f(0)
+  File "main.py", line 3, in f
+    return 10 // x
+ZeroDivisionError: integer division or modulo by zero
+Traceback (most recent call last):
+  File "main.py", line 4, in <module>
+    try: f(0)
+ZeroDivisionError: integer division or modulo by zero
+Traceback (most recent call last):
+  File "main.py", line 3, in f
+    return 10 // x
+ZeroDivisionError: integer division or modulo by zero
+Traceback (most recent call last):
+  File "main.py", line 4, in <module>
+    try: f(0)
+  File "main.py", line 3, in f
+    return 10 // x
+ZeroDivisionError: integer division or modulo by zero
+
+None ['ZeroDivisionError: integer division or modulo by zero\n']
+NoneType: None
+
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 4, in <module>
+    try: f(0)
+  File "main.py", line 3, in f
+    return 10 // x
+ZeroDivisionError: integer division or modulo by zero
+### context attrs
+0
+KeyError('a') None False
+ValueError('b') KeyError('a') True
+### exit trace
+0
+ValueError 8 ['Traceback (most recent call last):\n', '  File "main.py", line 8, in <module>\n    with C(): raise ValueError("x")\n', 'ValueError: x\n']
+### callback
+1
+e
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 7, in <module>
+    print(str(P()))
+  File "main.py", line 6, in __str__
+    def __str__(self): raise TypeError("str")
+TypeError: str
+### finally raise
+1
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 3, in f
+    raise ValueError(1)
+ValueError: 1
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "main.py", line 6, in <module>
+    f()
+  File "main.py", line 5, in f
+    raise KeyError(2)
+KeyError: 2
+### sysexit
+1
+3
+--- errors
+bye
+### imported
+1
+z
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 5, in <module>
+    f()
+  File "main.py", line 2, in f
+    def f(): return m.boom(3)
+  File "m.py", line 2, in boom
+    if x: raise LookupError(x)
+LookupError: 3
+### group
+0
+top (3 sub-exceptions) ExceptionGroup('top', [ValueError(1), TypeError('t'), ExceptionGroup('in', [KeyError('k'), ValueError(2)])]) top (ValueError(1), TypeError('t'), ExceptionGroup('in', [KeyError('k'), ValueError(2)])) ('top', [ValueError(1), TypeError('t'), ExceptionGroup('in', [KeyError('k'), ValueError(2)])])
+ExceptionGroup('top', [ValueError(1), ExceptionGroup('in', [ValueError(2)])]) None ExceptionGroup('top', [ExceptionGroup('in', [KeyError('k')])])
+ExceptionGroup('top', [ValueError(1), ExceptionGroup('in', [KeyError('k'), ValueError(2)])]) ExceptionGroup('top', [TypeError('t')])
+ExceptionGroup('top', [ValueError(9)]) ExceptionGroup BaseExceptionGroup
+ValueError 1
+TypeError t
+ExceptionGroup in (2 sub-exceptions)
+ValueError second argument (exceptions) must be a non-empty sequence
+TypeError Cannot nest BaseExceptions in an ExceptionGroup
+one (1 sub-exception)
+caught 3 True
+### star
+0
+fine
+finally
+values (ValueError(1),) g
+finally
+values (ValueError(1), ValueError(2)) g
+keys ExceptionGroup('g', [KeyError('a')])
+finally
+values (ValueError('plain'),) 
+finally
+values (ValueError(1),) g
+finally
+rest ExceptionGroup('g', [OSError('o')])
+finally
+rest OSError('naked')
+### raise in star
+0
+0 ExceptionGroup('g', [OSError(3)]) None None
+1 ExceptionGroup('g', [ValueError(1), TypeError(2), OSError(3)]) None None
+2 ExceptionGroup('', [RuntimeError('new'), ExceptionGroup('g', [OSError(3)])]) None None
+3 ExceptionGroup('', [KeyError('k'), ExceptionGroup('g', [OSError(3)])]) None None
+TypeError('q')
+ExceptionGroup('', (ValueError('p'),))
+### uncaught
+1
+--- errors
+  + Exception Group Traceback (most recent call last):
+  |   File "main.py", line 7, in <module>
+  |     raise ExceptionGroup("many", errors)
+  | ExceptionGroup: many (2 sub-exceptions)
+  +-+---------------- 1 ----------------
+    | Traceback (most recent call last):
+    |   File "main.py", line 4, in <module>
+    |     try: g()
+    |   File "main.py", line 1, in g
+    |     def g(): raise ValueError("inner")
+    | ValueError: inner
+    | a note
+    +---------------- 2 ----------------
+    | Traceback (most recent call last):
+    |   File "main.py", line 4, in <module>
+    |     try: g()
+    |   File "main.py", line 1, in g
+    |     def g(): raise ValueError("inner")
+    | ValueError: inner
+    +------------------------------------
+### uncaught nested
+1
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 2, in <module>
+    raise TypeError("first")
+TypeError: first
+
+The above exception was the direct cause of the following exception:
+
+  + Exception Group Traceback (most recent call last):
+  |   File "main.py", line 4, in <module>
+  |     raise ExceptionGroup("out", [ValueError("a"), ExceptionGroup("in", [KeyError("b"), OSError("c\nd")]), ValueError("z")]) from e
+  | ExceptionGroup: out (3 sub-exceptions)
+  +-+---------------- 1 ----------------
+    | ValueError: a
+    +---------------- 2 ----------------
+    | ExceptionGroup: in (2 sub-exceptions)
+    +-+---------------- 1 ----------------
+      | KeyError: 'b'
+      +---------------- 2 ----------------
+      | OSError: c
+      | d
+      +------------------------------------
+    +---------------- 3 ----------------
+    | ValueError: z
+    +------------------------------------
+### format
+0
+  + Exception Group Traceback (most recent call last):
+  |   File "main.py", line 2, in <module>
+  |     try: raise ExceptionGroup("g", [ValueError(1)])
+  | ExceptionGroup: g (1 sub-exception)
+  +-+---------------- 1 ----------------
+    | ValueError: 1
+    +------------------------------------
+
+['ExceptionGroup: g (1 sub-exception)\n']
+### custom
+0
+MyGroup('m', [ValueError(1)]) (MyGroup('m', [KeyError(2)]), MyGroup('m', [ValueError(1)]))
+### list items
+1
+--- errors
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 2, in g
+    def g(x): return x[9]
+IndexError: list index out of range
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 4, in k
+    x[7] = v
+IndexError: list assignment index out of range
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 6, in a
+    x[3] += 1
+IndexError: list index out of range
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 9, in n
+    x[5])
+IndexError: list index out of range
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 11, in both
+    def both(x): return g(x) + x[1]
+  File "main.py", line 2, in g
+    def g(x): return x[9]
+IndexError: list index out of range
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 12, in d
+    def d(x): return 1 // x[0]
+ZeroDivisionError: integer division or modulo by zero
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 13, in de
+    def de(x): del x[4]
+IndexError: list assignment index out of range
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 15, in un
+    p, q = x
+ValueError: not enough values to unpack (expected 2, got 1)
+Traceback (most recent call last):
+  File "main.py", line 18, in go
+    try: f(*args)
+  File "main.py", line 16, in nest
+    def nest(x): x[0][5] = 2
+IndexError: list assignment index out of range
+Traceback (most recent call last):
+  File "main.py", line 22, in <module>
+    try: sorted([[1], [2]], key=key)
+  File "main.py", line 21, in key
+    def key(x): return x[9]
+IndexError: list index out of range
+Traceback (most recent call last):
+  File "main.py", line 24, in <module>
+    try: max([[1]], key=lambda x: x[2])
+  File "main.py", line 24, in <lambda>
+    try: max([[1]], key=lambda x: x[2])
+IndexError: list index out of range
+Traceback (most recent call last):
+  File "main.py", line 26, in <module>
+    print([x for x in map(g, [[1]])])
+  File "main.py", line 2, in g
+    def g(x): return x[9]
+IndexError: list index out of range

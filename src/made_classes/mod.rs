@@ -47,6 +47,11 @@ pub const NEW: &str = "@new";
 /// The class whose instances are all dataclasses, for the library.
 pub const ANY_DATA: &str = "_Data¦dataclasses";
 
+/// Whether the loader gave an attribute or method its name.
+pub fn is_hidden(name: &str) -> bool {
+    ["_dataclass_", "_abc_", "_enum_"].iter().any(|start| name.starts_with(start))
+}
+
 /// Stands for the default of a field that needs more than a constant.
 pub const MISSING: &str = "_Missing¦dataclasses";
 
@@ -437,7 +442,7 @@ fn mentions(expr: &Expr, is_name: &dyn Fn(&str) -> bool) -> bool {
 /// Parses the methods of a class. All get the position of the class, by which the
 /// type checker knows that nobody wrote them. `LIB_name_IN_module` is a name of
 /// a library module.
-fn methods_of(text: &str, pos: Pos) -> Result<Vec<Stmt>> {
+pub fn methods_of(text: &str, pos: Pos) -> Result<Vec<Stmt>> {
     if text.is_empty() {
         return Ok(Vec::new());
     }

@@ -103,7 +103,20 @@ pub enum Instruction {
     ListLen { dst: Reg, list: Reg },
     /// The address of a list item, after checking the index and resolving a
     /// negative one. Valid until the list changes. Errors go to `target`.
-    ListItem { dst: Reg, list: Reg, index: Reg, write: bool, line: u32, target: Option<BlockId> },
+    /// `loops.rs` finds out if the index is never negative, and where the length of the
+    /// list and the address of its items are in registers already.
+    ListItem {
+        dst: Reg,
+        list: Reg,
+        index: Reg,
+        write: bool,
+        line: u32,
+        target: Option<BlockId>,
+        positive: bool,
+        parts: Option<(Reg, Reg)>,
+    },
+    /// The address of the first item of a list.
+    ListItems { dst: Reg, list: Reg },
     /// The address of a tuple item that is known to exist, or of an
     /// attribute, which objects store in the same way.
     TupleItem { dst: Reg, tuple: Reg, index: usize },
@@ -180,10 +193,14 @@ impl Instruction {
             }
             StoreLocal { src, .. } | StoreGlobal { src, .. } => (None, vec![src]),
             IntChecked { dst, lhs, rhs, .. } | IntBits { dst, lhs, rhs, .. } | IntAddWrap { dst, lhs, rhs }
-            | FloatArith { dst, lhs, rhs, .. } | IntCompare { dst, lhs, rhs, .. } | FloatCompare { dst, lhs, rhs, .. }
-            | ListItem { dst, list: lhs, index: rhs, .. } => (Some(*dst), vec![lhs, rhs]),
+            | FloatArith { dst, lhs, rhs, .. } | IntCompare { dst, lhs, rhs, .. } | FloatCompare { dst, lhs, rhs, .. } => (Some(*dst), vec![lhs, rhs]),
+            ListItem { dst, list, index, parts, .. } => {
+                let mut used = vec![list, index];
+                used.extend(parts.iter_mut().flat_map(|(len, items)| [len, items]));
+                (Some(*dst), used)
+            }
             IntFloorDivConst { dst, lhs: src, .. } | IntModConst { dst, lhs: src, .. } | FloatNeg { dst, src }
-            | FloatAbs { dst, src } | ListLen { dst, list: src } | TupleItem { dst, tuple: src, .. }
+            | FloatAbs { dst, src } | ListLen { dst, list: src } | ListItems { dst, list: src } | TupleItem { dst, tuple: src, .. }
             | LoadItem { dst, address: src, .. } | ToItem { dst, src } | FromItem { dst, src, .. } | BoolNot { dst, src }
             | BoolToInt { dst, src } | IntToFloat { dst, src } => (Some(*dst), vec![src]),
             StoreItem { address, src } => (None, vec![address, src]),
@@ -193,11 +210,35 @@ impl Instruction {
         }
     }
 
+    /// The register that is defined.
+    pub fn defined(&mut self) -> Option<&mut Reg> {
+        use Instruction::*;
+        match self {
+            ConstInt { dst, .. } | ConstFloat { dst, .. } | ConstBool { dst, .. } | ConstStr { dst, .. }
+            | ConstNull { dst, .. } | LoadLocal { dst, .. } | LoadGlobal { dst, .. } | IntChecked { dst, .. }
+            | IntBits { dst, .. } | IntAddWrap { dst, .. } | IntFloorDivConst { dst, .. } | IntModConst { dst, .. }
+            | FloatArith { dst, .. } | FloatNeg { dst, .. } | FloatAbs { dst, .. } | IntCompare { dst, .. }
+            | FloatCompare { dst, .. } | ListLen { dst, .. } | ListItems { dst, .. } | ListItem { dst, .. } | TupleItem { dst, .. }
+            | LoadItem { dst, .. } | ToItem { dst, .. } | FromItem { dst, .. } | FunctionAddress { dst, .. }
+            | BoolNot { dst, .. } | BoolToInt { dst, .. } | IntToFloat { dst, .. } | Call { dst, .. } => Some(dst),
+            CallRuntime { dst, .. } => dst.as_mut(),
+            StoreLocal { .. } | StoreGlobal { .. } | StoreItem { .. } | CheckRaised { .. } => None,
+        }
+    }
+
     /// Where control goes if there is an error.
     pub fn error_target(&self) -> Option<BlockId> {
         match self {
             Instruction::IntChecked { target, .. } | Instruction::ListItem { target, .. } => *target,
             Instruction::CheckRaised { target } => Some(*target),
+            _ => None,
+        }
+    }
+
+    pub fn error_target_mut(&mut self) -> Option<&mut BlockId> {
+        match self {
+            Instruction::IntChecked { target, .. } | Instruction::ListItem { target, .. } => target.as_mut(),
+            Instruction::CheckRaised { target } => Some(target),
             _ => None,
         }
     }
@@ -284,9 +325,14 @@ impl fmt::Display for Instruction {
             IntCompare { dst, op, lhs, rhs } => write!(f, "{dst} = INT_{op:?} {lhs}, {rhs}"),
             FloatCompare { dst, op, lhs, rhs } => write!(f, "{dst} = FLOAT_{op:?} {lhs}, {rhs}"),
             ListLen { dst, list } => write!(f, "{dst} = LIST_LEN {list}"),
-            ListItem { dst, list, index, write, line, .. } => {
+            ListItems { dst, list } => write!(f, "{dst} = LIST_ITEMS {list}"),
+            ListItem { dst, list, index, write, line, positive, parts, .. } => {
                 let access = if *write { "write" } else { "read" };
-                write!(f, "{dst} = LIST_ITEM {list}, {index}  ; {access}, line {line}")
+                write!(f, "{dst} = LIST_ITEM {list}, {index}")?;
+                if let Some((len, items)) = parts {
+                    write!(f, " of {len} at {items}")?;
+                }
+                write!(f, "  ; {access}, {}line {line}", if *positive { "not negative, " } else { "" })
             }
             TupleItem { dst, tuple, index } => write!(f, "{dst} = TUPLE_ITEM {tuple}, {index}"),
             LoadItem { dst, address, ty } => write!(f, "{dst} = LOAD_ITEM {address} as {ty:?}"),

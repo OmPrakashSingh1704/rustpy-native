@@ -1,0 +1,14 @@
+1
+one() takes 1 positional argument but 2 were given
+one() takes 1 positional argument but 3 were given
+one() got an unexpected keyword argument 'c'
+2
+3
+two() takes from 1 to 2 positional arguments but 3 were given
+5
+three() missing 2 required positional arguments: 'b' and 'd'
+three() missing 1 required positional argument: 'd'
+6
+three() got an unexpected keyword argument 'c'
+4
+B.__init__() takes 1 positional argument but 2 were given

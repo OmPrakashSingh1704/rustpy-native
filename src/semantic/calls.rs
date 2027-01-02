@@ -146,6 +146,8 @@ pub(super) fn known(condition: &Expr) -> Option<bool> {
         }
     };
     match &condition.kind {
+        // In a program, both branches of `if True` are checked.
+        ExprKind::Bool(result) if condition.pos.in_library() => Some(*result),
         ExprKind::Not(e) => known(e).map(|result| !result),
         ExprKind::And(a, b) => Some(known(a)? && known(b)?),
         ExprKind::Or(a, b) => Some(known(a)? || known(b)?),
@@ -372,6 +374,12 @@ impl<'a> Analyzer<'a> {
         let ty = self.variable(cx, var).ty;
         values.push(Expr { kind: ExprKind::Store { var, value: Box::new(value) }, ty: Type::None, pos });
         Ok(Unpacked { name, ty, pos })
+    }
+
+    /// Reads the whole list that is unpacked into the arguments of a call.
+    pub(super) fn unpacked_list(&mut self, cx: &Context, given: &Given) -> Result<Option<Expr>> {
+        let Some(from) = given.unpacked.clone() else { return Ok(None) };
+        self.load_hidden(cx, &from.name, from.pos).map(Some)
     }
 
     /// Reads a variable whose name is not in the source.

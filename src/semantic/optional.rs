@@ -23,8 +23,9 @@ pub fn operand_error(op: BinaryOp, update: bool, left: &str, right: &str) -> Str
         ("str" | "list" | "tuple", BinaryOp::Add) => {
             format!("TypeError: can only concatenate {left} (not \"{right}\") to {left}")
         }
-        ("str" | "list" | "tuple", BinaryOp::Mul) => format!("TypeError: can't multiply sequence by non-int of type '{right}'"),
-        (_, BinaryOp::Mul) if matches!(right, "str" | "list" | "tuple") => {
+        ("bytes", BinaryOp::Add) => format!("TypeError: can't concat {right} to bytes"),
+        ("str" | "bytes" | "list" | "tuple", BinaryOp::Mul) => format!("TypeError: can't multiply sequence by non-int of type '{right}'"),
+        (_, BinaryOp::Mul) if matches!(right, "str" | "bytes" | "list" | "tuple") => {
             format!("TypeError: can't multiply sequence by non-int of type '{left}'")
         }
         _ => format!("TypeError: unsupported operand type(s) for {symbol}: '{left}' and '{right}'"),

@@ -1,0 +1,27 @@
+15
+5 25
+error: price must be positive
+price _count
+named size in Item
+named weight in Item
+0 1
+4 1
+delete size
+0
+int
+computing
+12 12
+computing
+27
+5 12
+2 {'balance': 2}
+negative balance
+100.0
+32.0
+10.0
+9
+1 2 3
+Ann 30 {'name': 'Ann', 'age': 30} ['name', 'age']
+ok 5
+age must be int
+0

@@ -7,7 +7,7 @@
 use crate::ir::instruction::Ty::{self, *};
 use crate::semantic::typed::Type;
 
-pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("alloc.rs"), include_str!("hash.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("json.rs"), include_str!("copying.rs"), include_str!("hashes.rs"), include_str!("system.rs"));
+pub const SOURCE: &str = concat!(include_str!("rt.rs"), include_str!("alloc.rs"), include_str!("hash.rs"), include_str!("exceptions.rs"), include_str!("text.rs"), include_str!("unicode.rs"), include_str!("mixed.rs"), include_str!("codecs.rs"), include_str!("bytes.rs"), include_str!("bigint.rs"), include_str!("complex.rs"), include_str!("library.rs"), include_str!("regex.rs"), include_str!("patterns.rs"), include_str!("json.rs"), include_str!("copying.rs"), include_str!("hashes.rs"), include_str!("tools.rs"), include_str!("system.rs"), include_str!("builtins.rs"));
 
 /// The part that is only in modules for CPython.
 pub const PYTHON_SOURCE: &str = include_str!("python.rs");
@@ -254,6 +254,10 @@ runtime! {
     LIST_EXTREME = "py_list_extreme"(Ptr, Bool, I64) -> I64 or error;
     // The first argument is the kind of the value.
     HASH = "py_hash"(I64, I64) -> I64 or error;
+    ID = "py_id"(I64, I64) -> I64;
+    // The flag says whether the names of the functions around it belong to it.
+    GENERATOR_NAME = "py_generator_name"(Ptr, I64, I64) -> Ptr or error;
+    GENERATOR_STATE = "py_generator_state"(Ptr, I64) -> I64 or error;
     // Dict keys and values are passed like list items. Looking for a key that is
     // an object can call methods of the program, and fail, see
     // `Lowering::check_key`. The first argument
@@ -276,6 +280,8 @@ runtime! {
     DICT_SET_DEFAULT = "py_dict_set_default"(Ptr, I64, I64) -> I64;
     DICT_UPDATE = "py_dict_update"(Ptr, Ptr);
     DICT_CLEAR = "py_dict_clear"(Ptr);
+    DICT_LOCK = "py_dict_lock"(Ptr);
+    DICT_CHECK_LOCK = "py_dict_check_lock"(Ptr, I64) -> Bool or error;
     DICT_COPY = "py_dict_copy"(Ptr) -> Ptr;
     DICT_KEYS = "py_dict_keys"(Ptr) -> Ptr;
     DICT_VALUES = "py_dict_values"(Ptr) -> Ptr;
@@ -310,6 +316,7 @@ runtime! {
     TUPLE_INDEX = "py_tuple_index"(Ptr, I64, I64, I64) -> I64 or error;
     TUPLE_TO_LIST = "py_tuple_to_list"(Ptr, I64, I64) -> Ptr or error;
     TUPLE_FIND = "py_tuple_find"(Ptr, I64, I64) -> I64 or error;
+    LISTS_ROW = "py_lists_row"(Ptr, I64) -> Ptr;
     LIST_TO_TUPLE = "py_list_to_tuple"(Ptr) -> Ptr;
     LIST_SLICE_TO_TUPLE = "py_list_slice_to_tuple"(Ptr, I64, I64) -> Ptr;
     // The number is the kind that all items get.
@@ -342,6 +349,8 @@ runtime! {
     // Whether an attribute has been assigned. The object must not be null.
     OBJECT_HAS = "py_object_has"(Ptr, I64) -> Bool;
     OBJECT_MARK = "py_object_mark"(Ptr, I64);
+    OBJECT_ORDER = "py_object_order"(Ptr, I64, I64);
+    OBJECT_UNORDER = "py_object_unorder"(Ptr, I64, I64);
     OBJECT_UNMARK = "py_object_unmark"(Ptr, I64, Ptr, I64) or error;
     // The third argument is a `CompareOp`, as above.
     OBJECT_COMPARE = "py_object_compare"(Ptr, Ptr, I64, I64) -> Bool or error;
@@ -422,6 +431,12 @@ runtime! {
     CLASS_FILE = "py_class_file"(I64, I64);
     // The next line of a file object, or an empty string at the end.
     FILE_NEXT = "py_file_next"(Ptr, I64) -> Ptr or error;
+    // Files of the program: the number, the path, and a hash of the text.
+    TRACE_FILE = "py_trace_file"(I64, Ptr, I64);
+    // The first and last lines and the names of functions.
+    PLACES = "py_places"(Ptr);
+    // Where the pending exception comes from: the name of the function, and the line.
+    TRACE = "py_trace"(Ptr, I64);
     // The line of a call from the program to a library module.
     LIBRARY_CALL = "py_library_call"(I64);
     // These six always fail.
@@ -454,6 +469,8 @@ pub enum Kind {
     Values,
     /// A dict of any type.
     Entries,
+    /// An exception. The result can also be None.
+    Error,
 }
 
 impl Kind {
@@ -472,6 +489,7 @@ impl Kind {
             Kind::Json => Type::Json.or_none(),
             Kind::Values => Type::Unknown.list(),
             Kind::Entries => Type::dict(Type::Unknown, Type::Unknown),
+            Kind::Error => Type::Unknown,
         }
     }
 }
@@ -561,13 +579,17 @@ natives! {
     "math_ceil"(Float) -> Big;
     "math_trunc"(Float) -> Big;
     "math_isqrt"(Int) -> Int;
-    "random_seed"(Int) -> Nothing;
-    "random_entropy"() -> Nothing;
-    "random_random"() -> Float;
-    "random_seed_big"(Big) -> Nothing;
-    "random_bits"(Int) -> Big;
-    "random_below"(Int) -> Int;
-    "random_below_big"(Big) -> Big;
+    // Where numbers come from, see `Source`, is the first argument.
+    "random_new"() -> Data;
+    "random_state"(Data) -> Ints;
+    "random_set_state"(Data, Ints) -> Nothing;
+    "random_seed"(Data, Int) -> Nothing;
+    "random_entropy"(Data) -> Nothing;
+    "random_random"(Data) -> Float;
+    "random_seed_big"(Data, Big) -> Nothing;
+    "random_bits"(Data, Int) -> Big;
+    "random_below"(Data, Int) -> Int;
+    "random_below_big"(Data, Big) -> Big;
     "time_time"() -> Float;
     "time_time_ns"() -> Int;
     "time_counter"() -> Float;
@@ -598,6 +620,9 @@ natives! {
     "file_close"(Int) -> Nothing;
     "file_closed"(Int) -> Truth;
     "file_share"(Int) -> Int;
+    "file_memory"(Data, Int) -> Int;
+    "file_contents"(Int) -> Data;
+    "file_redirect"(Int, Int) -> Int;
     "file_leave"(Int) -> Nothing;
     "file_seek"(Int, Int, Int, Truth) -> Int;
     "file_truncate"(Int, Int, Truth, Truth) -> Int;
@@ -605,6 +630,7 @@ natives! {
     // Prints to the standard output. (text, whether to flush)
     "file_print"(Text, Truth) -> Nothing;
     // (path, which question)
+    "str_ascii"(Text) -> Text;
     "os_is"(Text, Int) -> Truth;
     "os_path"(Text) -> Text;
     "os_real"(Text) -> Text;
@@ -612,6 +638,63 @@ natives! {
     // (path, what to do)
     "os_change"(Text, Int) -> Nothing;
     "os_rename"(Text, Text, Truth) -> Nothing;
+    "error_current"() -> Error;
+    // (exception, whether those that led to it are shown, how many functions)
+    "error_lines"(Error, Truth, Int) -> Texts;
+    "error_text"(Error) -> Texts;
+    "error_trace"(Error) -> Data;
+    "error_set_trace"(Error, Data) -> Nothing;
+    "trace_parts"(Data) -> Texts;
+    "call_line"() -> Int;
+    "call_path"() -> Text;
+    "call_module"() -> Text;
+    "source_line"(Text, Int) -> Text;
+    "call_function"() -> Text;
+    // See `tools.rs` for these, down to the programs.
+    "os_stat"(Text, Truth) -> Ints;
+    "os_access"(Text, Int) -> Truth;
+    "os_mode"(Text, Int) -> Nothing;
+    "os_times"(Text, Int, Int) -> Nothing;
+    "os_link"(Text, Text, Int) -> Nothing;
+    "os_read_link"(Text) -> Text;
+    "os_process"() -> Int;
+    "os_processors"() -> Int;
+    "os_enter"(Text) -> Nothing;
+    "os_end"(Int) -> Nothing;
+    "os_executable"() -> Text;
+    "os_set_variable"(Text, Text) -> Nothing;
+    "os_remove_variable"(Text) -> Nothing;
+    "os_variables"() -> Texts;
+    "os_random"(Int) -> Data;
+    "os_is_terminal"(Int) -> Truth;
+    "os_terminal"() -> Int;
+    "os_error_text"(Int) -> Text;
+    "time_process"() -> Float;
+    "time_zone_name"(Truth) -> Text;
+    "time_is_summer"(Int) -> Truth;
+    // (data, place, size, whether it has a sign, whether the first byte counts most)
+    // The sum of two coefficients with their exponents, or the difference, or 0 if that is
+    // not simple: if one of them or the result is 0 or has more than 15 digits.
+    "decimal_sum"(Big, Int, Big, Int, Truth) -> Int;
+    // For struct. The number after the place is the letter, and the size times 256, and
+    // 65536 if the first byte is the highest, and 131072 for the formats of C.
+    "data_new"(Int) -> Data;
+    "data_put"(Data, Int, Data) -> Nothing;
+    "data_put_int"(Data, Int, Int, Big) -> Truth;
+    "data_put_float"(Data, Int, Int, Float) -> Nothing;
+    "data_get_int"(Data, Int, Int) -> Big;
+    "data_get_small"(Data, Int, Int) -> Int;
+    "data_get_float"(Data, Int, Int) -> Float;
+    // (arguments, command for the shell, folder, environment, whether there is one, input, output, errors)
+    "process_start"(Texts, Text, Text, Texts, Truth, Int, Int, Int) -> Int;
+    "process_number"(Int) -> Int;
+    "process_wait"(Int, Float) -> Int;
+    "process_signal"(Int, Int) -> Nothing;
+    // (program, input, whether there is one, seconds)
+    "process_talk"(Int, Data, Truth, Float) -> Truth;
+    "process_output"(Int, Int) -> Data;
+    "process_file"(Int, Int) -> Int;
+    "process_return"(Int, Int, Int) -> Nothing;
     "os_list"(Text) -> Texts;
     "os_folder"() -> Text;
     "os_has_variable"(Text) -> Truth;

@@ -25,7 +25,7 @@ impl Parser<'_> {
     pub(super) fn yield_expression(&mut self) -> Result<Expr> {
         let pos = self.pos();
         if !self.can_yield {
-            return err(pos, if self.in_function { "'yield' cannot be used in a lambda" } else { "'yield' outside a function" });
+            return err(pos, "'yield' outside a function");
         }
         self.advance();
         if self.eat(&TokenKind::From) {

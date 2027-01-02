@@ -199,7 +199,10 @@ impl<'a> Analyzer<'a> {
                 return err(pos, "an encoding only works with a string argument");
             }
             Type::Bytes => return Ok(value),
-            Type::Int | Type::Big | Type::Bool => return Ok(Self::method_call(Method::BytesZeros, value, Vec::new(), Type::Bytes)),
+            Type::Int | Type::Big | Type::Bool => {
+                self.fit(&mut value, Builtin::Narrow);
+                return Ok(Self::method_call(Method::BytesZeros, value, Vec::new(), Type::Bytes));
+            }
             Type::Unknown => return Ok(Expr { kind: ExprKind::None, ty: Type::Bytes, pos }),
             _ => {}
         }
@@ -235,7 +238,7 @@ impl<'a> Analyzer<'a> {
     /// `*`. `None` if it has none.
     pub(super) fn bytes_binary(&mut self, left: &Expr, op: BinaryOp, right: &Expr) -> Option<Type> {
         let whole = |ty| matches!(ty, Type::Int | Type::Bool);
-        match (left.ty, op, right.ty) {
+        match (left.ty.some(), op, right.ty.some()) {
             (Type::Bytes, BinaryOp::Add, Type::Bytes) => Some(Type::Bytes),
             (Type::Bytes, BinaryOp::Mul, other) | (other, BinaryOp::Mul, Type::Bytes) if whole(other) => Some(Type::Bytes),
             _ => None,

@@ -1,0 +1,12 @@
+### catch
+0
+2 one FutureWarning 4 True
+--- errors
+main.py:6: UserWarning: after
+  warnings.warn("after")
+main.py:11: UserWarning: barfoo
+  warnings.warn("foobar"); warnings.warn("barfoo")
+main.py:13: RuntimeWarning: r
+  warnings.warn("r", RuntimeWarning); warnings.resetwarnings(); warnings.warn("r", RuntimeWarning)
+main.py:14: DeprecationWarning: dd
+  warnings.warn("dd", DeprecationWarning)

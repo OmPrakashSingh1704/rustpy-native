@@ -54,6 +54,26 @@ const CLASSES: &[(&str, Option<&str>)] = &[
     ("UnicodeError", Some("ValueError")),
     ("UnicodeDecodeError", Some("UnicodeError")),
     ("UnicodeEncodeError", Some("UnicodeError")),
+    ("UnicodeTranslateError", Some("UnicodeError")),
+    ("BufferError", Some("Exception")),
+    ("ReferenceError", Some("Exception")),
+    ("StopAsyncIteration", Some("Exception")),
+    ("SyntaxError", Some("Exception")),
+    ("IndentationError", Some("SyntaxError")),
+    ("TabError", Some("IndentationError")),
+    ("SystemError", Some("Exception")),
+    ("Warning", Some("Exception")),
+    ("BytesWarning", Some("Warning")),
+    ("DeprecationWarning", Some("Warning")),
+    ("EncodingWarning", Some("Warning")),
+    ("FutureWarning", Some("Warning")),
+    ("ImportWarning", Some("Warning")),
+    ("PendingDeprecationWarning", Some("Warning")),
+    ("ResourceWarning", Some("Warning")),
+    ("RuntimeWarning", Some("Warning")),
+    ("SyntaxWarning", Some("Warning")),
+    ("UnicodeWarning", Some("Warning")),
+    ("UserWarning", Some("Warning")),
     // `return NotImplemented` raises this. No program can contain the name.
     ("@NotImplemented", Some("BaseException")),
 ];
@@ -65,13 +85,21 @@ const TYPE_CLASS: &str = "@type";
 /// the runtime expects.
 pub(super) fn hidden_fields(name: &str) -> &'static [(&'static str, Type)] {
     match name.trim_start_matches('@') {
-        // The arguments, the line where the exception was raised, or 0, and what
-        // `__cause__` and `__context__` give. The types of the last two are only
-        // set in programs that use them. The items of the first one have a type
-        // if the program reads them.
-        "BaseException" => {
-            &[("@args", Type::Row(&Type::Unknown)), ("@line", Type::Int), ("@cause", Type::Unknown), ("@context", Type::Unknown)]
-        }
+        // The arguments, the line where the exception was raised, or 0, what
+        // `__cause__` and `__context__` give, which are exceptions, where the exception
+        // came through, what `add_note` added, whether the context is hidden, and the
+        // exceptions in a group. The items of the first one have a type if the program
+        // reads them.
+        "BaseException" => &[
+            ("@args", Type::Row(&Type::Unknown)),
+            ("@line", Type::Int),
+            ("@cause", Type::Unknown),
+            ("@context", Type::Unknown),
+            ("@trace", Type::Optional(&Type::Bytes)),
+            ("@notes", Type::Optional(&Type::List(&Type::Str))),
+            ("@suppress", Type::Bool),
+            ("@group", Type::Unknown),
+        ],
         "OSError" => &[
             ("@errno", Type::Optional(&Type::Int)),
             ("@strerror", Type::Optional(&Type::Str)),
@@ -91,6 +119,10 @@ fn builtin_attribute(name: &str) -> Option<(&'static str, &'static str)> {
         "args" => ("BaseException", "@args"),
         "__cause__" => ("BaseException", "@cause"),
         "__context__" => ("BaseException", "@context"),
+        "__suppress_context__" => ("BaseException", "@suppress"),
+        // For the library.
+        "__note_list__" => ("BaseException", "@notes"),
+        "__group_list__" => ("BaseException", "@group"),
         "errno" => ("OSError", "@errno"),
         "strerror" => ("OSError", "@strerror"),
         "filename" => ("OSError", "@filename"),
@@ -111,8 +143,8 @@ pub(super) fn is_builtin_attribute(name: &str, is_a: impl Fn(&str) -> bool) -> b
 /// What the program is known to do with exceptions.
 #[derive(Default)]
 pub(super) struct Known {
-    /// Whether something must know which exceptions are being handled.
-    pub tracked: bool,
+    /// Whether it asks for the name of the function that calls the library.
+    pub wants_functions: bool,
     /// The classes of all exceptions that it creates, with their arguments.
     pub raised: Vec<(usize, Vec<Type>)>,
     /// If it reads arguments that the runtime makes, their types: keys that are
@@ -143,13 +175,15 @@ pub(super) fn any_statement(body: &[ast::Stmt], test: &impl Fn(&ast::Stmt) -> bo
 
 /// Whether errors can be caught anywhere in the program. If not, a runtime
 /// error can end it on the spot, and compiled code need not check for errors.
-pub(super) fn catches(module: &ast::Module) -> bool {
-    any_statement(&module.body, &|stmt| match &stmt.kind {
+/// Functions of the library only count if they are `used`.
+pub(super) fn catches(module: &ast::Module, used: &HashSet<&str>) -> bool {
+    let counts = |stmt: &&ast::Stmt| !stmt.pos.in_library() || !matches!(&stmt.kind, ast::StmtKind::FunctionDef(def) if def.decorators.is_empty() && !used.contains(&def.name[..]));
+    module.body.iter().filter(counts).any(|stmt| any_statement(std::slice::from_ref(stmt), &|stmt| match &stmt.kind {
         ast::StmtKind::Try { .. } | ast::StmtKind::With { .. } => true,
         ast::StmtKind::ClassDef(def) => is_iterated(def),
         ast::StmtKind::Return(Some(value)) => gives_not_implemented(value),
         _ => false,
-    })
+    })) || attributes::is_used(&module.body, &["getattr", "hasattr", "dict_get", "dict_has", "fill"])
 }
 
 /// Whether a returned expression can be `NotImplemented`.
@@ -225,6 +259,8 @@ pub(super) fn with_builtin_classes(module: &ast::Module) -> Option<ast::Module> 
             name: name(class),
             bases: base.iter().map(|base| (name(base), Pos::default())).collect(),
             made_base: None,
+            options: Vec::new(),
+            has_more: false,
             body: Vec::new(),
             decorators: Vec::new(),
         }),
@@ -233,6 +269,18 @@ pub(super) fn with_builtin_classes(module: &ast::Module) -> Option<ast::Module> 
     let mut body: Vec<_> = CLASSES.iter().chain([&(TYPE_CLASS, None)]).map(class).collect();
     body.extend(module.body.iter().cloned());
     Some(ast::Module { body })
+}
+
+/// Whether the statements use a variable.
+fn uses_name(body: &[ast::Stmt], name: &str) -> bool {
+    fn within(e: &ast::Expr, name: &str) -> bool {
+        matches!(&e.kind, ast::ExprKind::Name(known) | ast::ExprKind::Call { function: known, .. } if known == name)
+            || e.children().into_iter().any(|child| within(child, name))
+    }
+    any_statement(body, &|stmt| {
+        // A function in it can use the name too, and that is not looked at.
+        matches!(stmt.kind, ast::StmtKind::FunctionDef(_)) || stmt.parts().0.into_iter().any(|e| within(e, name))
+    })
 }
 
 /// Whether an `__exit__` method with this body never returns anything true.
@@ -401,6 +449,16 @@ impl Analyzer<'_> {
         name: &str,
         pos: Pos,
     ) -> Result<Option<Expr>> {
+        let made = match name {
+            "__traceback__" => "_traceback_of",
+            "__notes__" => "_notes_of",
+            _ => "",
+        };
+        if class.0.is_exception && !made.is_empty() && class.field(name).is_none() {
+            let object = object.take().expect("given");
+            let object = self.not_none(cx, object, name);
+            return self.call_directly(cx, &format!("{made}{MODULE_MARK}_builtins"), None, Some(Given::plain(vec![object])), pos).map(Some);
+        }
         let Some((owner, hidden)) = builtin_attribute(name).filter(|_| class.0.is_exception) else { return Ok(None) };
         let owner = self.builtin_class(owner);
         let own = |s: &Self, class: Class| {
@@ -420,11 +478,6 @@ impl Analyzer<'_> {
         let class = if class.is_a(owner) { class } else { owner };
         match hidden {
             "" | "@args" => self.read_arguments(class, pos)?,
-            "@cause" | "@context" => {
-                self.exceptions.tracked |= hidden == "@context";
-                let field = class.field(hidden).expect("all exceptions have it");
-                self.assign_field(field.id, name, Type::Class(self.builtin_class("BaseException")), pos)?;
-            }
             _ => {}
         }
         let field = class.field(if hidden.is_empty() { "@args" } else { hidden }).expect("the class has it");
@@ -432,6 +485,16 @@ impl Analyzer<'_> {
         let kind = ExprKind::Attribute { object: Box::new(object), name: name.to_string(), field: Some(field), defaults: Vec::new() };
         let value = Expr { kind, ty, pos };
         if hidden.is_empty() { self.first_argument(cx, value, class, pos).map(Some) } else { Ok(Some(value)) }
+    }
+
+    /// The library function for a method that all exceptions have.
+    pub(super) fn exception_method(&self, class: Class, name: &str) -> Option<String> {
+        let function = match name {
+            "add_note" => "_add_note",
+            "with_traceback" => "_with_traceback",
+            _ => return None,
+        };
+        (class.0.is_exception && !self.has_method(class, name)).then(|| format!("{function}{MODULE_MARK}_builtins"))
     }
 
     /// The first argument of an exception, or None if it has none.
@@ -502,7 +565,6 @@ impl Analyzer<'_> {
                 if !self.is_cause(ty) {
                     return err(pos, format!("the attribute '{name}' must be an exception or None, not {ty}"));
                 }
-                self.assign_field(field.id, name, Type::Class(self.builtin_class("BaseException")), pos)?;
             }
             _ => {
                 let known = self.fields[field.id].ty;
@@ -543,8 +605,6 @@ impl Analyzer<'_> {
             if cx.handlers == 0 && cx.instance == 0 {
                 return err(pos, "'raise' without an exception can only be used in an 'except' block");
             }
-            // The function can be called from such a block.
-            self.exceptions.tracked |= cx.handlers == 0;
             cx.flow = None;
             return Ok(Stmt::Raise { value: None, cause: None, pos });
         };
@@ -559,15 +619,8 @@ impl Analyzer<'_> {
             if !self.is_cause(cause.ty) {
                 return err(cause.pos, format!("only an exception or None can follow 'from', not {}", cause.ty));
             }
-            if let Type::Class(_) = cause.ty {
-                let base = self.builtin_class("BaseException");
-                let field = base.field("@cause").expect("all exceptions have it");
-                self.assign_field(field.id, "__cause__", Type::Class(base), cause.pos)?;
-            }
         }
         cx.flow = None;
-        // A cause that is always None changes nothing.
-        let cause = cause.filter(|cause| cause.ty != Type::None);
         Ok(Stmt::Raise { value: Some(value), cause, pos })
     }
 
@@ -840,7 +893,16 @@ impl Analyzer<'_> {
         let mut suppresses = false;
         if let Some(class) = class {
             let object = self.load(cx, &object, at)?;
-            let args = vec![self.load(cx, &kind, at)?, self.load(cx, &error, at)?, nothing(Type::None)];
+            let mut args = vec![self.load(cx, &kind, at)?, self.load(cx, &error, at)?];
+            // Making the traceback takes time, which most methods do not need.
+            let uses = |def: &ast::FunctionDef| def.params.last().is_some_and(|param| uses_name(&def.body, &param.name));
+            args.push(if self.methods_named(class, "__exit__").any(uses) {
+                let function = format!("_traceback_or_none{MODULE_MARK}_builtins");
+                let error = self.load(cx, &error, at)?;
+                self.call_directly(cx, &function, None, Some(Given::plain(vec![error])), at)?
+            } else {
+                nothing(Type::None)
+            });
             exit = self.invoke(cx, object, "__exit__", Given::plain(args), 0, at)?;
             suppresses = !self.methods_named(class, "__exit__").all(|def| never_suppresses(&def.body));
         }

@@ -33,7 +33,7 @@ pub(super) struct Callable {
     pub info: &'static FunctionInfo,
     ty: Type,
     /// For `object.method`, the type of the object.
-    object: Type,
+    pub object: Type,
 }
 
 /// How often specializations of one function are nested through the functions
@@ -41,10 +41,13 @@ pub(super) struct Callable {
 const MAX_NESTING: usize = 4;
 const MAX_INSTANCES: usize = 20_000;
 
-/// Builtins that only work when they are called by name.
-const NOT_VALUES: &[&str] = &["range", "super", "type", "issubclass"];
+/// What a call with names calls in a library class, if it has this, in place of `__call__`.
+const NAMED_CALL: &str = "_call_named";
 
-const BUILTIN_TYPES: &[&str] = &["str", "list", "dict", "set", "frozenset", "tuple", "int", "float", "bool", "bytes", "complex"];
+/// Builtins that only work when they are called by name.
+const NOT_VALUES: &[&str] = &["range", "super"];
+
+pub(super) const BUILTIN_TYPES: &[&str] = &["str", "list", "dict", "set", "frozenset", "tuple", "int", "float", "bool", "bytes", "complex"];
 
 /// Python prints these like types.
 const ITERATOR_TYPES: &[&str] = &["enumerate", "zip", "map", "filter", "reversed"];
@@ -74,6 +77,7 @@ enum Member<'m> {
     /// Reads an attribute of the function itself.
     Get(&'m str),
     Set(&'m str),
+    Del(&'m str),
 }
 
 /// The variable for an attribute of a function. `parent` is the function around
@@ -118,7 +122,9 @@ fn forwards_keywords(def: &ast::FunctionDef) -> bool {
         let own = match &e.kind {
             ast::ExprKind::Call { keywords, .. }
             | ast::ExprKind::MethodCall { keywords, .. }
-            | ast::ExprKind::CallValue { keywords, .. } => keywords.iter().any(|(name, _)| name == "**"),
+            | ast::ExprKind::CallValue { keywords, .. } if keywords.iter().any(|(name, _)| name == "**") => true,
+            // It can need the names.
+            ast::ExprKind::Call { function, .. } => function.starts_with(ATTRIBUTES),
             _ => false,
         };
         own || e.children().into_iter().any(expr)
@@ -147,6 +153,7 @@ fn only_reads_dict(body: &[ast::Stmt], name: &str) -> bool {
             Name(n) => return n != name,
             Index { base, .. } => is(base) as usize,
             Contains { container, .. } => is(container) as usize,
+            Unary { op: ast::UnaryOp::Not, operand } => is(operand) as usize,
             MethodCall { object, method, keywords, .. } => {
                 (is(object) && READING.contains(&method.as_str())) as usize + unpacked(keywords)
             }
@@ -276,7 +283,7 @@ impl<'a> Analyzer<'a> {
 
     // ---- Creating values ----
 
-    fn callable(&mut self, key: CallableKey, name: &str, description: String) -> usize {
+    pub(super) fn callable(&mut self, key: CallableKey, name: &str, description: String) -> usize {
         if let Some(id) = self.callables.iter().position(|c| c.key == key) {
             return id;
         }
@@ -287,7 +294,7 @@ impl<'a> Analyzer<'a> {
         id
     }
 
-    fn value(&self, function: usize, captures: Vec<Expr>, pos: Pos) -> Expr {
+    pub(super) fn value(&self, function: usize, captures: Vec<Expr>, pos: Pos) -> Expr {
         Expr { kind: ExprKind::Function { function, captures }, ty: self.callables[function].ty, pos }
     }
 
@@ -391,7 +398,7 @@ impl<'a> Analyzer<'a> {
             return self.function_value(cx, name, pos).map(Some);
         }
         if (BUILTINS.contains(&name.as_str()) || SEQUENCE_BUILTINS.contains(&name.as_str())) && !NOT_VALUES.contains(&name.as_str()) {
-            let kind = if BUILTIN_TYPES.contains(&name.as_str()) || ITERATOR_TYPES.contains(&name.as_str()) { format!("class '{name}'") } else { format!("built-in function {name}") };
+            let kind = if name == "type" || BUILTIN_TYPES.contains(&name.as_str()) || ITERATOR_TYPES.contains(&name.as_str()) { format!("class '{name}'") } else { format!("built-in function {name}") };
             let id = self.callable(CallableKey::Builtin(name.into()), name, kind);
             return Ok(Some(self.value(id, Vec::new(), pos)));
         }
@@ -407,6 +414,7 @@ impl<'a> Analyzer<'a> {
         let module = if data.pos.line == 0 || imported || [RANGE, SLICE, BYTEARRAY, MEMORYVIEW].contains(&&name[..]) { "" } else { "__main__." };
         let description = match self.is_enum(class) {
             true => format!("enum '{}'", classes::last_part(name)),
+            false if name == builtins::OBJECT => format!("class '{}'", label(name)),
             false => format!("class '{module}{}'", qualified(name)),
         };
         let id = self.callable(CallableKey::Class(lookup), classes::last_part(name), description);
@@ -439,6 +447,10 @@ impl<'a> Analyzer<'a> {
     /// Types a method of a builtin type, such as `str.upper`, as a value.
     pub(super) fn builtin_method(&mut self, cx: &Context, object: &ast::Expr, name: &str, pos: Pos) -> Option<Expr> {
         let class = self.builtin_type(cx, object)?.to_string();
+        if matches!(name, "__name__" | "__qualname__" | "__module__") {
+            let text = if name == "__module__" { "builtins".into() } else { class };
+            return Some(Expr { kind: ExprKind::Str(text), ty: Type::Str, pos });
+        }
         let description = format!("method '{name}' of '{class}' objects");
         let id = self.callable(CallableKey::Method { class, name: name.into() }, name, description);
         Some(self.value(id, Vec::new(), pos))
@@ -495,7 +507,8 @@ impl<'a> Analyzer<'a> {
             CallableKey::Bound { name, .. } => (name, "bound"),
         };
         let kind = if let CallableKey::Variable { class, .. } = key { format!("{kind} of {class}") } else { kind.into() };
-        let wrapper = format!("{name}@{kind}@{}:{}/{count}/{}", pos.line, pos.col, named.join(","));
+        let unpacks = given.unpacked.is_some();
+        let wrapper = format!("{name}@{kind}@{}:{}/{count}{}/{}", pos.line, pos.col, if unpacks { "*" } else { "" }, named.join(","));
         if self.functions.contains_key(&wrapper) {
             return wrapper;
         }
@@ -506,6 +519,10 @@ impl<'a> Analyzer<'a> {
         let mut args: Vec<ast::Expr> = params.iter().map(|name| variable(name)).collect();
         params.extend(named.iter().map(|name| format!("argument {name}")));
         let keywords = named.iter().map(|name| (name.to_string(), variable(&format!("argument {name}")))).collect();
+        if unpacks {
+            params.push("argument *".into());
+            args.push(new(ast::ExprKind::Starred(Box::new(variable("argument *")))));
+        }
         if let CallableKey::Class(name) = key {
             // The function value has what the class captures.
             params.extend(self.local_classes.get(name).into_iter().flat_map(|class| &class.captures).map(Capture::hidden));
@@ -566,8 +583,9 @@ impl<'a> Analyzer<'a> {
             ty => matches!(ty, Type::Function(_)),
         };
         self.only(&mut callee, can_call, "TypeError: '{}' object is not callable");
-        if let Type::Class(_) = callee.ty {
-            return self.invoke(cx, callee, "__call__", given, 0, pos);
+        if let Type::Class(class) = callee.ty {
+            let is_named = !given.named.is_empty() && self.has_method(class, NAMED_CALL);
+            return self.invoke(cx, callee, if is_named { NAMED_CALL } else { "__call__" }, given, 0, pos);
         }
         self.call_functions(cx, callee, None, given, pos)
     }
@@ -592,7 +610,7 @@ impl<'a> Analyzer<'a> {
 
     /// Types `function.name`, or an assignment of `value` to it.
     pub(super) fn function_attribute(&mut self, cx: &Context, function: Expr, name: &str, value: Option<Expr>, pos: Pos) -> Result<Expr> {
-        const KNOWN: &[&str] = &["__name__", "__qualname__", "__doc__", "__module__", "__defaults__", "__kwdefaults__"];
+        const KNOWN: &[&str] = &["__name__", "__qualname__", "__doc__", "__module__", "__defaults__", "__kwdefaults__", "__self__", "__func__"];
         let Type::Function(functions) = function.ty else { return Ok(unknown(pos)) };
         let is_known = KNOWN.contains(&name);
         if value.is_none() && !is_known && !self.has_own_attribute(function.ty, name) {
@@ -624,9 +642,44 @@ impl<'a> Analyzer<'a> {
             }
         }
         match value {
-            Some(value) => self.call_functions(cx, function, Some(Member::Set(name)), Given::plain(vec![value]), pos),
+            Some(value) => {
+                if let Type::Function(functions) = function.ty {
+                    for info in functions.0 {
+                        if let CallableKey::Source { key, .. } = &self.callables[info.id].key {
+                            self.function_stores.insert((key.clone(), name.to_string(), pos));
+                        }
+                    }
+                }
+                self.call_functions(cx, function, Some(Member::Set(name)), Given::plain(vec![value]), pos)
+            }
             None => self.call_functions(cx, function, Some(Member::Get(name)), Given::plain(Vec::new()), pos),
         }
+    }
+
+    /// Types `del function.name`.
+    pub(super) fn delete_attribute(&mut self, cx: &Context, function: Expr, name: &str, pos: Pos) -> Result<Expr> {
+        if !self.has_own_attribute(function.ty, name) || name.starts_with("__") {
+            if !self.strict {
+                return Ok(unknown(pos));
+            }
+            return err(pos, format!("cannot delete the attribute '{name}' of a function"));
+        }
+        self.call_functions(cx, function, Some(Member::Del(name)), Given::plain(Vec::new()), pos)
+    }
+
+    /// The attributes that the program assigns to functions of a type.
+    pub(super) fn function_names(&self, ty: Type) -> Vec<String> {
+        let Type::Function(functions) = ty else { return Vec::new() };
+        let mut names: Vec<String> = Vec::new();
+        for info in functions.0 {
+            let CallableKey::Source { key, .. } = &self.callables[info.id].key else { continue };
+            for (_, name) in self.extra.iter().filter(|(function, name)| function == key && !name.starts_with("__")) {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
+        names
     }
 
     /// Notes that an attribute gets a value of a type that is not fully known.
@@ -723,9 +776,13 @@ impl<'a> Analyzer<'a> {
 
     /// The function that reads or assigns an attribute of a function, with the
     /// function around it and the types of what the value carries along.
-    fn attribute_function(&mut self, id: usize, name: &str, set: bool, pos: Pos) -> Result<(String, Option<usize>, Vec<Type>)> {
+    fn attribute_function(&mut self, id: usize, name: &str, change: Member, pos: Pos) -> Result<(String, Option<usize>, Vec<Type>)> {
         let new = |kind| ast::Expr { kind, pos };
-        let what = if set { "set" } else { "get" };
+        let (what, set) = match change {
+            Member::Set(_) => ("set", true),
+            Member::Del(_) => ("del", false),
+            _ => ("get", false),
+        };
         let callable = self.callables[id].key.clone();
         let (mut key, mut parent, mut params, mut types) = (None, None, Vec::new(), Vec::new());
         match &callable {
@@ -759,7 +816,9 @@ impl<'a> Analyzer<'a> {
             match own {
                 Some(key) => {
                     let variable = attribute_variable(key, name, &around);
-                    if set {
+                    if let Member::Del(_) = change {
+                        ast::StmtKind::Delete(vec![new(ast::ExprKind::Name(variable))])
+                    } else if set {
                         params.push("value".into());
                         ast::StmtKind::Assign { name: variable, annotation: None, value: new(ast::ExprKind::Name("value".into())) }
                     } else {
@@ -770,6 +829,12 @@ impl<'a> Analyzer<'a> {
             }
         } else {
             let value = match (&key, &callable, name) {
+                (_, CallableKey::Bound { .. }, "__self__") => Some(new(ast::ExprKind::Name(params[0].clone()))),
+                (Some(_), CallableKey::Bound { .. }, "__func__") => {
+                    let Type::Class(class) = self.callables[id].object else { return err(pos, "only methods of objects have '__func__'") };
+                    let lookup = self.classes[class.0.id].lookup.clone();
+                    Some(new(ast::ExprKind::Attribute { object: Box::new(new(ast::ExprKind::Name(lookup))), name: self.callables[id].info.name.clone() }))
+                }
                 (Some(key), ..) => self.constant_attribute(key, name, pos)?,
                 (None, CallableKey::Class(class), _) => {
                     Some(new(ast::ExprKind::Attribute { object: Box::new(new(ast::ExprKind::Name(class.clone()))), name: name.into() }))
@@ -827,13 +892,31 @@ impl<'a> Analyzer<'a> {
             ty => return err(pos, format!("this is {ty}, which cannot be called")),
         };
         let (mut ty, mut targets, mut returns) = (Type::Unknown, Vec::new(), false);
+        // The list that is unpacked, for functions that get it as a whole.
+        let mut whole = None;
+        // Calling one of several functions with the wrong arguments is an error when it
+        // happens. If none of them fits, the program is rejected.
+        let mut wrong: Vec<Option<String>> = Vec::new();
+        if member.is_none() && functions.len() > 1 {
+            wrong = functions.iter().map(|info| self.misfit(info.id, &given)).collect();
+            if wrong.iter().all(Option::is_some) {
+                wrong.clear();
+            }
+        }
+        let wrong: HashMap<usize, String> = functions.iter().zip(wrong).filter_map(|(info, text)| Some((info.id, text?))).collect();
         for info in functions {
             if self.strict && !self.is_live(info.id) {
                 continue;
             }
-            if let Some(Member::Get(name) | Member::Set(name)) = member {
-                let set = matches!(member, Some(Member::Set(_)));
-                let (wrapper, parent, carried) = self.attribute_function(info.id, name, set, pos)?;
+            if let Some(text) = wrong.get(&info.id) {
+                let text = Expr { kind: ExprKind::Str(text.clone()), ty: Type::Str, pos };
+                let Some(function) = self.specialize(&format!("_misfit{MODULE_MARK}_builtins"), vec![Type::Str], pos)? else { continue };
+                given.values.push(text);
+                targets.push((vec![info.id], Target { function, passed: vec![Passed::Arg(given.values.len() - 1)] }));
+                continue;
+            }
+            if let Some(change @ (Member::Get(name) | Member::Set(name) | Member::Del(name))) = member {
+                let (wrapper, parent, carried) = self.attribute_function(info.id, name, change, pos)?;
                 let mut types: Vec<Type> = given.values.iter().map(|value| value.ty).collect();
                 if let Some(ty) = types.first_mut().filter(|ty| ty.has_unknown()) {
                     // Uses of the attribute show what is in an empty list.
@@ -878,15 +961,19 @@ impl<'a> Analyzer<'a> {
                     Target { function, passed }
                 }
                 key => {
-                    if given.unpacked.is_some() || given.options.is_some() {
-                        return err(pos, format!("cannot unpack a list or dict into '{}' when it is used as a value", info.name));
+                    if given.options.is_some() {
+                        return err(pos, format!("cannot unpack a dict into '{}' when it is used as a value", info.name));
                     }
                     if let CallableKey::Bound { name, .. } = &key {
                         self.learn_items(info.id, name, &given);
                     }
                     let wrapper = self.wrapper(&key, &given, pos);
+                    if let (None, Some(list)) = (whole, self.unpacked_list(cx, &given)?) {
+                        whole = Some(given.values.len());
+                        given.values.push(list);
+                    }
                     let order: Vec<usize> =
-                        given.positional.iter().copied().chain(given.named.iter().map(|(_, i)| *i)).collect();
+                        given.positional.iter().copied().chain(given.named.iter().map(|(_, i)| *i)).chain(whole).collect();
                     let mut types: Vec<Type> = order.iter().map(|i| given.values[*i].ty).collect();
                     if let CallableKey::Bound { .. } = key {
                         types.push(self.callables[info.id].object);
@@ -944,6 +1031,60 @@ impl<'a> Analyzer<'a> {
             }
         }
         Ok(Expr { kind: ExprKind::CallValue { callee: Box::new(callee), targets, args: given.values }, ty, pos })
+    }
+
+    /// The error that Python raises if a function does not accept the arguments of a call,
+    /// as far as that only depends on how many there are and on their names.
+    fn misfit(&self, id: usize, given: &Given) -> Option<String> {
+        if given.unpacked.is_some() || given.options.is_some() {
+            return None;
+        }
+        let member = |class: Class, name: &str| self.find_member(class, name).map(|(_, member)| member.key);
+        let (key, skipped) = match &self.callables[id].key {
+            CallableKey::Source { key, .. } => (key.clone(), 0),
+            CallableKey::Class(class) => {
+                let class = self.classes.iter().find(|data| data.lookup == *class)?.info;
+                if self.is_enum(class) || class.0.is_named_tuple || self.find_member(class, super::special::MAKE).is_some() {
+                    return None;
+                }
+                (member(class, "__init__")?, 1)
+            }
+            CallableKey::Bound { name, .. } => {
+                let Type::Class(class) = self.callables[id].object else { return None };
+                let found = self.find_member(class, name)?.1;
+                (found.key, (found.kind != classes::Kind::Static) as usize)
+            }
+            _ => return None,
+        };
+        let source = self.functions.get(&key)?;
+        let params = &source.def.params;
+        let plain_params: Vec<&ast::Param> = params.iter().filter(|param| matches!(param.kind, ParamKind::Plain | ParamKind::PositionalOnly)).collect();
+        let has = |kind: ParamKind| params.iter().any(|param| param.kind == kind);
+        let title = format!("{}()", plain(&self.qualified(&key)));
+        let s = |count: usize| if count == 1 { "" } else { "s" };
+        for (name, _) in &given.named {
+            let known = params.iter().any(|param| param.name == *name && matches!(param.kind, ParamKind::Plain | ParamKind::KeywordOnly));
+            if !known && !has(ParamKind::KeywordRest) {
+                return Some(format!("{title} got an unexpected keyword argument '{name}'"));
+            }
+        }
+        let count = given.positional.len() + skipped;
+        if count > plain_params.len() && !has(ParamKind::Rest) {
+            let least = plain_params.iter().filter(|param| param.default.is_none()).count();
+            let most = plain_params.len();
+            let accepted = if least < most { format!("from {least} to {most} positional arguments") } else { format!("{most} positional argument{}", s(most)) };
+            return Some(format!("{title} takes {accepted} but {count} {} given", if count == 1 { "was" } else { "were" }));
+        }
+        let missing: Vec<String> = plain_params.iter().skip(count)
+            .filter(|param| param.default.is_none() && !given.named.iter().any(|(name, _)| *name == param.name))
+            .map(|param| format!("'{}'", param.name)).collect();
+        let list = match &missing[..] {
+            [] => return None,
+            [one] => one.clone(),
+            [a, b] => format!("{a} and {b}"),
+            [first @ .., last] => format!("{}, and {last}", first.join(", ")),
+        };
+        Some(format!("{title} missing {} required positional argument{}: {list}", missing.len(), s(missing.len())))
     }
 
     /// Learns what is in a list from what a call of its method adds.

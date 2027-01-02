@@ -1,0 +1,60 @@
+3.35 -1.15 2.4750 0.4888888888888888888888888889 2 0.05 -1.10 1.10 1.2100
+Decimal('2.10') -0.10 2.20 0.3333333333333333333333333333 0.1000000000000000055511151231257827021181583404541015625 7 -1.23
+True True True True [Decimal('1.10'), Decimal('2.25')] 2.25 3.35 True
+2.2 2.3 3 2.2 2 2 2.25
+1.414213562373095048801688724 2.718281828459045235360287471 2.302585092994045684017991455 0.3010299956639811952137388947 1.414213562373095048801688724
+2.2      2.250 1,234,567.89 2.25e+0 225% 1E+5 1E+2
+0.142857 Context(prec=6, rounding=ROUND_HALF_EVEN, Emin=-999999, Emax=999999, capitals=1, clamp=0, flags=[Inexact, FloatOperation, Rounded], traps=[InvalidOperation, DivisionByZero, Overflow])
+0.142857142857142857142857142857142857142857
+0.142857
+0.143
+zero [<class 'decimal.DivisionByZero'>]
+zero [<class 'decimal.DivisionByZero'>]
+invalid [<class 'decimal.ConversionSyntax'>]
+True True
+Infinity -Infinity NaN False
+DecimalTuple(sign=0, digits=(1, 1, 0), exponent=-2) (11, 10) 0 True
+x x True
+0E-10 0.000001 1E-7 1.2E+4 False
+Context(prec=5, rounding=ROUND_DOWN, Emin=-999999, Emax=999999, capitals=1, clamp=0, flags=[], traps=[Inexact]) 0.25 3
+inexact [<class 'decimal.Inexact'>]
+Infinity NaN 9
+Context(prec=9, rounding=ROUND_HALF_UP, Emin=-999999, Emax=999999, capitals=1, clamp=0, flags=[], traps=[Clamped, InvalidOperation, DivisionByZero, Overflow, Underflow])
+28 True -999999999999999999 999999999999999999 True
+Decimal('1.5') 1.5 False False False False True False True 10 True DecimalTuple(sign=0, digits=(1, 5), exponent=-1)
+Decimal('-0') -0 False False False False False False True 10 False DecimalTuple(sign=1, digits=(0,), exponent=0)
+Decimal('1E+3') 1E+3 False False False False True False True 10 True DecimalTuple(sign=0, digits=(1,), exponent=3)
+Decimal('NaN') NaN True True False False False False True 10 True DecimalTuple(sign=0, digits=(), exponent='n')
+Decimal('sNaN12') sNaN12 True False True False False False True 10 True DecimalTuple(sign=0, digits=(1, 2), exponent='N')
+Decimal('-Infinity') -Infinity False False False True False False True 10 True DecimalTuple(sign=1, digits=(0,), exponent='F')
+1000 1011 1 1111111111111111111111111010 1234500 4500000000000000000000000123
+0.01 8 (Decimal('3'), Decimal('1')) 3 1 -1 1.20 2 3
+0.1000000000000000055511151231257827021181583404541015625 (157, 50) 1 [Decimal('1')] 2.68 4 1E+400
+ [-1234.5678] [0.00012]
+f [-1234.5678] [0.00012]
+.0f [-1235] [0]
+08.2f [-1234.57] [00000.00]
++ [-1234.5678] [+0.00012]
+  [-1234.5678] [ 0.00012]
+<10 [-1234.5678] [0.00012   ]
+^10.1f [ -1234.6  ] [   0.0    ]
+>+10,.3f [-1,234.568] [    +0.000]
+g [-1234.5678] [0.00012]
+G [-1234.5678] [0.00012]
+E [-1.2345678E+3] [1.2E-4]
+% [-123456.78%] [0.012%]
+.1% [-123456.8%] [0.0%]
+n [-1234.5678] [0.00012]
+_<8 [-1234.5678] [0.00012_]
+=+8 [-1234.5678] [+0.00012]
+, [-1,234.5678] [0.00012]
+.3 [-1.23E+3] [0.00012]
+invalid format string
+2 3 -2 2.0 0.3 0.3 0 0.5 1 [Decimal('1'), Decimal('3')] 2
+True True False -1 1.23 1.5 100000000000000000000 2.7183
+InvalidOperation([<class 'decimal.ConversionSyntax'>])
+type
+-0 -0.00 7.50 0.5 5 -0.5
+123456789012345 1234567890123456789.5 1E+3 1 2
+999999999999999.0000000000000 0.00 -0
+1.2345 1.23 1.36 11.0

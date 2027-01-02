@@ -1,0 +1,41 @@
+0 0 p
+x 0
+y 0
+label p
+5 new
+5
+True 5 5
+error 'P' object has no attribute 'nope'
+False None default
+12
+1 2
+6
+no visitor for Neg
+3
+2
+12
+at 12
+reset
+at 0
+unknown fly
+at=4, double=8
+Point(x=1, y=2) Point(x=1, y=3) False True
+cm
+['x', 'y']
+3
+Point(x=10, y=20)
+x False
+y True
+unit True
+zzz False
+'Point' object has no attribute 'y'
+[Point(x=1, y=2), Point(x=3, y=1)] [Point(x=3, y=1), Point(x=1, y=2)]
+unknown option size
+7 False 3
+[1, 'a'] False
+[1, 'a'] True
+lazy a
+lazy b
+42
+1 a None
+3 -5 no zip

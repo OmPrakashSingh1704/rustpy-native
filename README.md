@@ -95,10 +95,15 @@ that brings its own linker: `rustup default stable-x86_64-pc-windows-gnu`.
 natrix build FILE.py [-o OUTPUT]         compile to an executable
 natrix build --module FILE.py            compile to a module that CPython can import
 natrix run FILE.py [ARGUMENT...]         compile and run
+natrix build|run --traceback ...         show the calls that led to an error, see below
 natrix emit tokens|ast|ir|clif|asm FILE.py   print a stage of the compiler
 ```
 
 The first build takes a few seconds longer, because it compiles the runtime library.
+
+An error that nothing catches ends the program with a traceback, like in Python. Programs without
+any `try`, `with` or generator show only the line of the error, as they contain no checks for errors
+at all. The option `--traceback` adds these checks.
 
 Integers have no limit, as in Python. Small ones are kept in a machine word, and a
 number that needs more than 63 bits switches to a larger form by itself.
@@ -159,11 +164,12 @@ with FastAPI.
 - tuples: indexing, slices, `+`, `*`, `count`, `index`, comparing, unpacking (`a, b = b, a`,
   also nested and in loops), as dict keys, and of any length: `tuple(some_list)`
 - `x = y = 5`, `first, *rest = x`, `del x`, `del obj.x`, `x[a:b] = y`, `:=`
-- `*` and `**` in calls, lists, dicts, sets and tuples: `f(0, *xs, **d)`, `[*a, *b]`, `{**d, "x": 1}`
-- f-strings with formats (`f"{x:>8.2f}"`), `!r`, `!s` and `=`; `format`, `repr`
+- `*` and `**` in calls, lists, dicts, sets and tuples: `f(0, *xs, **d)`, `zip(*rows)`, `[*a, *b]`, `{**d, "x": 1}`
+- f-strings with formats (`f"{x:>8.2f}"`), `!r`, `!s`, `!a` and `=`; `format`, `repr`, `ascii`;
+  formats that are only known when the program runs, also with attributes, items and `__format__`
 - list, dict and set comprehensions
 - generators: `yield`, `yield from`, `send`, `throw`, `close`, generator expressions, `iter`
-  and `next`; `enumerate`, `zip`, `map`, `filter`, `reversed` and the views of a dict also
+  and `next`, also `iter(function, value)`; attributes of generators such as `gi_running`, but not `gi_code`; `enumerate`, `zip`, `map`, `filter`, `reversed` and the views of a dict also
   as values
 - `async def`, `await`, and `asyncio` with `run`, `create_task`, `gather` and `sleep`
 - `if`/`elif`/`else`, `while`, `for` over ranges, lists, tuples, strings, dicts,
@@ -173,29 +179,40 @@ with FastAPI.
   decorators of functions, with and without arguments
 - functions, methods, classes and builtins as values: `f = obj.method`,
   `table = {"+": add}`, `sort(key=len)`, `max(d, key=d.get)`, `map`, `filter`;
-  attributes of functions, such as `f.__doc__` and `f.calls = 0`
+  `type` and `issubclass` as values; attributes of functions, such as `f.__doc__`, `f.calls = 0`,
+  `del f.calls` and `f.__dict__`
 - default values, keyword arguments, `*args`, `**kwargs`, `f(*items)`, `f(**options)`
 - classes: attributes, methods, class variables, inheritance also from several classes,
   overriding, `super()`, `isinstance`, `issubclass`, `type(x)`, `is`;
   `@property` with setter and deleter, `@staticmethod`, `@classmethod` and other
   decorators of methods and classes; classes in
   classes and functions; new attributes from outside, as in `obj.x = 1`;
-  `setattr(obj, "x", 1)` as a statement and `getattr(obj, "x")`, with the name written out;
-  other code in a class body
+  other code in a class body; options of a class, as in `class A(B, kind=1)`
+- `getattr(obj, "x")`, `getattr(obj, "x", 0)` and `hasattr(obj, "x")`, also with a computed
+  name, and `setattr` and `delattr` as statements.
+  The compiler works out which names are possible; for a new attribute with a name that it
+  cannot foresee, such as one from `input()`, the program raises a `TypeError`
+- `obj.__dict__`: reading, `obj.__dict__[name] = value`, `del`, `in`, `get` and `update`.
+  Anywhere else it is a copy, with the attributes in the order in which the object got them;
+  changing the copy raises a `TypeError`, but `dict(obj.__dict__)` can be changed
+- descriptors as class variables, with `__get__`, `__set__`, `__delete__` and `__set_name__`
+- `dir(obj)`; `vars(obj)` where it is used at once, as in `vars(obj).items()`, or in `dict(vars(obj))`
 - exceptions: `try` with `except`, `else` and `finally`, `raise`, `raise ... from`,
   `assert`, `with`, the builtin exception classes and subclasses of them, tuples of
   classes in variables; `args`, `__cause__`, `__context__`, `errno`, `strerror` and
   `filename` of an `OSError`, `value` of `StopIteration`, `code` of `SystemExit`; every
-  runtime error except running out of memory can be caught
-- special methods: `__init__`, `__str__`, `__repr__`, `__eq__`, `__lt__` and the
+  runtime error except running out of memory can be caught; `add_note`, `__traceback__`,
+  `with_traceback`, `sys.exc_info()`; `ExceptionGroup` and `except*`
+- special methods: `__new__`, `__init__`, `__init_subclass__`, `__setattr__`, `__delattr__`, `__str__`, `__repr__`, `__eq__`, `__lt__` and the
   other comparisons, `__hash__`, `__len__`, `__bool__`, `__contains__`,
   `__getitem__`, `__setitem__`, `__delitem__` (also with slices), `__getattr__`, `__iter__`, `__next__`,
   `__reversed__`, `__call__`, `__enter__`, `__exit__`, `__format__`, `__int__`,
   `__float__`, `__index__`, `__bytes__`, `__abs__`, `__round__`, `__divmod__`, `__neg__`, `__pos__`,
   `__invert__`, and `+ - * / // % ** @ & | ^ << >>` with their reflected and
   in-place forms; they can return `NotImplemented`
-- modules: `import` of your own files and packages; `math` and `cmath`; parts of `random`,
-  `sys`, `time`, `os` and `os.path`; `deque`, `Counter`, `defaultdict` and `OrderedDict` from
+- modules: `import` of your own files and packages, also in functions and blocks; `except ImportError`
+  for modules and names that do not exist; `math` and `cmath`; most of `random`, `time`, `os` and
+  `os.path`; parts of `sys`; `deque`, `Counter`, `defaultdict` and `OrderedDict` from
   `collections`; most of `itertools`; `datetime` with fixed time zones
 - annotations, which only help to type empty containers; type parameters, as in `def first[T](...)`,
   `class Box[T]:` and `Box[int](1)`; `type Pair = ...` and other names for types, in annotations and
@@ -204,21 +221,31 @@ with FastAPI.
   runs, so `print(Pair)` does not work
 - `namedtuple` and `typing.NamedTuple` at the top level of a file, with the names of the fields written out
 - `dataclasses`: `@dataclass` with its options except `weakref_slot`, `field`, `asdict`, `astuple`, `replace`, `fields`,
-  `is_dataclass`, `InitVar` and `KW_ONLY`. Defaults cannot be read from the class, as in `Point.x`,
-  or use other fields, and `asdict` does not work for classes that contain themselves
-- `enum`: `Enum`, `IntEnum`, `StrEnum`, `Flag`, `auto` and `unique`, also with `str` or `int` as a base
-  class; not `Enum("Color", "RED GREEN")` or `__new__`
-- `functools`: `reduce`, `partial` and `wraps` of your own functions, `cache`, `lru_cache` and `cached_property`,
-  `cmp_to_key` and `total_ordering`. Functions with a cache only take positional arguments
+  `is_dataclass`, `InitVar` and `KW_ONLY`. Only constant defaults can be read from the class, as in `Point.x`.
+  Defaults cannot use other fields, and `asdict` does not work for classes that contain themselves
+- `enum`: `Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `auto` and `unique`, also with `str` or `int` as a base
+  class; `Enum("Color", "RED GREEN")` at the top level of a file; not `__new__`
+- `functools`: `reduce`, `partial`, `wraps`, `cache`, `lru_cache` and `cached_property`, `cmp_to_key` and
+  `total_ordering`. Calls with named arguments only work for caches without a size. `singledispatch` at the
+  top level of a file and `singledispatchmethod` in classes there, without `dispatch` and `registry`
 - `abc`: `ABC`, `ABCMeta` and `abstractmethod`
 - `copy`, also of objects that refer to themselves, but without `__copy__` and `__deepcopy__`; `pathlib`, where
   `PurePath` is the same as `Path`; `glob`, `fnmatch`, and parts of `shutil` and `tempfile`
-- `csv` with the three dialects that Python has; `base64` without Ascii85 and Base85; `binascii`;
-  `hashlib` with MD5, SHA-1, SHA-2 and SHA-3
+- `csv` with the three dialects that Python has; `base64`; `binascii`;
+  `hashlib` with MD5, SHA-1, SHA-2 and SHA-3; `struct`, `uuid`, `secrets`
 - `fractions`; `statistics` of integers and floats, without `NormalDist`, `kde` and `median_grouped`;
-  `contextmanager`, `suppress`, `closing` and `nullcontext` from `contextlib`
-- `bisect`, `heapq` and `textwrap`; `string` without `Formatter`; `operator` without `attrgetter`, `methodcaller`,
-  `abs`, `index`, `matmul` and `length_hint`
+  `contextmanager`, `suppress`, `closing`, `nullcontext`, `redirect_stdout`, `redirect_stderr`, `chdir` and
+  `ExitStack` from `contextlib`
+- `decimal` with contexts, rounding and signals. A `Decimal` or `Fraction` and an equal integer cannot be
+  keys of one dict or set; the program stops with an error then
+- `argparse` with groups, subcommands and the messages of Python; `logging` with handlers, formatters,
+  filters and `basicConfig`; `warnings`; `traceback`; `pprint`; `difflib`; `unittest` with its command line
+- `subprocess`: `run`, `Popen`, `call`, `check_output` and others, with UTF-8 for text; `queue`, where waiting
+  for something that cannot come is an error, as there is only one thread
+- not `threading`, `multiprocessing` and `concurrent.futures`: two threads cannot use the objects of a compiled
+  program at the same time. `asyncio` works
+- `bisect`, `heapq` and `textwrap`; `string` without `Formatter`; `operator` without `length_hint`, and
+  with `attrgetter` and `methodcaller` of names that are written out
 - regular expressions: most of `re`, except for patterns of bytes, `\N{...}`
   and `Match.regs`. If a pattern has several groups, `findall` needs one that is a constant.
   Patterns that keep CPython busy for years end soon
@@ -226,11 +253,11 @@ with FastAPI.
   and the other hooks of `loads`. Loaded data can be changed, but only hold what JSON can have:
   no tuples, sets or objects, and only strings as keys
 - text and binary files: `open`, `with`, `for line in f`, `next(f)`, `read`, `readline`, `write`, `seek`,
-  `truncate`, `buffer`, `detach` and others; `io.UnsupportedOperation`; the encodings UTF-8, UTF-16, UTF-32,
+  `truncate`, `buffer`, `detach` and others; `io.StringIO`, `io.BytesIO` and `io.UnsupportedOperation`; the encodings UTF-8, UTF-16, UTF-32,
   ASCII, and those with one byte for a character such as `latin-1` and `cp1252`
 - `print` (with `sep`, `end`, `file`, `flush`), `int`, `float`, `str`, `bool`, `abs`, `len`, `list`,
   `sorted`, `sum`, `min`, `max`, `any`, `all`, `round`, `divmod`, `pow`, `ord`, `chr`,
-  `tuple`, `input`, `bytes`, `complex`, `hex`, `oct`, `bin`
+  `tuple`, `input`, `bytes`, `complex`, `hex`, `oct`, `bin`, `callable`, `id`, `object()`, `dict(a=1)`; `__file__`
 
 ## Documentation
 

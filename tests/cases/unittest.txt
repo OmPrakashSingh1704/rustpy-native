@@ -1,0 +1,189 @@
+### one
+import unittest
+class T(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): print("class up")
+    @classmethod
+    def tearDownClass(cls): print("class down")
+    def setUp(self): self.x = 1
+    def tearDown(self): print("down", self.x)
+    def test_ok(self): self.assertEqual(self.x, 1); self.assertTrue(True); self.assertIn(1, [1])
+    def test_fail(self):
+        """Doc line
+
+        more"""
+        self.assertEqual(self.x, 2)
+    def test_msg(self): self.assertEqual(1, 2, "my message")
+    def test_error(self): raise KeyError("k")
+    @unittest.skip("later")
+    def test_skip(self): pass
+    @unittest.expectedFailure
+    def test_xfail(self): self.assertEqual(1, 2)
+    @unittest.expectedFailure
+    def test_unexpected(self): pass
+    def test_sub(self):
+        for i in range(3):
+            with self.subTest(i=i, name="n"):
+                self.assertNotEqual(i, 1)
+    def test_skipping(self): self.skipTest("because")
+    def test_cleanup(self): self.addCleanup(print, "cleaned"); self.addCleanup(lambda: print("second"))
+@unittest.skipIf(True, "whole")
+class S(unittest.TestCase):
+    def test_a(self): pass
+class U(T):
+    def test_ok(self): pass
+if __name__ == "__main__":
+    unittest.main()
+### two
+import unittest
+class M(unittest.TestCase):
+    def runTest(self): pass
+m = M()
+def t(f):
+    try: f(); print("ok")
+    except AssertionError as e: print(str(e)); print("--")
+    except Exception as e: print(type(e).__name__, e)
+t(lambda: m.assertEqual(1, 2)); t(lambda: m.assertEqual("a", "b")); t(lambda: m.assertEqual("a\nb\nc\n", "a\nx\nc\n")); t(lambda: m.assertEqual("hello world", "hallo world"))
+t(lambda: m.assertEqual([1, 2, 3], [1, 5, 3])); t(lambda: m.assertEqual([1, 2], [1, 2, 3])); t(lambda: m.assertEqual([1, 2, 3], [1])); t(lambda: m.assertEqual((1, 2), (1, 3)))
+t(lambda: m.assertEqual({"a": 1, "b": 2}, {"a": 1, "b": 3})); t(lambda: m.assertEqual({1, 2}, {2, 3})); t(lambda: m.assertEqual(frozenset([1]), frozenset([2])))
+t(lambda: m.assertEqual([1], (1,))); t(lambda: m.assertEqual(1.5, 2)); t(lambda: m.assertEqual(None, 1)); t(lambda: m.assertEqual([], [1]))
+t(lambda: m.assertNotEqual(1, 1)); t(lambda: m.assertTrue(0)); t(lambda: m.assertFalse("x")); t(lambda: m.assertTrue([], "why"))
+t(lambda: m.assertIs(True, False)); t(lambda: m.assertIs(1 == 1, True)); t(lambda: m.assertIs([], [1])); t(lambda: m.assertIsNot(None, None)); t(lambda: m.assertIsNone(1)); t(lambda: m.assertIsNotNone(None))
+t(lambda: m.assertIn(1, [2])); t(lambda: m.assertNotIn(1, [1])); t(lambda: m.assertIsInstance(1, str)); t(lambda: m.assertNotIsInstance(1, int)); t(lambda: m.assertIsInstance(1, (str, float)))
+t(lambda: m.assertAlmostEqual(1.0, 1.1)); t(lambda: m.assertAlmostEqual(1.0, 1.00000001)); t(lambda: m.assertAlmostEqual(1.0, 1.5, places=1)); t(lambda: m.assertAlmostEqual(1, 2, delta=0.5)); t(lambda: m.assertNotAlmostEqual(1.0, 1.0)); t(lambda: m.assertNotAlmostEqual(1, 1.2, delta=0.5))
+t(lambda: m.assertGreater(1, 2)); t(lambda: m.assertGreaterEqual(1, 2)); t(lambda: m.assertLess(2, 1)); t(lambda: m.assertLessEqual(2, 1))
+t(lambda: m.assertRegex("abc", "x+")); t(lambda: m.assertNotRegex("abc", "b")); t(lambda: m.assertCountEqual([1, 2, 2], [2, 1, 1])); t(lambda: m.assertCountEqual([1, 2], [2, 1]))
+t(lambda: m.assertListEqual([1], [2])); t(lambda: m.assertDictEqual({}, {1: 2})); t(lambda: m.assertSequenceEqual([1], (2,))); t(lambda: m.assertMultiLineEqual("a", "b")); t(lambda: m.assertTupleEqual((1,), (2,))); t(lambda: m.assertSetEqual({1}, {2}))
+t(lambda: m.fail("x")); t(lambda: m.fail())
+def raises():
+    with m.assertRaises(ValueError): pass
+t(raises)
+def raises2():
+    with m.assertRaises(ValueError) as c: raise ValueError("v")
+    print(c.exception, type(c.exception).__name__)
+t(raises2)
+def raises3():
+    with m.assertRaises(ValueError): raise KeyError("other")
+t(raises3)
+def raises4():
+    with m.assertRaisesRegex(ValueError, "a+b"): raise ValueError("xyz")
+t(raises4)
+def raises5():
+    with m.assertRaises((ValueError, KeyError)): pass
+t(raises5)
+t(lambda: m.assertRaises(ValueError, int, "x")); t(lambda: m.assertRaises(ValueError, int, "1"))
+def raises6():
+    with m.assertRaises(ValueError, msg="mm"): pass
+t(raises6)
+t(lambda: m.assertEqual(list(range(60)), list(range(61)))); t(lambda: m.assertEqual(["a" * 50, "b"], ["a" * 50, "c"])); t(lambda: m.assertEqual("x" * 200, "x" * 199 + "y"))
+### verbose
+# args: -v
+import unittest
+class T(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): print("class up")
+    @classmethod
+    def tearDownClass(cls): print("class down")
+    def setUp(self): self.x = 1
+    def tearDown(self): print("down", self.x)
+    def test_ok(self): self.assertEqual(self.x, 1); self.assertTrue(True); self.assertIn(1, [1])
+    def test_fail(self):
+        """Doc line
+
+        more"""
+        self.assertEqual(self.x, 2)
+    def test_msg(self): self.assertEqual(1, 2, "my message")
+    def test_error(self): raise KeyError("k")
+    @unittest.skip("later")
+    def test_skip(self): pass
+    @unittest.expectedFailure
+    def test_xfail(self): self.assertEqual(1, 2)
+    @unittest.expectedFailure
+    def test_unexpected(self): pass
+    def test_sub(self):
+        for i in range(3):
+            with self.subTest(i=i, name="n"):
+                self.assertNotEqual(i, 1)
+    def test_skipping(self): self.skipTest("because")
+    def test_cleanup(self): self.addCleanup(print, "cleaned"); self.addCleanup(lambda: print("second"))
+@unittest.skipIf(True, "whole")
+class S(unittest.TestCase):
+    def test_a(self): pass
+class U(T):
+    def test_ok(self): pass
+if __name__ == "__main__":
+    unittest.main()
+### names
+# args: T.test_ok S -v
+import unittest
+class T(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): print("class up")
+    @classmethod
+    def tearDownClass(cls): print("class down")
+    def setUp(self): self.x = 1
+    def tearDown(self): print("down", self.x)
+    def test_ok(self): self.assertEqual(self.x, 1); self.assertTrue(True); self.assertIn(1, [1])
+    def test_fail(self):
+        """Doc line
+
+        more"""
+        self.assertEqual(self.x, 2)
+    def test_msg(self): self.assertEqual(1, 2, "my message")
+    def test_error(self): raise KeyError("k")
+    @unittest.skip("later")
+    def test_skip(self): pass
+    @unittest.expectedFailure
+    def test_xfail(self): self.assertEqual(1, 2)
+    @unittest.expectedFailure
+    def test_unexpected(self): pass
+    def test_sub(self):
+        for i in range(3):
+            with self.subTest(i=i, name="n"):
+                self.assertNotEqual(i, 1)
+    def test_skipping(self): self.skipTest("because")
+    def test_cleanup(self): self.addCleanup(print, "cleaned"); self.addCleanup(lambda: print("second"))
+@unittest.skipIf(True, "whole")
+class S(unittest.TestCase):
+    def test_a(self): pass
+class U(T):
+    def test_ok(self): pass
+if __name__ == "__main__":
+    unittest.main()
+### failfast
+# args: -f
+import unittest
+class T(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): print("class up")
+    @classmethod
+    def tearDownClass(cls): print("class down")
+    def setUp(self): self.x = 1
+    def tearDown(self): print("down", self.x)
+    def test_ok(self): self.assertEqual(self.x, 1); self.assertTrue(True); self.assertIn(1, [1])
+    def test_fail(self):
+        """Doc line
+
+        more"""
+        self.assertEqual(self.x, 2)
+    def test_msg(self): self.assertEqual(1, 2, "my message")
+    def test_error(self): raise KeyError("k")
+    @unittest.skip("later")
+    def test_skip(self): pass
+    @unittest.expectedFailure
+    def test_xfail(self): self.assertEqual(1, 2)
+    @unittest.expectedFailure
+    def test_unexpected(self): pass
+    def test_sub(self):
+        for i in range(3):
+            with self.subTest(i=i, name="n"):
+                self.assertNotEqual(i, 1)
+    def test_skipping(self): self.skipTest("because")
+    def test_cleanup(self): self.addCleanup(print, "cleaned"); self.addCleanup(lambda: print("second"))
+@unittest.skipIf(True, "whole")
+class S(unittest.TestCase):
+    def test_a(self): pass
+class U(T):
+    def test_ok(self): pass
+if __name__ == "__main__":
+    unittest.main()

@@ -589,10 +589,64 @@ struct Twister {
     state: [u32; 624],
     /// The next number to use; 624 if new ones are needed. 625 before the first
     /// seed.
-    next: usize,
+    next: u32,
 }
 
 static TWISTER: Single<Twister> = Single(std::cell::UnsafeCell::new(Twister { state: [0; 624], next: 625 }));
+
+/// Where random numbers come from. Empty data stands for the generator of the module,
+/// one byte for the system, and other data is a generator of its own, which an object
+/// of the class `Random` keeps.
+enum Source {
+    Twister(&'static mut Twister),
+    System,
+}
+
+fn source(data: *const PyStr) -> Source {
+    unsafe {
+        match (*data).len {
+            0 => Source::Twister(&mut *TWISTER.0.get()),
+            1 => Source::System,
+            _ => Source::Twister(twister(data)),
+        }
+    }
+}
+
+unsafe fn twister(data: *const PyStr) -> &'static mut Twister {
+    if (*data).len == 0 {
+        return &mut *TWISTER.0.get();
+    }
+    // There is some more data than needed, for an address that fits.
+    let start = bytes(data) as *mut u8;
+    &mut *(start.add(start.align_offset(align_of::<Twister>())) as *mut Twister)
+}
+
+impl Source {
+    fn number(&mut self) -> u32 {
+        match self {
+            Source::Twister(twister) => twister.number(),
+            Source::System => {
+                let mut data = [0; 4];
+                if !system::random(&mut data) && unsafe { py_raised.is_null() } {
+                    raise(0, "NotImplementedError: the system has no source of random numbers")
+                }
+                u32::from_ne_bytes(data)
+            }
+        }
+    }
+
+    /// Up to 64 random bits.
+    fn bits(&mut self, mut count: u32) -> u64 {
+        let (mut result, mut place) = (0, 0);
+        while count > 0 {
+            let used = count.min(32);
+            result |= (self.number() as u64 >> (32 - used)) << place;
+            place += 32;
+            count -= used;
+        }
+        result
+    }
+}
 
 impl Twister {
     fn start(&mut self, seed: u32) {
@@ -652,77 +706,89 @@ impl Twister {
             }
             self.next = 0;
         }
-        let mut y = self.state[self.next];
+        let mut y = self.state[self.next as usize];
         self.next += 1;
         y ^= y >> 11;
         y ^= y << 7 & 0x9d2c5680;
         y ^= y << 15 & 0xefc60000;
         y ^ y >> 18
     }
-
-    /// Up to 64 random bits.
-    fn bits(&mut self, mut count: u32) -> u64 {
-        let (mut result, mut place) = (0, 0);
-        while count > 0 {
-            let used = count.min(32);
-            result |= (self.number() as u64 >> (32 - used)) << place;
-            place += 32;
-            count -= used;
-        }
-        result
-    }
 }
 
-fn twister() -> &'static mut Twister {
-    unsafe { &mut *TWISTER.0.get() }
+/// A new generator as data. It gets a seed before it is used.
+#[no_mangle]
+pub extern "C" fn py_random_new(_line: i64) -> *const PyStr {
+    new_bytes(&vec![0; size_of::<Twister>() + align_of::<Twister>()])
+}
+
+/// The state of a generator: 624 numbers, and the place of the next one.
+#[no_mangle]
+pub unsafe extern "C" fn py_random_state(source: *const PyStr, _line: i64) -> *mut PyList {
+    let twister = twister(source);
+    if twister.next > 624 {
+        twister.entropy();
+    }
+    int_list(twister.state.iter().chain([&twister.next]).map(|number| *number as i64).collect())
 }
 
 #[no_mangle]
-pub extern "C" fn py_random_seed(seed: i64, _line: i64) {
+pub unsafe extern "C" fn py_random_set_state(source: *const PyStr, state: *const PyList, _line: i64) {
+    let twister = twister(source);
+    for (place, number) in twister.state.iter_mut().zip(items(state)) {
+        *place = *number as u32;
+    }
+    twister.next = items(state)[624] as u32;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn py_random_seed(source: *const PyStr, seed: i64, _line: i64) {
     let seed = seed.unsigned_abs();
     let key = [seed as u32, (seed >> 32) as u32];
-    twister().seed(if key[1] == 0 { &key[..1] } else { &key });
+    twister(source).seed(if key[1] == 0 { &key[..1] } else { &key });
 }
 
 #[no_mangle]
-pub extern "C" fn py_random_entropy(_line: i64) {
-    twister().entropy();
+pub unsafe extern "C" fn py_random_entropy(source: *const PyStr, _line: i64) {
+    twister(source).entropy();
 }
 
 #[no_mangle]
-pub extern "C" fn py_random_random(_line: i64) -> f64 {
-    let (a, b) = (twister().number() >> 5, twister().number() >> 6);
+pub extern "C" fn py_random_random(from: *const PyStr, _line: i64) -> f64 {
+    let mut source = source(from);
+    let (a, b) = (source.number() >> 5, source.number() >> 6);
     (a as f64 * 67108864.0 + b as f64) * (1.0 / 9007199254740992.0)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn py_random_seed_big(seed: u64, _line: i64) {
+pub unsafe extern "C" fn py_random_seed_big(source: *const PyStr, seed: u64, _line: i64) {
     let mut key: Vec<u32> = big(seed).digits.iter().flat_map(|digit| [*digit as u32, (digit >> 32) as u32]).collect();
     while key.len() > 1 && key.last() == Some(&0) {
         key.pop();
     }
-    twister().seed(if key.is_empty() { &[0] } else { &key });
+    twister(source).seed(if key.is_empty() { &[0] } else { &key });
 }
 
 #[no_mangle]
-pub extern "C" fn py_random_bits(count: i64, line: i64) -> u64 {
+pub extern "C" fn py_random_bits(from: *const PyStr, count: i64, line: i64) -> u64 {
     if count < 0 {
         return raise(line, "ValueError: number of bits must be non-negative");
     }
-    random_digits(count as usize)
+    random_digits(from, count as usize)
 }
 
-fn random_digits(count: usize) -> u64 {
-    let parts = (0..count.div_ceil(64)).map(|i| twister().bits((count - i * 64).min(64) as u32));
+fn random_digits(from: *const PyStr, count: usize) -> u64 {
+    let mut source = source(from);
+    let parts = (0..count.div_ceil(64)).map(|i| source.bits((count - i * 64).min(64) as u32));
     new_big(false, parts.collect())
 }
 
 /// A number from 0 up to but not including `limit`, which must be positive.
 #[no_mangle]
-pub extern "C" fn py_random_below(limit: i64, _line: i64) -> i64 {
+pub extern "C" fn py_random_below(from: *const PyStr, limit: i64, _line: i64) -> i64 {
+    let mut source = source(from);
     let count = 64 - limit.leading_zeros();
     loop {
-        let number = twister().bits(count) as i64;
+        let number = source.bits(count) as i64;
         if number < limit {
             return number;
         }
@@ -730,13 +796,13 @@ pub extern "C" fn py_random_below(limit: i64, _line: i64) -> i64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn py_random_below_big(limit: u64, line: i64) -> u64 {
+pub unsafe extern "C" fn py_random_below_big(from: *const PyStr, limit: u64, line: i64) -> u64 {
     if let Some(limit) = big_as_int(limit) {
-        return py_big_from_int(py_random_below(limit, line));
+        return py_big_from_int(py_random_below(from, limit, line));
     }
     let count = bit_length(&big(limit).digits);
     loop {
-        let number = random_digits(count);
+        let number = random_digits(from, count);
         if order_bigs(number, limit) == Ordering::Less {
             return number;
         }
@@ -811,10 +877,41 @@ pub extern "C" fn py_sys_platform(_line: i64) -> *const PyStr {
 
 enum Raw {
     File(std::fs::File),
+    /// The data of an `io.StringIO` or `io.BytesIO`.
+    Memory(std::io::Cursor<Vec<u8>>),
     Input,
     Output,
     Errors,
     Closed,
+}
+
+/// What has a position, and can be read and written.
+trait Stream: std::io::Read + std::io::Write + std::io::Seek {
+    fn set_size(&mut self, size: u64) -> std::io::Result<()>;
+}
+
+impl Stream for std::fs::File {
+    fn set_size(&mut self, size: u64) -> std::io::Result<()> {
+        self.set_len(size)
+    }
+}
+
+impl Stream for std::io::Cursor<Vec<u8>> {
+    /// As in Python, this never adds anything.
+    fn set_size(&mut self, size: u64) -> std::io::Result<()> {
+        self.get_mut().truncate(size as usize);
+        Ok(())
+    }
+}
+
+impl Raw {
+    fn stream(&mut self) -> Option<&mut dyn Stream> {
+        match self {
+            Raw::File(file) => Some(file),
+            Raw::Memory(data) => Some(data),
+            _ => None,
+        }
+    }
 }
 
 /// What ends a line.
@@ -894,6 +991,10 @@ fn open_files() -> &'static mut Vec<Option<OpenFile>> {
 
 /// The file with a number, which can be closed.
 fn known_file(number: i64, line: i64) -> &'static mut OpenFile {
+    if redirected(1) == Some(number) {
+        // What was printed comes first.
+        flush();
+    }
     match open_files().get_mut(number as usize) {
         Some(Some(file)) => file,
         _ => fail(line, "ValueError: underlying buffer has been detached"),
@@ -979,12 +1080,12 @@ impl OpenFile {
 
     /// Reads more into the buffer. For a terminal, this is at most a line.
     fn fill(&mut self) -> std::io::Result<()> {
-        use std::io::Read;
         self.buffer.drain(..self.used);
         self.used = 0;
         let before = self.buffer.len();
         match &mut self.raw {
-            Raw::File(file) => {
+            Raw::File(_) | Raw::Memory(_) => {
+                let file = self.raw.stream().expect("just checked");
                 let size = 1 << 16;
                 self.buffer.resize(before + size, 0);
                 let count = loop {
@@ -1006,13 +1107,12 @@ impl OpenFile {
     }
 
     fn write_waiting(&mut self) -> std::io::Result<()> {
-        use std::io::Seek;
         if self.waiting.is_empty() {
             return Ok(());
         }
         let waiting = std::mem::take(&mut self.waiting);
-        match &mut self.raw {
-            Raw::File(file) => {
+        match self.raw.stream() {
+            Some(file) => {
                 if self.append {
                     file.seek(std::io::SeekFrom::End(0))?;
                 }
@@ -1202,30 +1302,39 @@ impl OpenFile {
         }
     }
 
+    fn write_text(&mut self, new: &str, line: i64) {
+        let new = if self.line_end == "\n" { new.into() } else { std::borrow::Cow::Owned(new.replace('\n', self.line_end)) };
+        if self.codec == Codec::Utf8 {
+            self.write_data(new.as_bytes(), line);
+        } else {
+            let data = encode(self.codec, &new, &self.errors, self.unmarked, line);
+            self.unmarked = false;
+            self.write_data(&data, line);
+        }
+    }
+
     /// Where the next read or write happens, in bytes.
     fn position(&mut self, line: i64) -> u64 {
-        use std::io::Seek;
         self.check(line, |file| file.write_waiting());
-        if !matches!(self.raw, Raw::File(_)) {
+        if self.raw.stream().is_none() {
             unsupported("underlying stream is not seekable", line);
         }
         let unused = (self.buffer.len() - self.used) as u64;
-        self.check(line, |file| match &mut file.raw {
-            Raw::File(file) => Ok(file.stream_position()?.saturating_sub(unused)),
+        self.check(line, |file| match file.raw.stream() {
+            Some(file) => Ok(file.stream_position()?.saturating_sub(unused)),
             _ => unreachable!("just checked"),
         })
     }
 
     fn move_to(&mut self, place: std::io::SeekFrom, line: i64) -> u64 {
-        use std::io::Seek;
         self.check(line, |file| file.write_waiting());
         self.buffer.clear();
         (self.used, self.at_end) = (0, false);
-        if !matches!(self.raw, Raw::File(_)) {
+        if self.raw.stream().is_none() {
             unsupported("underlying stream is not seekable", line);
         }
-        self.check(line, |file| match &mut file.raw {
-            Raw::File(file) => file.seek(place),
+        self.check(line, |file| match file.raw.stream() {
+            Some(file) => file.seek(place),
             _ => unreachable!("just checked"),
         })
     }
@@ -1269,8 +1378,9 @@ pub unsafe extern "C" fn py_file_open(
         options.append(mode.contains('a') && !cfg!(windows)).truncate(mode.contains('w'));
         options.create(mode.contains(['w', 'a'])).create_new(mode.contains('x'));
         let raw = options.open(path).and_then(|file| {
-            // Some systems only complain about a directory later.
-            if file.metadata()?.is_dir() { Err(std::io::ErrorKind::IsADirectory.into()) } else { Ok(file) }
+            // Some systems only complain about a directory later. Windows knows nothing
+            // about `nul`.
+            if file.metadata().is_ok_and(|found| found.is_dir()) { Err(std::io::ErrorKind::IsADirectory.into()) } else { Ok(file) }
         });
         let raw = raw.unwrap_or_else(|error| {
             let (class, code, reason) = error_class(&error);
@@ -1309,13 +1419,106 @@ pub unsafe extern "C" fn py_file_open(
             // Reading cannot start at a mark there.
             file.found = if file.fresh { codec } else { codec.start(&[]).1 };
         }
-        let files = open_files();
-        let place = files.iter().skip(3).position(|file| file.is_none()).map_or(files.len(), |place| place + 3);
-        if place == files.len() {
-            files.push(None);
+        add_file(file)
+    })
+}
+
+/// Gives a file a number.
+fn add_file(file: OpenFile) -> i64 {
+    let files = open_files();
+    let place = files.iter().skip(3).position(|file| file.is_none()).map_or(files.len(), |place| place + 3);
+    if place == files.len() {
+        files.push(None);
+    }
+    files[place] = Some(file);
+    place as i64
+}
+
+/// Opens an `io.StringIO`, or with `ends < 0` an `io.BytesIO`.
+#[no_mangle]
+pub unsafe extern "C" fn py_file_memory(data: *const PyStr, ends: i64, _line: i64) -> i64 {
+    add_file(OpenFile {
+        raw: Raw::Memory(std::io::Cursor::new(raw(data).to_vec())),
+        readable: true,
+        writable: true,
+        buffer: Vec::new(),
+        used: 0,
+        at_end: false,
+        waiting: Vec::new(),
+        translate: ends == 0,
+        ends: match ends {
+            2 => Ends::Newline,
+            3 => Ends::Both,
+            _ => Ends::Any,
+        },
+        line_end: if ends == 3 { "\r\n" } else { "\n" },
+        codec: Codec::Utf8,
+        errors: "strict".into(),
+        fresh: false,
+        unmarked: false,
+        found: Codec::Utf8,
+        skipped: 0,
+        append: false,
+        owners: 1,
+    })
+}
+
+/// All that an `io.BytesIO` or `io.StringIO` has.
+#[no_mangle]
+pub extern "C" fn py_file_contents(number: i64, line: i64) -> *const PyStr {
+    guard(|| {
+        let file = open_data(number, "I/O operation on", line);
+        file.check(line, |file| file.write_waiting());
+        match &file.raw {
+            Raw::Memory(data) => new_bytes(data.get_ref()),
+            _ => unreachable!("the library only asks for these"),
         }
-        files[place] = Some(file);
-        place as i64
+    })
+}
+
+/// Where the standard output and the errors go, if not where they belong.
+static REDIRECTED: [std::sync::atomic::AtomicI64; 2] = [std::sync::atomic::AtomicI64::new(-1), std::sync::atomic::AtomicI64::new(-1)];
+
+/// The number of the file that output 1 or 2 goes to instead.
+fn redirected(output: usize) -> Option<i64> {
+    let target = REDIRECTED[output - 1].load(std::sync::atomic::Ordering::Relaxed);
+    (target >= 0).then_some(target)
+}
+
+fn write_redirected(target: i64, data: &[u8]) {
+    let Some(Some(file)) = open_files().get_mut(target as usize) else { return };
+    if data.is_empty() || file.is_closed() {
+        return;
+    }
+    match (&file.raw, std::str::from_utf8(data)) {
+        (Raw::Errors, _) => system::print_error(data),
+        (Raw::Output, _) => {
+            let _ = system::print(data);
+        }
+        (_, Ok(new)) => file.write_text(new, 0),
+        _ => file.write_data(data, 0),
+    }
+}
+
+/// Writes to the standard error output.
+fn print_error(data: &[u8]) {
+    match redirected(2) {
+        Some(1) => write_bytes(data),
+        Some(target) => write_redirected(target, data),
+        None => system::print_error(data),
+    }
+}
+
+/// Sends output 1 or 2 to a file, or with -1 where it belongs. Returns where it went.
+#[no_mangle]
+pub extern "C" fn py_file_redirect(output: i64, target: i64, line: i64) -> i64 {
+    guard(|| {
+        flush();
+        if target >= 0 {
+            open_file(target, line);
+        }
+        let target = if target == output { -1 } else { target };
+        REDIRECTED[output as usize - 1].swap(target, std::sync::atomic::Ordering::Relaxed)
     })
 }
 
@@ -1397,7 +1600,7 @@ pub unsafe extern "C" fn py_file_write_data(number: i64, new: *const PyStr, line
         match file.raw {
             Raw::Errors => {
                 flush();
-                system::print_error(raw(new));
+                print_error(raw(new));
             }
             Raw::Output => write_bytes(raw(new)),
             _ => file.write_data(raw(new), line),
@@ -1432,19 +1635,10 @@ pub unsafe extern "C" fn py_file_write(number: i64, new: *const PyStr, line: i64
         match file.raw {
             Raw::Errors => {
                 flush();
-                system::print_error(new.as_bytes());
+                print_error(new.as_bytes());
             }
             Raw::Output => write(new),
-            _ => {
-                let new = if file.line_end == "\n" { new.into() } else { std::borrow::Cow::Owned(new.replace('\n', file.line_end)) };
-                if file.codec == Codec::Utf8 {
-                    file.write_data(new.as_bytes(), line);
-                } else {
-                    let data = encode(file.codec, &new, &file.errors, file.unmarked, line);
-                    file.unmarked = false;
-                    file.write_data(&data, line);
-                }
-            }
+            _ => file.write_text(new, line),
         }
         count
     })
@@ -1554,8 +1748,8 @@ pub extern "C" fn py_file_truncate(number: i64, size: i64, here: u8, binary: u8,
         }
         // What was read ahead can be gone.
         file.move_to(std::io::SeekFrom::Start(position), line);
-        file.check(line, |file| match &mut file.raw {
-            Raw::File(file) => file.set_len(size),
+        file.check(line, |file| match file.raw.stream() {
+            Some(file) => file.set_size(size),
             _ => unreachable!("only files have a position"),
         });
         size as i64

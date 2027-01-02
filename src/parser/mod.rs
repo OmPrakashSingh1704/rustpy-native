@@ -6,6 +6,7 @@
 pub mod ast;
 pub mod generators;
 pub mod matching;
+mod star;
 
 use crate::error::{err, Pos, Result, LIBRARY_FILES, SLICE};
 use crate::lexer::token::{Token, TokenKind};
@@ -528,7 +529,9 @@ impl Parser<'_> {
     }
 
     fn try_statement(&mut self) -> Result<StmtKind> {
+        let start = self.pos();
         self.advance();
+        let mut starred = None;
         let body = self.block()?;
         let mut handlers: Vec<Handler> = Vec::new();
         while self.at(&TokenKind::Except) {
@@ -537,8 +540,13 @@ impl Parser<'_> {
                 return err(pos, "an 'except' without a class must be the last one");
             }
             self.advance();
-            if self.at(&TokenKind::Star) {
-                return err(self.pos(), "'except*' is not supported");
+            let star = self.eat(&TokenKind::Star);
+            if starred.is_some_and(|starred| starred != star) {
+                return err(pos, "cannot have both 'except' and 'except*' on the same 'try'");
+            }
+            starred = Some(star);
+            if star && self.at(&TokenKind::Colon) {
+                return err(self.pos(), "expected one or more exception types");
             }
             let (mut classes, mut name) = (None, None);
             if !self.at(&TokenKind::Colon) {
@@ -556,6 +564,9 @@ impl Parser<'_> {
             return err(self.pos(), format!("expected 'except' or 'finally', found {}", self.kind().describe()));
         }
         let finally_body = if has_finally { self.block()? } else { Vec::new() };
+        if starred == Some(true) {
+            return star::expand(body, handlers, else_body, finally_body, start);
+        }
         Ok(StmtKind::Try { body, handlers, else_body, finally_body })
     }
 
@@ -618,6 +629,7 @@ impl Parser<'_> {
         self.type_params.extend(params);
         let mut bases: Vec<(String, Pos)> = Vec::new();
         let mut made_base = None;
+        let mut options = Vec::new();
         if self.eat(&TokenKind::LeftParen) {
             while !self.at(&TokenKind::RightParen) {
                 let mut base = self.expression()?;
@@ -638,10 +650,10 @@ impl Parser<'_> {
                     continue;
                 }
                 if self.at(&TokenKind::Equal) {
-                    // Only for a `TypedDict`, see `typing`.
                     self.advance();
-                    self.expression()?;
-                    bases.push((format!("{OPTION}{}", base.dotted().unwrap_or_default()), base.pos));
+                    let name = base.dotted().unwrap_or_default();
+                    bases.push((format!("{OPTION}{name}"), base.pos));
+                    options.push((name, self.expression()?));
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
@@ -681,7 +693,7 @@ impl Parser<'_> {
         self.classes.pop();
         self.type_params.truncate(outer_params);
         (self.in_function, self.blocks, self.loops, self.can_yield, self.in_async) = outer;
-        Ok(StmtKind::ClassDef(ClassDef { name, bases, made_base, body: body?, decorators }))
+        Ok(StmtKind::ClassDef(ClassDef { name, bases, made_base, options, has_more: false, body: body?, decorators }))
     }
 
     /// Parses decorators and the function or class after them.
@@ -778,7 +790,7 @@ impl Parser<'_> {
         let params = self.parameters(&TokenKind::Colon)?;
         self.expect(&TokenKind::Colon)?;
         let outer = (self.can_yield, self.in_async);
-        (self.can_yield, self.in_async) = (false, false);
+        (self.can_yield, self.in_async) = (true, false);
         let value = self.expression();
         (self.can_yield, self.in_async) = outer;
         let value = value?;

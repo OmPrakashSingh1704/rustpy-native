@@ -46,6 +46,7 @@ impl<'a> Analyzer<'a> {
                 return self.invoke(cx, args.remove(0), &method, Given::plain(Vec::new()), 0, pos);
             }
         }
+        self.exceptions.wants_functions |= name == "call_function";
         let big = args.iter().any(|arg| arg.ty == Type::Big);
         // Some functions have a variant for big integers.
         let special = format!("{name}_big");
@@ -53,6 +54,9 @@ impl<'a> Analyzer<'a> {
         let native = special.or_else(|| NATIVES.iter().find(|native| native.name == name)).unwrap_or_else(|| panic!("no native function {name}"));
         assert_eq!(native.params.len(), args.len(), "arguments of {name}");
         for (arg, kind) in args.iter_mut().zip(native.params) {
+            if let (Kind::Error, Type::Class(_) | Type::Unknown) = (kind, arg.ty) {
+                continue;
+            }
             if let (Kind::Values, Type::List(_)) | (Kind::Entries, Type::Dict(..)) = (kind, arg.ty) {
                 continue;
             }
@@ -92,7 +96,8 @@ impl<'a> Analyzer<'a> {
                 (wanted, ty) => return err(arg.pos, format!("this must be {wanted}, not {ty}")),
             }
         }
-        Ok(Expr { kind: ExprKind::Native { native, args }, ty: native.ret.to_type(), pos })
+        let ty = if native.ret == Kind::Error { Type::Class(self.builtin_class("BaseException")) } else { native.ret.to_type() };
+        Ok(Expr { kind: ExprKind::Native { native, args }, ty, pos })
     }
 
     /// Types `print` with the option `file` or `flush`, by printing one string.

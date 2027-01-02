@@ -1,0 +1,38 @@
+b'ab' b'c\n' 4 [b'def\n'] b''
+b'ef\n'
+b'aXY\ndef\n' 3
+b'aX'
+b'aX\x00\x00\x00!'
+b'a' 2 2 b'aXqq\x00!'
+4 bytearray(b'xyzu') b'vw'
+b'1'
+I/O operation on closed file.
+in 1
+in two
+1 two
+out p NoneType
+called
+out two NoneType
+out 1 NoneType
+in outer
+in swallow
+out swallow ValueError
+out outer NoneType
+after
+cb
+kept
+closed
+1
+start
+f 1
+stop
+2
+start
+with
+stop
+dd
+False
+b'Xk~0{Zy*2w001B$ARu>da%^P(' b'<~BOu!r\nD]f#[!!\n",a+<Yl\nHEbo:d\n~>' b'xK#0@zY/2W001b:arU(DA+]p^' True True
+bad base85 character at position 1
+b'aGVsbG8gAAAAACAgICB3b3JsZP9oZWxsbyAAAAAAICAgIHdvcmxk/2hlbGxvIAAAAAAgICAgd29y\nbGT/aGVsbG8gAAAAACAgICB3b3JsZP9oZWxsbyAAAAAAICAgIHdvcmxk/2hlbGxvIAAAAAAgICAg\nd29ybGT/aGVsbG8gAAAAACAgICB3b3JsZP9oZWxsbyAAAAAAICAgIHdvcmxk/2hlbGxvIAAAAAAg\nICAgd29ybGT/\n'
+True

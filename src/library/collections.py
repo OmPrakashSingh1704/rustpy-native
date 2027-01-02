@@ -696,10 +696,16 @@ class ChainMap:
         else:
             self.maps[0].update(other)
 
-    def new_child(self, m=None):
-        if m is None:
-            return ChainMap({}, *self.maps)
-        return ChainMap(m, *self.maps)
+    def new_child(self, m=None, **kwargs):
+        if not kwargs:
+            if m is None:
+                return ChainMap({}, *self.maps)
+            return ChainMap(m, *self.maps)
+        else:
+            if m is None:
+                return ChainMap(dict(kwargs), *self.maps)
+            m.update(kwargs)
+            return ChainMap(m, *self.maps)
 
     @property
     def parents(self):

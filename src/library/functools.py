@@ -58,6 +58,8 @@ class cache:
         # Below zero, there is no limit.
         self._limit = -1 if maxsize is None else max(maxsize, 0)
         self._memo = {}
+        # For calls with names
+        self._named = {}
         self._hits = 0
         self._misses = 0
 
@@ -87,11 +89,27 @@ class cache:
             memo[args] = result
         return result
 
+    # The compiler calls this instead if there are arguments with names.
+    def _call_named(self, *args, **kwds):
+        named = self._named
+        key = (args, tuple(kwds.items()))
+        if key in named:
+            self._hits += 1
+            return named[key]
+        self._misses += 1
+        if 0 < self._limit:
+            raise NotImplementedError("natrix only supports calls with names for caches without maxsize")
+        value = self.__wrapped__(*args, **kwds)
+        if self._limit:
+            named[key] = value
+        return value
+
     def cache_info(self):
-        return CacheInfo(self._hits, self._misses, self._maxsize, len(self._memo))
+        return CacheInfo(self._hits, self._misses, self._maxsize, len(self._memo) + len(self._named))
 
     def cache_clear(self):
         self._memo.clear()
+        self._named.clear()
         self._hits = 0
         self._misses = 0
 
@@ -139,4 +157,13 @@ def total_ordering():
 
 
 def cached_property():
+    pass
+
+
+# The compiler writes a function instead, see `src/dispatch.rs`.
+def singledispatch():
+    pass
+
+
+def singledispatchmethod():
     pass

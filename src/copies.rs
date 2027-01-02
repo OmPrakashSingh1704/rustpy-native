@@ -22,6 +22,16 @@ const COPIED: &[&str] = &[
     "_ChainValues¦collections",
     "_ChainItems¦collections",
     "cache¦functools",
+    "closing¦contextlib",
+    "nullcontext¦contextlib",
+    "redirect_stderr¦contextlib",
+    "redirect_stdout¦contextlib",
+    "Struct¦struct",
+    "Popen¦subprocess",
+    "Queue¦queue",
+    "LifoQueue¦queue",
+    "PriorityQueue¦queue",
+    "SimpleQueue¦queue",
 ];
 
 /// The base class of those that are also dicts in Python.
