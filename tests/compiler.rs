@@ -246,6 +246,7 @@ programs!(
     generator_modules,
     generators,
     getattribute,
+    hash_sizes,
     hashlib_module,
     hashlib_more,
     heapq_module,

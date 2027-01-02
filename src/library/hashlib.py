@@ -21,8 +21,6 @@ class _Hash:
         self._state = b""
         self._rest = b""
         self._size = 0
-        if number in (10, 11):
-            self._state = _blake_state(number, self.digest_size, 0, 1, 1, 0, 0, 0, 0, b"", b"")
         self.update(data)
 
     def update(self, data, /):
@@ -171,7 +169,9 @@ def _blake(number, data, size, key, salt, person, fanout, depth, leaf, offset, n
         raise NotImplementedError("natrix does not support last_node")
     found = _Hash(number, b"")
     found.digest_size = size
-    found._state = _blake_state(number, size, len(key), fanout, depth, leaf, offset, node_depth, inner, bytes(salt), bytes(person))
+    # The runtime knows how the usual ones start.
+    if size != most or key or salt or person or fanout != 1 or depth != 1 or leaf or offset or node_depth or inner:
+        found._state = _blake_state(number, size, len(key), fanout, depth, leaf, offset, node_depth, inner, bytes(salt), bytes(person))
     if key:
         found._add(bytes(key) + bytes(found.block_size - len(key)))
     found.update(data)

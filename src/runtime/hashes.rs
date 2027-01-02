@@ -101,6 +101,15 @@ fn first_state(number: i64) -> Vec<u64> {
         3 => SHA2_START[..8].iter().map(|root| root >> 32).collect(),
         4 => SHA2_START[8..].to_vec(),
         5 => SHA2_START[..8].to_vec(),
+        // With the usual parameters: the size of the result, no key, and no tree. The last
+        // word counts the bytes.
+        10 | 11 => {
+            let (shift, size) = if number == 10 { (0, 64) } else { (32, 32) };
+            let mut state: Vec<u64> = SHA2_START[..8].iter().map(|root| root >> shift).collect();
+            state[0] ^= 0x0101_0000 | size;
+            state.push(0);
+            state
+        }
         _ => vec![0; 25],
     }
 }
@@ -290,14 +299,121 @@ fn add_blocks(number: i64, state: &mut [u64], data: &[u8]) {
     if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("bmi1") && std::arch::is_x86_feature_detected!("bmi2") {
         return unsafe { add_blocks_quickly(number, state, data) };
     }
+    #[cfg(target_arch = "aarch64")]
+    if let (Algorithm::Sha3 | Algorithm::Shake, block, _) = algorithm(number) {
+        if std::arch::is_aarch64_feature_detected!("sha3") {
+            return unsafe { data.chunks_exact(block).for_each(|block| sha3_block_quickly(state, block)) };
+        }
+    }
     add_blocks_with(number, state, data);
+}
+
+/// Does the same as `sha3_block` with the instructions that ARM processors have for it.
+/// Each word is in the lower half of a register; the upper half has the same.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,sha3")]
+unsafe fn sha3_block_quickly(state: &mut [u64], block: &[u8]) {
+    use std::arch::aarch64::*;
+    for (word, bytes) in state.iter_mut().zip(block.chunks_exact(8)) {
+        *word ^= u64::from_le_bytes(bytes.try_into().unwrap());
+    }
+    let mut a = [vdupq_n_u64(0); 25];
+    for (word, old) in a.iter_mut().zip(&*state) {
+        *word = vdupq_n_u64(*old);
+    }
+    for key in KECCAK_KEYS {
+        macro_rules! column {
+            ($x:literal) => { veor3q_u64(veor3q_u64(a[$x], a[$x + 5], a[$x + 10]), a[$x + 15], a[$x + 20]) };
+        }
+        let c = [column!(0), column!(1), column!(2), column!(3), column!(4)];
+        // The first one, and the second one rotated by 1.
+        let d = [vrax1q_u64(c[4], c[1]), vrax1q_u64(c[0], c[2]), vrax1q_u64(c[1], c[3]), vrax1q_u64(c[2], c[4]), vrax1q_u64(c[3], c[0])];
+        macro_rules! row {
+            ($($from:literal $by:literal),*) => {{
+                // This rotates to the right.
+                let b = [$(vxarq_u64::<{ (64 - $by) % 64 }>(a[$from], d[$from % 5])),*];
+                // x ^ (y & !z)
+                [vbcaxq_u64(b[0], b[2], b[1]), vbcaxq_u64(b[1], b[3], b[2]), vbcaxq_u64(b[2], b[4], b[3]), vbcaxq_u64(b[3], b[0], b[4]), vbcaxq_u64(b[4], b[1], b[0])]
+            }};
+        }
+        let rows = [
+            row!(0 0, 6 44, 12 43, 18 21, 24 14),
+            row!(3 28, 9 20, 10 3, 16 45, 22 61),
+            row!(1 1, 7 6, 13 25, 19 8, 20 18),
+            row!(4 27, 5 36, 11 10, 17 15, 23 56),
+            row!(2 62, 8 55, 14 39, 15 41, 21 2),
+        ];
+        for (words, row) in a.chunks_exact_mut(5).zip(&rows) {
+            words.copy_from_slice(row);
+        }
+        a[0] = veorq_u64(a[0], vdupq_n_u64(key));
+    }
+    for (word, new) in state.iter_mut().zip(a) {
+        *word = vgetq_lane_u64::<0>(new);
+    }
 }
 
 /// The same, translated for processors with more instructions.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,bmi1,bmi2")]
 unsafe fn add_blocks_quickly(number: i64, state: &mut [u64], data: &[u8]) {
+    if let (Algorithm::Blake2Long, block, _) = algorithm(number) {
+        return data.chunks_exact(block).for_each(|block| blake2b_block_quickly(state, block));
+    }
     add_blocks_with(number, state, data);
+}
+
+/// Does the same as `blake2b_block` for a whole block that is not the last one, but mixes
+/// four columns at once. Each row of the 4x4 words is in one register.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+unsafe fn blake2b_block_quickly(state: &mut [u64], block: &[u8]) {
+    use std::arch::x86_64::*;
+    let block: &[u8; 128] = block.try_into().unwrap();
+    let words: [u64; 16] = std::array::from_fn(|i| u64::from_le_bytes(block[8 * i..][..8].try_into().unwrap()));
+    let state: &mut [u64; 9] = state.try_into().unwrap();
+    state[8] += 128;
+    let row = |words: &[u64]| _mm256_loadu_si256(words[..4].as_ptr() as *const __m256i);
+    let (first, second) = (row(&state[..4]), row(&state[4..8]));
+    let (mut a, mut b, mut c) = (first, second, row(&SHA2_START[..4]));
+    let mut d = _mm256_xor_si256(row(&SHA2_START[4..]), _mm256_set_epi64x(0, 0, 0, state[8] as i64));
+    // Turning by 24 and 16 bits moves whole bytes.
+    let by_24 = _mm256_setr_epi8(3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10, 3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10);
+    let by_16 = _mm256_setr_epi8(2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9);
+    macro_rules! mixed {
+        ($($place:literal)*) => {{
+            let word = |place: usize| words[place] as i64;
+            let [w0, w1, w2, w3, w4, w5, w6, w7] = [$(word(ORDER[$place])),*];
+            a = _mm256_add_epi64(_mm256_add_epi64(a, _mm256_set_epi64x(w6, w4, w2, w0)), b);
+            d = _mm256_shuffle_epi32::<0b10_11_00_01>(_mm256_xor_si256(d, a));
+            c = _mm256_add_epi64(c, d);
+            b = _mm256_shuffle_epi8(_mm256_xor_si256(b, c), by_24);
+            a = _mm256_add_epi64(_mm256_add_epi64(a, _mm256_set_epi64x(w7, w5, w3, w1)), b);
+            d = _mm256_shuffle_epi8(_mm256_xor_si256(d, a), by_16);
+            c = _mm256_add_epi64(c, d);
+            let turned = _mm256_xor_si256(b, c);
+            b = _mm256_or_si256(_mm256_srli_epi64::<63>(turned), _mm256_add_epi64(turned, turned));
+        }};
+    }
+    macro_rules! rounds {
+        ($($round:literal)*) => {$({
+            const ORDER: [usize; 16] = BLAKE2_ORDER[$round % 10];
+            mixed!(0 1 2 3 4 5 6 7);
+            // Moves the diagonals into the columns, and back. All else waits for `b`, so
+            // that stays where it is.
+            a = _mm256_permute4x64_epi64::<0b10_01_00_11>(a);
+            c = _mm256_permute4x64_epi64::<0b00_11_10_01>(c);
+            d = _mm256_permute4x64_epi64::<0b01_00_11_10>(d);
+            mixed!(14 15 8 9 10 11 12 13);
+            a = _mm256_permute4x64_epi64::<0b00_11_10_01>(a);
+            c = _mm256_permute4x64_epi64::<0b10_01_00_11>(c);
+            d = _mm256_permute4x64_epi64::<0b01_00_11_10>(d);
+        })*};
+    }
+    rounds!(0 1 2 3 4 5 6 7 8 9 10 11);
+    let place = state.as_mut_ptr() as *mut __m256i;
+    _mm256_storeu_si256(place, _mm256_xor_si256(first, _mm256_xor_si256(a, c)));
+    _mm256_storeu_si256(place.add(1), _mm256_xor_si256(second, _mm256_xor_si256(b, d)));
 }
 
 #[inline(always)]
