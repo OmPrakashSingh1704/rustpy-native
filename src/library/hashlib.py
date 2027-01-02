@@ -38,7 +38,7 @@ class _Hash:
             # BLAKE2 must know which block is the last one.
             whole -= self.block_size
         if whole > 0:
-            self._state = __hash_add(self._number, self._state, data[:whole])
+            self._state = __hash_add(self._number, self._state, data, whole)
             data = data[whole:]
         self._rest = data
 

@@ -189,36 +189,66 @@ macro_rules! sha2 {
 sha2!(sha256_block, u32, 64, |key| (key >> 32) as u32, [2, 13, 22], [6, 11, 25], [7, 18, 3], [17, 19, 10]);
 sha2!(sha512_block, u64, 80, |key| key, [28, 34, 39], [14, 18, 41], [1, 8, 7], [19, 61, 6]);
 
+/// One round of SHA-3 from one array into another. Two rounds after each other can use the
+/// same two arrays in turn, so that nothing has to be copied back. The operations come from
+/// the caller: the sum of five words, a word with another one rotated by 1, a word with
+/// another one and then rotated, and `x ^ (!y & z)`.
+macro_rules! keccak_round {
+    ($from:ident, $to:ident, $sum:ident, $turned:ident, $moved:ident, $mixed:ident) => {
+        let c0 = $sum!($from, 0);
+        let c1 = $sum!($from, 1);
+        let c2 = $sum!($from, 2);
+        let c3 = $sum!($from, 3);
+        let c4 = $sum!($from, 4);
+        let (d0, d1, d2, d3, d4) = ($turned!(c4, c1), $turned!(c0, c2), $turned!(c1, c3), $turned!(c2, c4), $turned!(c3, c0));
+        // Each word moves to the place of the next one, and is rotated by 1, 3, 6, ...
+        // This is a row of the result: where its words come from, and by how much they turn.
+        macro_rules! row {
+            ($row:literal: $one:literal $by1:literal, $two:literal $by2:literal, $three:literal $by3:literal, $four:literal $by4:literal, $five:literal $by5:literal; $e1:ident $e2:ident $e3:ident $e4:ident $e5:ident) => {
+                let b0 = $moved!($from[$one], $e1, $by1);
+                let b1 = $moved!($from[$two], $e2, $by2);
+                let b2 = $moved!($from[$three], $e3, $by3);
+                let b3 = $moved!($from[$four], $e4, $by4);
+                let b4 = $moved!($from[$five], $e5, $by5);
+                $to[$row] = $mixed!(b0, b1, b2);
+                $to[$row + 1] = $mixed!(b1, b2, b3);
+                $to[$row + 2] = $mixed!(b2, b3, b4);
+                $to[$row + 3] = $mixed!(b3, b4, b0);
+                $to[$row + 4] = $mixed!(b4, b0, b1);
+            };
+        }
+        row!(0: 0 0, 6 44, 12 43, 18 21, 24 14; d0 d1 d2 d3 d4);
+        row!(5: 3 28, 9 20, 10 3, 16 45, 22 61; d3 d4 d0 d1 d2);
+        row!(10: 1 1, 7 6, 13 25, 19 8, 20 18; d1 d2 d3 d4 d0);
+        row!(15: 4 27, 5 36, 11 10, 17 15, 23 56; d4 d0 d1 d2 d3);
+        row!(20: 2 62, 8 55, 14 39, 15 41, 21 2; d2 d3 d4 d0 d1);
+    };
+}
+
 #[inline(always)]
 fn sha3_block(state: &mut [u64], block: &[u8]) {
     for (word, bytes) in state.iter_mut().zip(block.chunks_exact(8)) {
         *word ^= u64::from_le_bytes(bytes.try_into().unwrap());
     }
+    macro_rules! sum {
+        ($a:ident, $x:literal) => { $a[$x] ^ $a[$x + 5] ^ $a[$x + 10] ^ $a[$x + 15] ^ $a[$x + 20] };
+    }
+    macro_rules! turned {
+        ($x:ident, $y:ident) => { $x ^ $y.rotate_left(1) };
+    }
+    macro_rules! moved {
+        ($x:expr, $y:ident, $by:literal) => { ($x ^ $y).rotate_left($by) };
+    }
+    macro_rules! mixed {
+        ($x:ident, $y:ident, $z:ident) => { $x ^ !$y & $z };
+    }
     let mut a: [u64; 25] = (&*state).try_into().unwrap();
-    for key in KECCAK_KEYS {
-        let column = |x: usize| a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
-        let c = [column(0), column(1), column(2), column(3), column(4)];
-        let change = |x: usize| c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1);
-        let d = [change(0), change(1), change(2), change(3), change(4)];
-        // Each word moves to the place of the next one, and is rotated by 1, 3, 6, ...
-        // This is a row of the result: where its words come from, and by how much they turn.
-        macro_rules! row {
-            ($($from:literal $by:literal),*) => {{
-                let b = [$((a[$from] ^ d[$from % 5]).rotate_left($by)),*];
-                [b[0] ^ !b[1] & b[2], b[1] ^ !b[2] & b[3], b[2] ^ !b[3] & b[4], b[3] ^ !b[4] & b[0], b[4] ^ !b[0] & b[1]]
-            }};
-        }
-        let rows = [
-            row!(0 0, 6 44, 12 43, 18 21, 24 14),
-            row!(3 28, 9 20, 10 3, 16 45, 22 61),
-            row!(1 1, 7 6, 13 25, 19 8, 20 18),
-            row!(4 27, 5 36, 11 10, 17 15, 23 56),
-            row!(2 62, 8 55, 14 39, 15 41, 21 2),
-        ];
-        for (words, row) in a.chunks_exact_mut(5).zip(&rows) {
-            words.copy_from_slice(row);
-        }
-        a[0] ^= key;
+    let mut next = [0; 25];
+    for keys in KECCAK_KEYS.chunks_exact(2) {
+        keccak_round!(a, next, sum, turned, moved, mixed);
+        next[0] ^= keys[0];
+        keccak_round!(next, a, sum, turned, moved, mixed);
+        a[0] ^= keys[1];
     }
     state.copy_from_slice(&a);
 }
@@ -321,32 +351,26 @@ unsafe fn sha3_block_quickly(state: &mut [u64], block: &[u8]) {
     for (word, old) in a.iter_mut().zip(&*state) {
         *word = vdupq_n_u64(*old);
     }
-    for key in KECCAK_KEYS {
-        macro_rules! column {
-            ($x:literal) => { veor3q_u64(veor3q_u64(a[$x], a[$x + 5], a[$x + 10]), a[$x + 15], a[$x + 20]) };
-        }
-        let c = [column!(0), column!(1), column!(2), column!(3), column!(4)];
-        // The first one, and the second one rotated by 1.
-        let d = [vrax1q_u64(c[4], c[1]), vrax1q_u64(c[0], c[2]), vrax1q_u64(c[1], c[3]), vrax1q_u64(c[2], c[4]), vrax1q_u64(c[3], c[0])];
-        macro_rules! row {
-            ($($from:literal $by:literal),*) => {{
-                // This rotates to the right.
-                let b = [$(vxarq_u64::<{ (64 - $by) % 64 }>(a[$from], d[$from % 5])),*];
-                // x ^ (y & !z)
-                [vbcaxq_u64(b[0], b[2], b[1]), vbcaxq_u64(b[1], b[3], b[2]), vbcaxq_u64(b[2], b[4], b[3]), vbcaxq_u64(b[3], b[0], b[4]), vbcaxq_u64(b[4], b[1], b[0])]
-            }};
-        }
-        let rows = [
-            row!(0 0, 6 44, 12 43, 18 21, 24 14),
-            row!(3 28, 9 20, 10 3, 16 45, 22 61),
-            row!(1 1, 7 6, 13 25, 19 8, 20 18),
-            row!(4 27, 5 36, 11 10, 17 15, 23 56),
-            row!(2 62, 8 55, 14 39, 15 41, 21 2),
-        ];
-        for (words, row) in a.chunks_exact_mut(5).zip(&rows) {
-            words.copy_from_slice(row);
-        }
-        a[0] = veorq_u64(a[0], vdupq_n_u64(key));
+    macro_rules! sum {
+        ($a:ident, $x:literal) => { veor3q_u64(veor3q_u64($a[$x], $a[$x + 5], $a[$x + 10]), $a[$x + 15], $a[$x + 20]) };
+    }
+    macro_rules! turned {
+        ($x:ident, $y:ident) => { vrax1q_u64($x, $y) };
+    }
+    macro_rules! moved {
+        // This rotates to the right.
+        ($x:expr, $y:ident, $by:literal) => { vxarq_u64::<{ (64 - $by) % 64 }>($x, $y) };
+    }
+    macro_rules! mixed {
+        // The last one is inverted.
+        ($x:ident, $y:ident, $z:ident) => { vbcaxq_u64($x, $z, $y) };
+    }
+    let mut next = a;
+    for keys in KECCAK_KEYS.chunks_exact(2) {
+        keccak_round!(a, next, sum, turned, moved, mixed);
+        next[0] = veorq_u64(next[0], vdupq_n_u64(keys[0]));
+        keccak_round!(next, a, sum, turned, moved, mixed);
+        a[0] = veorq_u64(a[0], vdupq_n_u64(keys[1]));
     }
     for (word, new) in state.iter_mut().zip(a) {
         *word = vgetq_lane_u64::<0>(new);
@@ -357,63 +381,7 @@ unsafe fn sha3_block_quickly(state: &mut [u64], block: &[u8]) {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,bmi1,bmi2")]
 unsafe fn add_blocks_quickly(number: i64, state: &mut [u64], data: &[u8]) {
-    if let (Algorithm::Blake2Long, block, _) = algorithm(number) {
-        return data.chunks_exact(block).for_each(|block| blake2b_block_quickly(state, block));
-    }
     add_blocks_with(number, state, data);
-}
-
-/// Does the same as `blake2b_block` for a whole block that is not the last one, but mixes
-/// four columns at once. Each row of the 4x4 words is in one register.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,bmi1,bmi2")]
-unsafe fn blake2b_block_quickly(state: &mut [u64], block: &[u8]) {
-    use std::arch::x86_64::*;
-    let block: &[u8; 128] = block.try_into().unwrap();
-    let words: [u64; 16] = std::array::from_fn(|i| u64::from_le_bytes(block[8 * i..][..8].try_into().unwrap()));
-    let state: &mut [u64; 9] = state.try_into().unwrap();
-    state[8] += 128;
-    let row = |words: &[u64]| _mm256_loadu_si256(words[..4].as_ptr() as *const __m256i);
-    let (first, second) = (row(&state[..4]), row(&state[4..8]));
-    let (mut a, mut b, mut c) = (first, second, row(&SHA2_START[..4]));
-    let mut d = _mm256_xor_si256(row(&SHA2_START[4..]), _mm256_set_epi64x(0, 0, 0, state[8] as i64));
-    // Turning by 24 and 16 bits moves whole bytes.
-    let by_24 = _mm256_setr_epi8(3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10, 3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10);
-    let by_16 = _mm256_setr_epi8(2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9);
-    macro_rules! mixed {
-        ($($place:literal)*) => {{
-            let word = |place: usize| words[place] as i64;
-            let [w0, w1, w2, w3, w4, w5, w6, w7] = [$(word(ORDER[$place])),*];
-            a = _mm256_add_epi64(_mm256_add_epi64(a, _mm256_set_epi64x(w6, w4, w2, w0)), b);
-            d = _mm256_shuffle_epi32::<0b10_11_00_01>(_mm256_xor_si256(d, a));
-            c = _mm256_add_epi64(c, d);
-            b = _mm256_shuffle_epi8(_mm256_xor_si256(b, c), by_24);
-            a = _mm256_add_epi64(_mm256_add_epi64(a, _mm256_set_epi64x(w7, w5, w3, w1)), b);
-            d = _mm256_shuffle_epi8(_mm256_xor_si256(d, a), by_16);
-            c = _mm256_add_epi64(c, d);
-            let turned = _mm256_xor_si256(b, c);
-            b = _mm256_or_si256(_mm256_srli_epi64::<63>(turned), _mm256_add_epi64(turned, turned));
-        }};
-    }
-    macro_rules! rounds {
-        ($($round:literal)*) => {$({
-            const ORDER: [usize; 16] = BLAKE2_ORDER[$round % 10];
-            mixed!(0 1 2 3 4 5 6 7);
-            // Moves the diagonals into the columns, and back. All else waits for `b`, so
-            // that stays where it is.
-            a = _mm256_permute4x64_epi64::<0b10_01_00_11>(a);
-            c = _mm256_permute4x64_epi64::<0b00_11_10_01>(c);
-            d = _mm256_permute4x64_epi64::<0b01_00_11_10>(d);
-            mixed!(14 15 8 9 10 11 12 13);
-            a = _mm256_permute4x64_epi64::<0b00_11_10_01>(a);
-            c = _mm256_permute4x64_epi64::<0b10_01_00_11>(c);
-            d = _mm256_permute4x64_epi64::<0b01_00_11_10>(d);
-        })*};
-    }
-    rounds!(0 1 2 3 4 5 6 7 8 9 10 11);
-    let place = state.as_mut_ptr() as *mut __m256i;
-    _mm256_storeu_si256(place, _mm256_xor_si256(first, _mm256_xor_si256(a, c)));
-    _mm256_storeu_si256(place.add(1), _mm256_xor_si256(second, _mm256_xor_si256(b, d)));
 }
 
 #[inline(always)]
@@ -450,11 +418,12 @@ fn state_of(number: i64, state: &[u8]) -> Vec<u64> {
     state.chunks(8).map(|word| u64::from_le_bytes(word.try_into().unwrap())).collect()
 }
 
-/// Continues with whole blocks of data. A new state is empty.
+/// Continues with the first bytes of the data, which must be whole blocks. A new state is
+/// empty.
 #[no_mangle]
-pub unsafe extern "C" fn py_hash_add(number: i64, state: *const PyStr, data: *const PyStr, _line: i64) -> *const PyStr {
+pub unsafe extern "C" fn py_hash_add(number: i64, state: *const PyStr, data: *const PyStr, whole: i64, _line: i64) -> *const PyStr {
     let mut state = state_of(number, raw(state));
-    add_blocks(number, &mut state, raw(data));
+    add_blocks(number, &mut state, &raw(data)[..whole as usize]);
     new_bytes(&state.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>())
 }
 

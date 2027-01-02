@@ -508,9 +508,12 @@ def normal_dist():
     return round(sum([shape.cdf(i) + shape.inv_cdf((i + 1) / 2002) for i in range(2000)]))
 
 
-def other_hashes():
-    data = BYTES * 20
-    return int(hashlib.blake2b(data).hexdigest()[:8], 16) + int(hashlib.shake_128(data).hexdigest(4), 16)
+def blake2_hash():
+    return int(hashlib.blake2b(BYTES * 20).hexdigest()[:8], 16)
+
+
+def shake_hash():
+    return int(hashlib.shake_128(BYTES * 20).hexdigest(4), 16)
 
 
 def mixed_number_keys():
@@ -867,7 +870,8 @@ measure("json_hooks", json_hooks)
 measure("user_containers", user_containers)
 measure("string_formatter", string_formatter)
 measure("normal_dist", normal_dist)
-measure("other_hashes", other_hashes)
+measure("blake2_hash", blake2_hash)
+measure("shake_hash", shake_hash)
 measure("mixed_number_keys", mixed_number_keys)
 measure("json_reading", json_reading)
 measure("regex_findall", regex_findall)

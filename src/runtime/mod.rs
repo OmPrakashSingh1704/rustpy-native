@@ -785,7 +785,7 @@ natives! {
     // Replaces the only item of a list by its copy. (the list, whether it is a deep copy)
     "copy"(Values, Truth) -> Nothing;
     // (the algorithm, the state so far, whole blocks) gives the next state
-    "hash_add"(Int, Data, Data) -> Data;
+    "hash_add"(Int, Data, Data, Int) -> Data;
     // (the algorithm, the state so far, the rest, the number of all bytes)
     "hash_end"(Int, Data, Data, Int) -> Data;
     "json_read"(Text) -> Json;

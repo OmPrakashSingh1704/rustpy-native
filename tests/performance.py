@@ -36,7 +36,8 @@ CLOSE, TURNS_IF_CLOSE = 0.7, 5
 ABOUT_EQUAL = {
     ("big_integer_powers", "RustPython"): 1.5,
     ("big_integer_to_text", "RustPython"): 1.5,
-    ("other_hashes", "RustPython"): 1.5,
+    ("blake2_hash", "RustPython"): 1.5,
+    ("shake_hash", "RustPython"): 1.5,
 }
 
 # The version that the demo page has, too.
